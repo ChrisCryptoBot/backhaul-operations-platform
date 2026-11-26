@@ -554,6 +554,7 @@ a.al:hover { background: var(--db-bg-elev-1); }
 .rp h2 { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: #5d534b; margin: 26px 0 8px; padding-bottom: 4px; border-bottom: 1px solid #d6c8b6; font-family: var(--db-font-sans); font-weight: 700; }
 .rp p { margin: 4px 0; color: #3a322b; }
 .rp .rp-meta { color: #5d534b; font-size: 12px; }
+.rp .rp-pre { white-space: pre-line; }
 .rp table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .rp th, .rp td { padding: 5px 8px; text-align: left; border-bottom: 1px solid #e3d8c9; vertical-align: top; }
 .rp th { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #5d534b; }

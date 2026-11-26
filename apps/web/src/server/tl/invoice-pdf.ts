@@ -14,6 +14,19 @@ import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 
 /**
+ * The notice of assignment for an invoice a factor has (docs/MONEY_PLAN.md, rule C): who it is payable to, the reference and the factor's remit-to. Null while it is not with a factor
+ * (none, or a request the factor turned down). The PDF and the invoice sheet both print from this, so a printed sheet can never send a factored customer's money to the carrier.
+ */
+export async function factoringNotice(status: string | null | undefined, reference: string | null | undefined, workspaceId = currentWorkspaceId()): Promise<InvoicePdfData["factoring"]> {
+  if (!status || status === "none" || status === "rejected") return null;
+  const [conn, print] = await Promise.all([
+    prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "factoring" }, select: { provider: true, accountLabel: true } }),
+    factoringPrint(workspaceId)
+  ]);
+  return { factor: print.factor ?? (conn ? conn.accountLabel || providerName(conn.provider) : "the factoring company"), reference: reference ?? null, remitTo: print.remitTo, noaText: print.noaText };
+}
+
+/**
  * What goes on the invoice PDF for a load, from its invoice record (one load or several, credits and payments kept apart), or for an imported invoice with no record
  * (gap 16) from the load's own fields as before. Null when the load has no invoice or is outside the person's terminals.
  */
@@ -55,12 +68,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     const credited = supp.payments.filter((p) => p.source === "credit").reduce((s, p) => s + p.amount.toNumber(), 0);
     const received = supp.payments.filter((p) => p.source !== "credit").reduce((s, p) => s + p.amount.toNumber(), 0);
     const status = supp.status as "open" | "paid" | "void";
-    let factoring: InvoicePdfData["factoring"] = null;
-    if (supp.factoringStatus !== "none" && supp.factoringStatus !== "rejected") {
-      const conn = await prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "factoring" }, select: { provider: true, accountLabel: true } });
-      const print = await factoringPrint(workspaceId);
-      factoring = { factor: print.factor ?? (conn ? conn.accountLabel || providerName(conn.provider) : "the factoring company"), reference: supp.factoringReferenceId, remitTo: print.remitTo, noaText: print.noaText };
-    }
+    const factoring = await factoringNotice(supp.factoringStatus, supp.factoringReferenceId, workspaceId);
     return {
       kind: "invoice",
       number: supp.number,
@@ -116,12 +124,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     const credited = rec.payments.filter((p) => p.source === "credit").reduce((s, p) => s + p.amount.toNumber(), 0);
     const received = rec.payments.filter((p) => p.source !== "credit").reduce((s, p) => s + p.amount.toNumber(), 0);
     const status = rec.status as "open" | "paid" | "void";
-    let factoring: InvoicePdfData["factoring"] = null;
-    if (rec.factoringStatus !== "none" && rec.factoringStatus !== "rejected") {
-      const conn = await prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "factoring" }, select: { provider: true, accountLabel: true } });
-      const print = await factoringPrint(workspaceId);
-      factoring = { factor: print.factor ?? (conn ? conn.accountLabel || providerName(conn.provider) : "the factoring company"), reference: rec.factoringReferenceId, remitTo: print.remitTo, noaText: print.noaText };
-    }
+    const factoring = await factoringNotice(rec.factoringStatus, rec.factoringReferenceId, workspaceId);
     return {
       kind: "invoice",
       number: rec.number,
@@ -178,7 +181,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     credited: 0,
     balance: inv.balance,
     creditOf: null,
-    factoring: null
+    factoring: await factoringNotice(inv.factoringStatus, inv.factoringReference, workspaceId)
   };
 }
 

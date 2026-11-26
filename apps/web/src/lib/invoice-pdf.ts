@@ -18,6 +18,15 @@ export type InvoicePdfLoad = {
   refs: string[];
   lines: InvoicePdfLine[];
 };
+/**
+ * The notice of assignment in words (rule C), the same on the PDF and on the invoice sheet: payable only to the factor, at the factor's remit-to, and this copy replaces any earlier one
+ * that named the carrier as the payee. Pure.
+ */
+export function noticeOfAssignment(f: { factor: string; reference: string | null; remitTo: string | null; noaText?: string | null }, number: string | null): string {
+  const said = f.noaText ? f.noaText : "Payment to anyone else does not discharge the debt.";
+  return `NOTICE OF ASSIGNMENT. This invoice has been assigned and is payable only to ${f.factor}${f.reference ? ` (reference ${f.reference})` : ""}. ${said}${f.remitTo ? ` Remit to: ${f.remitTo}.` : " The factor's remit-to address is not on file: ask the factor before paying."} This notice replaces any earlier copy of invoice ${number ?? ""}, which named the carrier as the payee.`;
+}
+
 export type InvoicePdfData = {
   kind: "invoice" | "credit_memo";
   number: string;
@@ -149,9 +158,7 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
 
   // Notice of assignment (rule C): only when the invoice has gone to a factor.
   if (d.factoring) {
-    const said = d.factoring.noaText ? pdfSafe(d.factoring.noaText) : "Payment to anyone else does not discharge the debt.";
-    // Rule C: this copy replaces any sent before the invoice was factored, which named the carrier as the payee.
-    const noa = `NOTICE OF ASSIGNMENT. This invoice has been assigned and is payable only to ${pdfSafe(d.factoring.factor)}${d.factoring.reference ? ` (reference ${pdfSafe(d.factoring.reference)})` : ""}. ${said}${d.factoring.remitTo ? ` Remit to: ${pdfSafe(d.factoring.remitTo)}.` : " The factor's remit-to address is not on file: ask the factor before paying."} This notice replaces any earlier copy of invoice ${pdfSafe(d.number)}, which named the carrier as the payee.`;
+    const noa = pdfSafe(noticeOfAssignment(d.factoring, d.number));
     const lines = wrap(noa, font, 9, PAGE_W - 2 * M - 16);
     const h = lines.length * 12 + 12;
     ensure(h + 10);

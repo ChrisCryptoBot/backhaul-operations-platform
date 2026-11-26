@@ -597,6 +597,9 @@ export async function getInvoice(loadId: string, workspaceId = currentWorkspaceI
     credits: [] as CreditView[],
     supplementOf: null as { id: string; number: string; loadId: string | null } | null,
     supplementals: [] as SupplementalSummary[],
+    /** Where it stands with a factor, from the invoice record when there is one: the sheet prints the notice of assignment from it, as the PDF does (docs/MONEY_PLAN.md, rule C). */
+    factoringStatus: l.factoringStatus as string,
+    factoringReference: l.factoringReferenceId as string | null,
     loads: [{ id: l.id, number: l.loadNumber, rateCon: l.rateConNumber, pro: l.proNumber, bol: l.bolNumber, po: l.poNumber, origin: l.originAddress, destination: l.destinationAddress, miles: num(l.loadedMiles), delivered: l.completedAt, stops: l.stops.map((s) => ({ sequence: s.stopSequence, role: s.stopRole ?? s.stopType, name: s.facilityName, address: s.addressString, arrived: s.arrivedAt, refs: Array.isArray(s.referenceNumbers) ? (s.referenceNumbers as unknown[]).map(String) : [] })) }] as InvoiceLoadView[]
   };
   if (!recordView) return fromLoad;
@@ -746,6 +749,8 @@ async function getSupplementalInvoiceView(invoiceId: string, workspaceId: string
     })),
     supplementOf: { id: supp.supplementOf.id, number: supp.supplementOf.number, loadId: order[0] ?? null },
     supplementals: [] as SupplementalSummary[],
+    factoringStatus: supp.factoringStatus as string,
+    factoringReference: supp.factoringReferenceId as string | null,
     loads
   };
 }
@@ -817,7 +822,9 @@ async function recordViewOf(
       shared,
       credits,
       supplementOf: null as { id: string; number: string; loadId: string | null } | null,
-      supplementals: supps.map((s) => toSupplementalSummary(s, rec.id, rec.number))
+      supplementals: supps.map((s) => toSupplementalSummary(s, rec.id, rec.number)),
+      factoringStatus: rec.factoringStatus as string,
+      factoringReference: rec.factoringReferenceId as string | null
     }
   };
 }

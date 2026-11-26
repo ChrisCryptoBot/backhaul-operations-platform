@@ -1,6 +1,6 @@
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, test } from "vitest";
-import { buildInvoicePdf, pdfSafe, usdText, type InvoicePdfData } from "../src/lib/invoice-pdf";
+import { buildInvoicePdf, noticeOfAssignment, pdfSafe, usdText, type InvoicePdfData } from "../src/lib/invoice-pdf";
 
 const base: InvoicePdfData = {
   kind: "invoice",
@@ -60,5 +60,16 @@ describe("the invoice PDF (rule H)", () => {
   test("money reads as dollars and cents, credits negative", () => {
     expect(usdText(1234.5)).toBe("$1,234.50");
     expect(usdText(-200)).toBe("-$200.00");
+  });
+
+  test("the notice of assignment names the factor and its remit-to, never the carrier (rule C)", () => {
+    const text = noticeOfAssignment({ factor: "Triumph Business Capital", reference: "TBC-77", remitTo: "PO Box 610028, Dallas, TX", noaText: null }, "INV-DM-40010");
+    expect(text).toContain("payable only to Triumph Business Capital (reference TBC-77)");
+    expect(text).toContain("Remit to: PO Box 610028, Dallas, TX.");
+    expect(text).toContain("replaces any earlier copy of invoice INV-DM-40010");
+    expect(text).not.toContain("Demo Fleet");
+    const noAddress = noticeOfAssignment({ factor: "Triumph Business Capital", reference: null, remitTo: null, noaText: "Pay only the factor." }, "INV-1");
+    expect(noAddress).toContain("Pay only the factor.");
+    expect(noAddress).toContain("remit-to address is not on file: ask the factor before paying");
   });
 });

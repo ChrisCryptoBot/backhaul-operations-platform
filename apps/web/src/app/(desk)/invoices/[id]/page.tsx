@@ -23,6 +23,8 @@ import { factoringLabel, getFactoringView } from "@/server/partners/factoring";
 import { checkAccess } from "@/server/tl/access";
 import { unbilledDetentionOfLoad } from "@/server/tl/detention";
 import { getInvoice, unbilledExtrasOfLoad } from "@/server/tl/invoicing";
+import { factoringNotice } from "@/server/tl/invoice-pdf";
+import { noticeOfAssignment } from "@/lib/invoice-pdf";
 import { currentTerminal } from "@/server/tl/terminal";
 
 export const dynamic = "force-dynamic";
@@ -46,6 +48,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
     checkAccess("read")
   ]);
   if (!inv) notFound();
+  // A factored invoice is payable only to the factor (UCC 9-406): the sheet prints the same notice and remit-to as the PDF, never the carrier's own (docs/MONEY_PLAN.md, rule C).
+  const notice = await factoringNotice(inv.factoringStatus, inv.factoringReference);
   const me = access.ok ? access.identity : null;
   const canBill = !!me && can(me.role, me.grants, "bill");
   const canWriteOff = !!me && can(me.role, me.grants, "writeoff");
@@ -397,11 +401,17 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           </>
         ) : null}
 
-        {inv.status !== "paid" && (inv.company.remitTo || inv.company.paymentNote) ? (
+        {notice ? (
+          <>
+            <h2>Notice of assignment</h2>
+            <p className="rp-pre">{noticeOfAssignment(notice, inv.invoiceNumber)}</p>
+            {inv.status !== "paid" ? <p className="rp-pre">Remit payment to: {notice.remitTo ?? `${notice.factor} (address from the factor)`}</p> : null}
+          </>
+        ) : inv.status !== "paid" && (inv.company.remitTo || inv.company.paymentNote) ? (
           <>
             <h2>How to pay</h2>
-            {inv.company.remitTo ? <p style={{ whiteSpace: "pre-line" }}>Remit payment to: {inv.company.remitTo}</p> : null}
-            {inv.company.paymentNote ? <p className="rp-meta" style={{ whiteSpace: "pre-line" }}>{inv.company.paymentNote}</p> : null}
+            {inv.company.remitTo ? <p className="rp-pre">Remit payment to: {inv.company.remitTo}</p> : null}
+            {inv.company.paymentNote ? <p className="rp-meta rp-pre">{inv.company.paymentNote}</p> : null}
           </>
         ) : null}
 
