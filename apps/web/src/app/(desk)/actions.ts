@@ -55,7 +55,7 @@ import type { PayKind } from "@/server/tl/projector";
 import { quoteWarnings, readQuote, type QuoteValues } from "@/lib/quote";
 import { bookQuote, discardQuote, fitQuote, listQuotes, passQuote, quoteContext, saveQuote, zonedValues, type BookResult, type FitResult, type Override, type QuoteContext, type QuoteListRow, type QuoteSave } from "@/server/tl/quote";
 import type { LoadEditValues } from "@/lib/load-edit";
-import type { InvoiceForm } from "@/lib/invoicing";
+import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
 import { saveLoadDetails, type EditResult } from "@/server/tl/edit";
 import { assignFromQueue, assignOptions, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
@@ -1260,10 +1260,10 @@ export async function paySupplementalAction(
 ): Promise<PaidOut> {
   await requireCan("bill");
   if (shortAction === "writeoff") await requireCan("writeoff");
-  const text = amount.trim().replace(/,/g, "");
-  const typed = text === "" ? undefined : Number(text);
+  const typed = typedPayment(amount);
+  if (!typed.ok) return { ok: false, error: typed.error };
   const out = await payInvoiceRecord(invoiceId, new Date(), {
-    amount: typed,
+    amount: typed.amount,
     paidOn,
     method,
     shortAction: shortAction === "writeoff" ? "writeoff" : "balance",
@@ -1508,9 +1508,9 @@ export async function paidAction(
   await requireCan("bill");
   // Money that will never come in is written off by an admin; a person who only bills records what was received and leaves the rest owing.
   if (shortAction === "writeoff") await requireCan("writeoff");
-  const text = amount.trim().replace(/,/g, "");
-  const typed = text === "" ? undefined : Number(text);
-  const out = await markLoadPaid(loadId, new Date(), { amount: typed, paidOn, method, shortAction: shortAction === "writeoff" ? "writeoff" : "balance", shortReason, reference: (extra.reference ?? "").slice(0, 80), payer: (extra.payer ?? "").slice(0, 120), shortCode: extra.shortCode });
+  const typed = typedPayment(amount);
+  if (!typed.ok) return { ok: false, error: typed.error };
+  const out = await markLoadPaid(loadId, new Date(), { amount: typed.amount, paidOn, method, shortAction: shortAction === "writeoff" ? "writeoff" : "balance", shortReason, reference: (extra.reference ?? "").slice(0, 80), payer: (extra.payer ?? "").slice(0, 120), shortCode: extra.shortCode });
   if (out.ok) refreshLoads();
   return out;
 }

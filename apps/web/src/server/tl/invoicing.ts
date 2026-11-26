@@ -181,6 +181,8 @@ export type ShortAction = "balance" | "writeoff";
 const FACTORED_OPEN = ["requested", "submitted", "funded"];
 const dayOf = (d: Date, tz: string) => toCentralLocal(d.getTime(), tz).slice(0, 10);
 const dec = (n: number) => new Prisma.Decimal(n).toDecimalPlaces(2);
+/** The most one payment can be, on every path (one load or an invoice of several): far above any real invoice, so a slipped zero is caught. */
+export const MAX_PAYMENT = 1_000_000;
 
 /**
  * Record a payment against an invoice. The amount defaults to what is still owed. Paying all of it (or more) closes the invoice. Paying LESS keeps the invoice out with the balance
@@ -215,7 +217,7 @@ export async function markLoadPaid(
   const before = numOrNull(load.paidAmount) ?? 0;
   const owing = dec(billed).minus(dec(before)).toNumber();
   const amount = opts.amount ?? owing;
-  if (!Number.isFinite(amount) || !(amount > 0) || amount > 1_000_000) return { ok: false, error: "Type the amount that came in, above zero." };
+  if (!Number.isFinite(amount) || !(amount > 0) || amount > MAX_PAYMENT) return { ok: false, error: `Type the amount that came in, above zero and at most $${MAX_PAYMENT.toLocaleString("en-US")}.` };
   if (dec(amount).toNumber() !== amount) return { ok: false, error: "Dollars and cents, like 1,250.50." };
   const method = (opts.method ?? "").trim();
   if (method !== "" && !isPaidMethod(method)) return { ok: false, error: "Pick how it was paid from the list." };
@@ -246,7 +248,7 @@ export async function markLoadPaid(
   const done = await prisma.$transaction(async (tx) => {
     // Only the invoice as it was read is changed: a second click, or a payment entered in another tab a moment ago, finds the amount received has moved and records nothing twice.
     const claimed = await tx.load.updateMany({
-      where: { id: loadId, paymentStatus: "invoiced", paidAmount: load.paidAmount },
+      where: { id: loadId, workspaceId, deletedAt: null, paymentStatus: "invoiced", paidAmount: load.paidAmount, ...inTerminal(scope) },
       data: partial ? { paidAmount: after, paidMethod: method || null } : { paymentStatus: "paid", paidAt, paidAmount: after, paidMethod: method || null, ...(FACTORED_OPEN.includes(load.factoringStatus) ? { factoringStatus: "paid", factoringUpdatedAt: now } : {}), ...(writeoff ? { writeOffAmount: dec(shortBy), writeOffReason: shortWhy } : {}) }
     });
     if (claimed.count !== 1) return false;
@@ -458,7 +460,7 @@ export async function issueCreditMemo(loadId: string, input: { amount: number; r
       const record = await openInvoiceOf(tx, workspaceId, loadId);
       if (!record) return { ok: false, error: "This invoice has no record to credit (an imported invoice with no number)." };
       const claimed = await tx.load.updateMany({
-        where: { id: loadId, workspaceId, paymentStatus: "invoiced", paidAmount: load.paidAmount },
+        where: { id: loadId, workspaceId, deletedAt: null, paymentStatus: "invoiced", paidAmount: load.paidAmount, ...inTerminal(scope) },
         data: closes ? { paymentStatus: "paid", paidAt: now, paidAmount: after } : { paidAmount: after }
       });
       if (claimed.count !== 1) return { ok: false, error: "That invoice changed while you were looking at it. Reload and try again." };
@@ -966,7 +968,7 @@ export async function payInvoiceRecord(
   if (rec.status !== "open") return { ok: false, error: rec.status === "paid" ? `${rec.number} is already paid. Reload the page.` : `${rec.number} was taken back.` };
   const owing = dec(rec.total.toNumber()).minus(dec(rec.paidTotal.toNumber())).toNumber();
   const amount = opts.amount ?? owing;
-  if (!Number.isFinite(amount) || !(amount > 0) || amount > 10_000_000) return { ok: false, error: "Type the amount that came in, above zero." };
+  if (!Number.isFinite(amount) || !(amount > 0) || amount > MAX_PAYMENT) return { ok: false, error: `Type the amount that came in, above zero and at most $${MAX_PAYMENT.toLocaleString("en-US")}.` };
   if (dec(amount).toNumber() !== amount) return { ok: false, error: "Dollars and cents, like 1,250.50." };
   const method = (opts.method ?? "").trim();
   if (method !== "" && !isPaidMethod(method)) return { ok: false, error: "Pick how it was paid from the list." };

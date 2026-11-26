@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultInvoiceNumber, invoiceReadiness, owedOf, reminderText, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
+import { defaultInvoiceNumber, invoiceReadiness, owedOf, reminderText, typedPayment, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
 
 const ready = (over: Partial<ReadinessLoad> = {}): ReadinessLoad => ({ status: "completed", brokerName: "Acme", loadNumber: "AF-1", brokerEmail: "ap@acme.example", brokerPhone: null, closedWithoutPod: false, podNote: "Signed BOL", quotedRevenue: 1000, ...over });
 const form = (over: Partial<InvoiceForm> = {}): InvoiceForm => ({ number: "INV-AF-1", terms: "", detention: false, lumper: "", layover: "", otherLabel: "", other: "", ...over });
@@ -91,5 +91,16 @@ describe("what is owed on a part-paid invoice", () => {
     expect(owedOf(500, 520)).toBe(0);
     expect(owedOf(500, null)).toBe(500);
     expect(owedOf(null, 100)).toBeNull();
+  });
+});
+
+describe("the amount typed for a payment", () => {
+  it("blank means what is owed; dollars and cents are read as typed", () => {
+    expect(typedPayment("")).toEqual({ ok: true, amount: undefined });
+    expect(typedPayment(" 1,250.50 ")).toEqual({ ok: true, amount: 1250.5 });
+    expect(typedPayment("$980")).toEqual({ ok: true, amount: 980 });
+  });
+  it("anything else is refused, not read as a number", () => {
+    for (const bad of ["0x10", "1e3", "12.345", "-50", "abc", "Infinity"]) expect(typedPayment(bad).ok).toBe(false);
   });
 });

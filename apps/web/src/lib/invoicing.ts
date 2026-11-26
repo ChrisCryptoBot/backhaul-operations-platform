@@ -121,6 +121,17 @@ const dollars = (raw: string): { n: number; bad: boolean } => {
   return { n: bad ? 0 : n, bad };
 };
 
+/**
+ * The amount typed for a payment: blank means what is still owed (the server works it out); otherwise plain dollars and cents, read as text so nothing like 1e3 or 0x10 slips through
+ * as a number. Pure.
+ */
+export function typedPayment(raw: string): { ok: true; amount: number | undefined } | { ok: false; error: string } {
+  const s = (raw ?? "").trim().replace(/,/g, "").replace(/^\$/, "");
+  if (s === "") return { ok: true, amount: undefined };
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(s)) return { ok: false, error: "Type the amount that came in as dollars and cents, like 1,250.50." };
+  return { ok: true, amount: Number(s) };
+}
+
 /** Names an invoice line already has (compared in lower case): an "other" charge may not take one of them. */
 export const RESERVED_LABELS = ["line haul", "tonu fee", "fuel surcharge", "detention", "lumper", "layover"];
 
