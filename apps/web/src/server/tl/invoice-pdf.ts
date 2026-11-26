@@ -39,6 +39,8 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
   const issuer = { name: company.name, address: company.address, mc: company.mcNumber, dot: company.dotNumber, phone: company.phone, email: company.email, remitTo: company.remitTo, paymentNote: company.paymentNote };
 
   const visible = await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, ...inTerminal(terminal) }, select: { id: true } });
+  // A void invoice opened by its own record id: printed from the same view as its sheet (getInvoice checks the terminals), stamped Void.
+  if (!visible && (await prisma.invoice.count({ where: { id: loadId, workspaceId, kind: "invoice", supplementOfId: null, status: "void" } })) > 0) return fromSheet();
   if (!visible) {
     // Also support printing a supplemental invoice by its own invoice record id.
     const supp = await prisma.invoice.findFirst({
@@ -163,6 +165,9 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
   }
 
   // Gap 16: an invoice with no record (imported history) prints from the load as it always did.
+  return fromSheet();
+
+  async function fromSheet(): Promise<InvoicePdfData | null> {
   const inv = await getInvoice(loadId, workspaceId, terminal);
   if (!inv) return null;
   return {
@@ -171,7 +176,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     issued: day(inv.sent)!,
     due: day(inv.due),
     termsLabel: termsLabel(inv.terms),
-    status: inv.status === "paid" ? "Paid" : "Open",
+    status: inv.status === "paid" ? "Paid" : inv.status === "void" ? "Void" : "Open",
     issuer,
     billTo: { name: inv.billTo.name, mc: inv.billTo.mc, email: inv.billTo.email, phone: inv.billTo.phone },
     loads: [{ loadNumber: inv.load.number, rateCon: inv.load.rateCon, pro: inv.load.pro, bol: inv.load.bol, po: inv.load.po, origin: inv.load.origin, destination: inv.load.destination, pickedUp: null, delivered: day(inv.load.delivered), refs: inv.stops.flatMap((s) => s.refs).slice(0, 12), lines: inv.lines }],
@@ -183,6 +188,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     creditOf: null,
     factoring: await factoringNotice(inv.factoringStatus, inv.factoringReference, workspaceId)
   };
+  }
 }
 
 export async function invoicePdf(loadId: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null): Promise<{ filename: string; bytes: Uint8Array } | null> {

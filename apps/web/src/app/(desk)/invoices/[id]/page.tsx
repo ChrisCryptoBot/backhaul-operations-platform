@@ -115,7 +115,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
             Download packet
           </a>
         ) : null}
-        {canBill && !isSupplemental && inv.recordId ? (
+        {canBill && !isSupplemental && inv.recordId && inv.status !== "void" ? (
           <SupplementalDialog
             invoiceId={inv.recordId}
             invoiceNumber={inv.invoiceNumber}

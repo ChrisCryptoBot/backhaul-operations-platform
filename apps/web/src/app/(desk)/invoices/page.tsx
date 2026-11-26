@@ -5,7 +5,7 @@ import { dueAt, isOverdue, daysPastDue } from "@/lib/overdue";
 import Link from "next/link";
 import React from "react";
 import { Prisma } from "@prisma/client";
-import { agingFor, asInvoiceShow, countInvoices, INVOICE_SHOWS, INVOICE_SORT_KEYS, listInvoiceRows, listOpenSupplementals, SUPPLEMENTAL_OUT_CAP, type InvoiceSort } from "@/server/tl/queries";
+import { agingFor, asInvoiceShow, countInvoices, INVOICE_SHOWS, INVOICE_SORT_KEYS, listInvoiceRows, listOpenSupplementals, SUPPLEMENTAL_OUT_CAP, voidedInvoicesMatching, type InvoiceSort } from "@/server/tl/queries";
 import { listHistory } from "@/server/tl/history";
 import { ChaseActions } from "@/components/desk/chase-actions";
 import { ApplyPaymentButton } from "@/components/desk/apply-payment";
@@ -118,7 +118,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
   const readyPage = pageOf(searchParams?.ready, readyTotal, READY_PAGE);
   const outPage = pageOf(searchParams?.out, outTotal, OUT_PAGE);
   const paidPage = pageOf(searchParams?.paid, paidTotal, PAID_PAGE);
-  const [toInvoice, open, paid, aging, detention, proposed, history, tz, supps] = await Promise.all([
+  const [toInvoice, open, paid, aging, detention, proposed, history, tz, supps, voided] = await Promise.all([
     listInvoiceRows(undefined, { scope: "ready", q, terminal, sort: readySort, skip: (readyPage - 1) * READY_PAGE, take: READY_PAGE }),
     listInvoiceRows(undefined, { scope: "out", q, terminal, show, sort: outSort, skip: (outPage - 1) * OUT_PAGE, take: OUT_PAGE }),
     listInvoiceRows(undefined, { scope: "paid", q, terminal, sort: paidSort, skip: (paidPage - 1) * PAID_PAGE, take: PAID_PAGE }),
@@ -130,7 +130,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     q ? listHistory({ q, pageSize: 1, terminal }) : Promise.resolve(null),
     workspaceTimezone(currentWorkspaceId()),
     // Open supplemental invoices are chased and paid on their own, so they are rows of their own under Out (the aging and the rail count them the same way).
-    listOpenSupplementals(undefined, { q, terminal, show })
+    listOpenSupplementals(undefined, { q, terminal, show }),
+    // A number that went to a customer and was taken back is still found by a search, and opens read-only.
+    q ? voidedInvoicesMatching(q, undefined, terminal) : Promise.resolve([])
   ]);
   // Factoring by batch: only when this fleet's factor takes invoices as files (Settings, Factoring terms).
   const factoringTerms = await getFactoringTerms();
@@ -412,6 +414,20 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
           {history.record.averageDaysToPay != null ? ` in ${history.record.averageDaysToPay.toFixed(1)} days on average` : ""}
           {history.record.shortPaid > 0 ? `, ${history.record.shortPaid} paid short` : ""}
           {history.record.outstanding > 0 ? `, ${usd(history.record.outstanding, 2)} still out` : ""}.
+        </p>
+      ) : null}
+      {voided.length > 0 ? (
+        <p className="tl-note t-lede" role="note">
+          Taken back:{" "}
+          {voided.map((v, i) => (
+            <React.Fragment key={v.id}>
+              {i > 0 ? "; " : ""}
+              <Link href={`/invoices/${v.id}`}>{v.number}</Link>
+              {v.customer ? ` (${v.customer})` : ""}, void{v.voidedAt ? ` ${dayYear(v.voidedAt)}` : ""}
+              {v.voidReason ? `: ${v.voidReason}` : ""}
+            </React.Fragment>
+          ))}
+          .
         </p>
       ) : null}
       <Card title={`Out and waiting · ${outAll}${q || show ? " matching" : ""}`} action={<a className="tl-btn ghost sm" href={exportHref("out", searchParams?.outSort)}>Export Out CSV</a>}>

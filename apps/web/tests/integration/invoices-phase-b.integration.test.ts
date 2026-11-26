@@ -1,8 +1,41 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { agingSummary, clearAgingCache } from "@/server/tl/aging";
-import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo } from "@/server/tl/invoicing";
-import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices } from "@/server/tl/queries";
+import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo, voidInvoice } from "@/server/tl/invoicing";
+import { invoicePdfData } from "@/server/tl/invoice-pdf";
+import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices, voidedInvoicesMatching } from "@/server/tl/queries";
+
+describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B4: a voided invoice still opens", () => {
+  const W3 = "ib3-w";
+  let loadId = "";
+  const clean = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: W3 } });
+    await prisma.workspace.deleteMany({ where: { id: W3 } });
+  };
+  beforeAll(async () => {
+    await clean();
+    await prisma.workspace.create({ data: { id: W3, name: "IB3 Fleet", plan: "enterprise" } as never });
+    loadId = (await prisma.load.create({ data: { workspaceId: W3, loadNumber: "IB3-1", brokerName: "IB3 Customer", originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", loadedMiles: 200, status: "completed", completedAt: new Date("2026-11-01T18:00:00Z"), quotedRevenue: 900, podNote: "Signed" } as never })).id;
+    expect((await invoiceLoad(loadId, { form: { number: "IB3-INV-1", terms: "30", detention: false, lumper: "", layover: "", otherLabel: "", other: "" } }, new Date("2026-11-02T18:00:00Z"), W3, null)).ok).toBe(true);
+    expect((await voidInvoice(loadId, "Wrong customer", new Date("2026-11-03T18:00:00Z"), W3, null)).ok).toBe(true);
+  });
+  afterAll(clean);
+
+  test("its record opens read-only, stamped void with the reason, and its PDF says Void", async () => {
+    const rec = await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W3, number: "IB3-INV-1" } });
+    const sheet = await getInvoice(rec.id, W3, null);
+    expect(sheet).toMatchObject({ invoiceNumber: "IB3-INV-1", status: "void", voidReason: "Wrong customer", total: 900, supplementOf: null });
+    expect(sheet?.loads.map((l) => l.number)).toEqual(["IB3-1"]);
+    expect((await invoicePdfData(rec.id, W3, null))?.status).toBe("Void");
+    // The load itself is ready to invoice again, and its own id no longer opens an invoice.
+    expect(await getInvoice(loadId, W3, null)).toBeNull();
+  });
+
+  test("a search for its number finds it", async () => {
+    expect((await voidedInvoicesMatching("IB3-INV", W3, null)).map((v) => [v.number, v.voidReason])).toEqual([["IB3-INV-1", "Wrong customer"]]);
+    expect(await voidedInvoicesMatching("ab", W3, null)).toEqual([]);
+  });
+});
 
 describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B2: one payment, several invoices, all or none", () => {
   const W2 = "ib2-w";

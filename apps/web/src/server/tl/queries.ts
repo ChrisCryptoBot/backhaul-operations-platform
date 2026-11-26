@@ -682,3 +682,25 @@ export async function payableInvoices(q: string, workspaceId = currentWorkspaceI
     .sort((a, b) => (a.due ?? "").localeCompare(b.due ?? "") || a.number.localeCompare(b.number))
     .slice(0, PAYABLE_PAGE);
 }
+
+/** An invoice that was taken back: its number went to the customer, so a search for it says so and opens it (read-only, stamped void). */
+export type VoidedInvoice = { id: string; number: string; customer: string | null; voidedAt: Date | null; voidReason: string | null };
+
+/** The void invoices whose number matches the search (at most a few), narrowed by the header's terminal the way the lists are. Nothing without a search. */
+export async function voidedInvoicesMatching(q: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null): Promise<VoidedInvoice[]> {
+  const text = (q ?? "").trim();
+  if (text.length < 3) return [];
+  const rows = await prisma.invoice.findMany({
+    where: {
+      workspaceId,
+      kind: "invoice",
+      status: "void",
+      number: { contains: text, mode: "insensitive" },
+      ...(terminal == null ? {} : { OR: [{ loads: { some: { load: inTerminal(terminal) } } }, { supplementOf: { loads: { some: { load: inTerminal(terminal) } } } }] })
+    },
+    orderBy: [{ voidedAt: "desc" }, { id: "asc" }],
+    take: 5,
+    select: { id: true, number: true, billToName: true, voidedAt: true, voidReason: true }
+  });
+  return rows.map((r) => ({ id: r.id, number: r.number, customer: r.billToName, voidedAt: r.voidedAt, voidReason: r.voidReason }));
+}

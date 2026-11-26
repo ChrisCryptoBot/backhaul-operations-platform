@@ -683,24 +683,28 @@ function toSupplementalSummary(
   };
 }
 
-/** View for `/invoices/[id]` when `id` is a supplemental invoice record id rather than a load id. */
+/**
+ * View for `/invoices/[id]` when `id` is an invoice record id rather than a load id: a supplemental invoice, or an invoice that was taken back (void). A void invoice's number went to the
+ * customer and stays used, so it can still be opened, read-only, stamped void with the reason. An open or paid invoice of a load is read through its load.
+ */
 async function getSupplementalInvoiceView(invoiceId: string, workspaceId: string, scope: Terminals) {
   const supp = await prisma.invoice.findFirst({
-    where: { id: invoiceId, workspaceId, kind: "invoice", supplementOfId: { not: null } },
+    where: { id: invoiceId, workspaceId, kind: "invoice" },
     include: {
       lines: { orderBy: { sort: "asc" } },
       payments: { orderBy: [{ paidAt: "asc" }, { id: "asc" }] },
+      loads: { select: { loadId: true } },
       supplementOf: { select: { id: true, number: true, loads: { select: { loadId: true } }, lines: { orderBy: { sort: "asc" }, select: { loadId: true } } } }
     }
   });
-  if (!supp || !supp.supplementOf) return null;
+  if (!supp || (!supp.supplementOf && supp.status !== "void")) return null;
   if (!(await invoiceInScope(supp.id, workspaceId, scope))) return null;
   const ws = await prisma.workspace.findUnique({ where: { id: workspaceId } });
   if (!ws) return null;
   const order: string[] = [];
   for (const x of supp.lines) if (x.loadId && !order.includes(x.loadId)) order.push(x.loadId);
-  for (const x of supp.supplementOf.lines) if (x.loadId && !order.includes(x.loadId)) order.push(x.loadId);
-  for (const x of supp.supplementOf.loads) if (!order.includes(x.loadId)) order.push(x.loadId);
+  for (const x of supp.supplementOf?.lines ?? []) if (x.loadId && !order.includes(x.loadId)) order.push(x.loadId);
+  for (const x of supp.supplementOf?.loads ?? supp.loads) if (!order.includes(x.loadId)) order.push(x.loadId);
   const [loadRows, memos, lastChase] = await Promise.all([
     order.length > 0 ? prisma.load.findMany({ where: { id: { in: order }, workspaceId }, include: { stops: { orderBy: { stopSequence: "asc" } } } }) : Promise.resolve([]),
     prisma.invoice.findMany({ where: { workspaceId, kind: "credit_memo", creditOfId: supp.id }, include: { lines: true }, orderBy: [{ issuedAt: "asc" }, { id: "asc" }] }),
@@ -778,7 +782,7 @@ async function getSupplementalInvoiceView(invoiceId: string, workspaceId: string
       status: (m.status === "void" ? "void" : "paid") as "void" | "paid",
       voidReason: m.voidReason
     })),
-    supplementOf: { id: supp.supplementOf.id, number: supp.supplementOf.number, loadId: order[0] ?? null },
+    supplementOf: supp.supplementOf ? { id: supp.supplementOf.id, number: supp.supplementOf.number, loadId: order[0] ?? null } : null,
     supplementals: [] as SupplementalSummary[],
     factoringStatus: supp.factoringStatus as string,
     factoringReference: supp.factoringReferenceId as string | null,
