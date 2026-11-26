@@ -54,6 +54,7 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
     out.removed = plan.remove.length;
   }
   const oldPdf = new Map((await transport.driverStatementRows(orgId)).map((r) => [`${r.driver_sub}|${r.desk_statement_id}`, r.pdf_path]));
+  const tz = plan.write.length > 0 ? await workspaceTimezone(workspaceId) : undefined;
   for (const w of plan.write) {
     try {
       const s = await getSettlement(w.id, workspaceId);
@@ -63,7 +64,7 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
       const secrets = loads.flatMap((l) => loadSecrets(l));
       const pdf = await buildStatementPdf({ ...data, voidReason: null, statement: driverSafeStatement(data.statement) });
       const path = `${deskFileFolder(orgId, w.driverSub)}st-${w.id}-${createHash("sha256").update(pdf).digest("hex").slice(0, 10)}.pdf`;
-      const row = toStatementRow({ orgId, driverSub: w.driverSub, s, pdfPath: path, rev: w.rev });
+      const row = toStatementRow({ orgId, driverSub: w.driverSub, s, pdfPath: path, rev: w.rev, tz });
       assertStatementSafe(row, secrets);
       await transport.uploadDeskFile(path, pdf, "application/pdf");
       await transport.upsertDriverStatement(row);

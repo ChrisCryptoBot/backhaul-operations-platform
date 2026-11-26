@@ -359,8 +359,13 @@ export function PayrollSend({ readyIds, reason, canAct = true, who }: { readyIds
         setError(out.error);
         return;
       }
-      setError("");
-      toast({ text: `${out.sent} ${out.sent === 1 ? "statement" : "statements"} sent (reference ${out.reference}).`, tone: "ok" });
+      setError(out.refusedNote ?? "");
+      toast({
+        text: out.refusedNote
+          ? `${out.sent} ${out.sent === 1 ? "statement" : "statements"} sent (reference ${out.reference}). ${out.refusedNote}`
+          : `${out.sent} ${out.sent === 1 ? "statement" : "statements"} sent (reference ${out.reference}).`,
+        tone: out.refusedNote ? "plain" : "ok"
+      });
       document.querySelectorAll<HTMLInputElement>("input[data-payroll]").forEach((i) => (i.checked = false));
       setTicked([]);
       router.refresh();

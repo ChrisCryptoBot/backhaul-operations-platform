@@ -38,4 +38,14 @@ describe("a statement in its parts", () => {
     const bare = toGustoPayments({ statements: [{ id: "s2", number: "ST-0002", employeeId: "E-1", workerType: "contractor", total: 10, periodStart: "2026-11-02", periodEnd: "2026-11-08" }] }).payments[0]!;
     expect(bare.wages).toBeUndefined();
   });
+
+  test("a deduction put in wage adjustments can leave net positive while wagesCents goes below zero", () => {
+    const p = payrollParts([
+      { kind: "load", amount: 100 },
+      { kind: "adjustment", amount: -200 },
+      { kind: "reimbursement", amount: 400 }
+    ]);
+    expect(p).toEqual({ wagesCents: -10000, reimbursementCents: 40000, otherCents: 0 });
+    expect(p.wagesCents < 0).toBe(true);
+  });
 });

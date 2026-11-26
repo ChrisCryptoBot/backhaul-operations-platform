@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { paidMethodLabel } from "@/lib/pay-method";
 import type { Terminals } from "@/lib/scope";
+import { isPayrollInternalRef, payrollStateOf } from "@/lib/statement-pay";
 import { buildStatementPdf, ytdFromRows, type StatementPdfData, type StatementYtd } from "@/lib/statement-pdf";
 import { centralMidnight, centralParts } from "@/lib/zoned";
 import { ledgerBalances } from "./deductions";
@@ -33,11 +34,17 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
   const day = (iso: string | null) => (iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: zone }).format(new Date(iso)) : null);
   const [balances, ytd] = await Promise.all([ledgerBalances(prisma, workspaceId, [s.driver.id]), statementYtd(s.driver.id, s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now, workspaceId, zone)]);
   const b = balances.get(s.driver.id)!;
+  const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
+  const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const payoutText = s.paidAt
-    ? `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && s.payrollReference ? ` (run ${s.payrollReference})` : ""}`
-    : s.payrollSentAt
-      ? `Sent to payroll ${day(s.payrollSentAt)}${s.payrollReference ? ` (${s.payrollReference})` : ""}`
-      : null;
+    ? `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && externalRef ? ` (run ${externalRef})` : ""}`
+    : state === "unconfirmed" && s.payrollSentAt
+      ? `Sent to payroll ${day(s.payrollSentAt)}, awaiting confirmation`
+      : state === "sending"
+        ? "Sending to payroll"
+        : state === "sent" && s.payrollSentAt
+          ? `Sent to payroll ${day(s.payrollSentAt)}${externalRef ? ` (${externalRef})` : ""}`
+          : null;
   return {
     number: s.number,
     status: s.status,

@@ -48,10 +48,13 @@ export const MONEY_MOVING: readonly Capability[] = ["factoring", "payroll"];
 
 export const counselApproved = (env: Record<string, string | undefined>): boolean => env[MONEY_MOVING_ENV]?.trim().toLowerCase() === "yes";
 
-/** Whether this call to a company would move money. Factoring's only call is a submit; payroll's is a send unless it is the status check. */
+/** Whether this call to a company would move money. Factoring's only call is a submit; payroll's is a send unless it is a read ("status" or "lookup"). */
 export function movesMoney(capability: string, input: unknown): boolean {
   if (capability === "factoring") return true;
-  if (capability === "payroll") return !(input && typeof input === "object" && (input as { op?: unknown }).op === "status");
+  if (capability === "payroll") {
+    const op = input && typeof input === "object" ? (input as { op?: unknown }).op : undefined;
+    return op !== "status" && op !== "lookup";
+  }
   return false;
 }
 

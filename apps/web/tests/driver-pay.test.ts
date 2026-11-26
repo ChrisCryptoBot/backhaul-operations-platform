@@ -47,9 +47,12 @@ describe("a statement for the phone", () => {
   test("where it stands", () => {
     expect(payState({ status: "final", paidAt: null, payrollSentAt: null })).toBe("finalized");
     expect(payState({ status: "final", paidAt: null, payrollSentAt: "x" })).toBe("sent");
+    expect(payState({ status: "final", paidAt: null, payrollSentAt: "x", payrollReference: "pending:abc" })).toBe("finalized");
+    expect(payState({ status: "final", paidAt: null, payrollSentAt: "x", payrollReference: "unconfirmed:abc" })).toBe("finalized");
     expect(payState({ status: "final", paidAt: "x", payrollSentAt: "x" })).toBe("paid");
     expect(payState({ status: "void", paidAt: null, payrollSentAt: null })).toBe("void");
     expect(toStatementRow({ orgId: "o", driverSub: "u", s: { ...s, paidAt: "2026-11-16T17:00:00Z", paidMethod: "check" }, pdfPath: null, rev: "1" })).toMatchObject({ state: "paid", paid_on: "2026-11-16", paid_method: "Check" });
+    expect(toStatementRow({ orgId: "o", driverSub: "u", s: { ...s, paidAt: "2026-11-10T02:00:00Z", paidMethod: "payroll" }, pdfPath: null, rev: "1", tz: "America/Chicago" })).toMatchObject({ state: "paid", paid_on: "2026-11-09", paid_method: "Payroll" });
   });
 
   test("every key the desk sends is a column the phone project has", () => {

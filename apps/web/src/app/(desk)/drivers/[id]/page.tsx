@@ -9,6 +9,7 @@ import { ACTION_LABEL } from "@/lib/audit-diff";
 import { dateTime, dayYear, miles, payLabel, shortDate, usd } from "@/lib/desk-format";
 import { ymdOf } from "@/lib/fleet-forms";
 import { paidMethodLabel } from "@/lib/pay-method";
+import { payrollStateOf } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { checkAccess } from "@/server/tl/access";
 import { listAudit } from "@/server/tl/audit";
@@ -84,8 +85,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
   const statementStatus = (st: (typeof statements.rows)[number]) => {
     if (st.status === "void") return <span className="tl-chip bad">Void</span>;
     if (st.status === "draft") return <span className="tl-chip info">Draft</span>;
-    if (st.paidAt) return <span className="tl-chip ok">Paid {dayYear(st.paidAt)}{st.paidMethod ? ` · ${paidMethodLabel(st.paidMethod)}` : ""}</span>;
-    if (st.payrollSentAt) return <span className="tl-chip ok">Sent to payroll {dayYear(st.payrollSentAt)}</span>;
+    const pState = payrollStateOf(st);
+    if (pState === "paid" && st.paidAt) return <span className="tl-chip ok">Paid {dayYear(st.paidAt)}{st.paidMethod ? ` · ${paidMethodLabel(st.paidMethod)}` : ""}</span>;
+    if (pState === "sending") return <span className="tl-chip warn">Sending to payroll</span>;
+    if (pState === "unconfirmed") return <span className="tl-chip warn">Sent, no answer yet</span>;
+    if (pState === "sent") return <span className="tl-chip ok">Sent to payroll {dayYear(st.payrollSentAt)}</span>;
     return <span className="tl-chip ok">Finalized {dayYear(st.finalizedAt)}</span>;
   };
 

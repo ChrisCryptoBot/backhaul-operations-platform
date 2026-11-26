@@ -2,7 +2,10 @@ import { DEDUCTION_ROW_LABEL, type DeductionOption, type DeductionRowKind } from
 import { paidMethodLabel } from "./pay-method";
 import { numberInText } from "./secret-text";
 import { statementRows, type Statement, type StatementLine } from "./settlement";
+import { payrollStateOf } from "./statement-pay";
 import type { StatementYtd } from "./statement-pdf";
+import { DEFAULT_TZ } from "./tz";
+import { toCentralLocal } from "./zoned";
 
 /**
  * A driver's pay as their own phone is told it (sync plan Step 5a), pure: statements and balances, in whole cents, with exactly the keys the phone project's tables hold
@@ -52,10 +55,11 @@ export function driverSafeStatement<T extends Pick<Statement, "lines">>(st: T): 
   return { ...st, lines: st.lines.map((l) => ({ ...l, basis: driverBasis(l) })) };
 }
 
-export function payState(s: { status: string; paidAt: string | null; payrollSentAt: string | null }): PayState {
+export function payState(s: { status: string; paidAt: string | null; payrollSentAt: string | null; payrollReference?: string | null }): PayState {
   if (s.status === "void") return "void";
-  if (s.paidAt) return "paid";
-  return s.payrollSentAt ? "sent" : "finalized";
+  const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference ?? null });
+  if (state === "paid") return "paid";
+  return state === "sent" ? "sent" : "finalized";
 }
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
@@ -96,9 +100,10 @@ export function assertStatementSafe(row: DriverStatementRow, secrets: readonly n
 export function toStatementRow(i: {
   orgId: string;
   driverSub: string;
-  s: { id: string; number: string; status: string; start: string; end: string; finalizedAt: string | null; paidAt: string | null; paidMethod: string | null; payrollSentAt: string | null; statement: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions" | "total"> };
+  s: { id: string; number: string; status: string; start: string; end: string; finalizedAt: string | null; paidAt: string | null; paidMethod: string | null; payrollSentAt: string | null; payrollReference?: string | null; statement: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions" | "total"> };
   pdfPath: string | null;
   rev: string;
+  tz?: string;
 }): DriverStatementRow {
   const state = payState(i.s);
   return {
@@ -112,7 +117,7 @@ export function toStatementRow(i: {
     total_cents: cents(i.s.statement.total),
     lines: payLines(i.s.statement),
     finalized_at: i.s.finalizedAt,
-    paid_on: state === "paid" && i.s.paidAt ? i.s.paidAt.slice(0, 10) : null,
+    paid_on: state === "paid" && i.s.paidAt ? toCentralLocal(new Date(i.s.paidAt).getTime(), i.tz ?? DEFAULT_TZ).slice(0, 10) : null,
     paid_method: state === "paid" && i.s.paidMethod ? cut(paidMethodLabel(i.s.paidMethod), 40) : null,
     pdf_path: i.pdfPath,
     desk_rev: i.rev

@@ -5,7 +5,7 @@ import { DocHead } from "@/components/desk/doc-head";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { DeductionLedger, FuelLedger, NetPay } from "@/components/desk/statement-fuel";
 import { PrintButton } from "@/components/desk/kpi/print-button";
-import { MarkSettlementPaid, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
+import { MarkSettlementPaid, PayrollStatusModal, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
 import { PageHead } from "@/components/desk/ui";
 import { dateTime, dayYear, shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -13,6 +13,7 @@ import { can, whoCan } from "@/lib/roles";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { getSettlement } from "@/server/tl/settlement";
 import { lineKey, payNote, totalLabel } from "@/lib/settlement";
+import { isPayrollInternalRef, payrollStateOf } from "@/lib/statement-pay";
 import { currentTerminal } from "@/server/tl/terminal";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,7 @@ export default async function StatementPage({ params }: { params: { id: string }
   const canBill = !!me && can(me.role, me.grants, "bill");
   const canPayout = !!me && can(me.role, me.grants, "payout");
   const canVoid = !!me && can(me.role, me.grants, "writeoff");
+  const isAdmin = !!me && can(me.role, me.grants, "admin");
   const st = s.statement;
 
   if (s.status === "draft") {
@@ -78,22 +80,33 @@ export default async function StatementPage({ params }: { params: { id: string }
     );
   }
 
-  const paidOut = !!(s.paidAt || s.payrollSentAt);
+  const pState = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
+  const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
+  const paidOut = pState !== "none";
   const stamp =
     s.status === "void"
       ? ({ text: "Void", tone: "bad" } as const)
-      : s.paidAt
+      : pState === "paid" && s.paidAt
         ? ({ text: s.paidMethod === "payroll" ? `Paid by payroll ${shortDate(s.paidAt)}` : `Paid ${shortDate(s.paidAt)}${s.paidMethod ? ` · ${paidMethodLabel(s.paidMethod)}` : ""}`, tone: "good" } as const)
-        : s.payrollSentAt
-          ? ({ text: `Sent to payroll ${shortDate(s.payrollSentAt)}`, tone: "good" } as const)
-          : s.finalizedAt
-            ? ({ text: `Finalized ${shortDate(s.finalizedAt)}`, tone: "good" } as const)
-            : undefined;
-  const payoutText = s.paidAt
-    ? `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && s.payrollReference ? ` (run ${s.payrollReference})` : ""}`
-    : s.payrollSentAt
-      ? `Sent to payroll ${dayYear(s.payrollSentAt)}${s.payrollReference ? ` (${s.payrollReference})` : ""}`
-      : null;
+        : pState === "sending"
+          ? ({ text: "Sending to payroll", tone: "plain" } as const)
+          : pState === "unconfirmed"
+            ? ({ text: "Sent, no answer yet", tone: "plain" } as const)
+            : pState === "sent" && s.payrollSentAt
+              ? ({ text: `Sent to payroll ${shortDate(s.payrollSentAt)}`, tone: "good" } as const)
+              : s.finalizedAt
+                ? ({ text: `Finalized ${shortDate(s.finalizedAt)}`, tone: "good" } as const)
+                : undefined;
+  const payoutText =
+    pState === "paid" && s.paidAt
+      ? `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && externalRef ? ` (run ${externalRef})` : ""}`
+      : pState === "sending"
+        ? "Sending to payroll now — waiting for an answer"
+        : pState === "unconfirmed" && s.payrollSentAt
+          ? `Sent to payroll ${dayYear(s.payrollSentAt)}, waiting for an answer`
+          : pState === "sent" && s.payrollSentAt
+            ? `Sent to payroll ${dayYear(s.payrollSentAt)}${externalRef ? ` (${externalRef})` : ""}`
+            : null;
 
   return (
     <>
@@ -118,6 +131,9 @@ export default async function StatementPage({ params }: { params: { id: string }
             {canPayout ? <MarkSettlementPaid id={s.id} number={s.number} driverName={s.driver.name} total={st.total} /> : null}
             {canVoid ? <VoidStatement id={s.id} number={s.number} /> : canPayout ? <span className="tl-sub">Only an admin can void a finalized statement.</span> : null}
           </>
+        ) : null}
+        {s.status === "final" && (pState === "unconfirmed" || pState === "sent") && isAdmin ? (
+          <PayrollStatusModal id={s.id} number={s.number} driverName={s.driver.name} state={pState} reference={externalRef} />
         ) : null}
       </div>
       <article className="rp">

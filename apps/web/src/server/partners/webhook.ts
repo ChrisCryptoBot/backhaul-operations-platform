@@ -116,7 +116,7 @@ async function applyEvent(conn: PartnerConnection, event: NeutralEvent, now: Dat
       if (load && !applied) detail = "Not an allowed step from where the invoice is.";
     }
   } else if (event.kind === "payroll.paid" && conn.capability === "payroll") {
-    applied = await applyPayrollPaid(event.reference, now, conn.workspaceId, { via: "webhook" });
+    applied = await applyPayrollPaid(event.reference, now, conn.workspaceId, { paidAt: event.paidAt, via: "webhook" });
     if (!applied) detail = "No sent statements on that run.";
   } else if (event.kind === "payroll.rejected" && conn.capability === "payroll") {
     // The statement the refusal is for, when the company names one; otherwise the whole run.

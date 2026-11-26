@@ -8,6 +8,7 @@ import type { AuditSnapshot } from "@/lib/audit-diff";
 import { rateConTotal, type PayKind } from "@/lib/pay";
 import { milesGapSummary, type PayMilesBasis } from "@/lib/pay-arrangement";
 import { computeStatement, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type FuelLine, type FuelRefund, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
+import { payrollStateOf } from "@/lib/statement-pay";
 import { DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
 import { emitStatement } from "@/server/webhooks/emit";
@@ -556,8 +557,11 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement can be voided." };
   // Voiding frees its loads to be paid on another statement. Once the statement has been sent to payroll the driver has been paid on it, so that would pay them twice.
-  if (s.payrollSentAt) return { ok: false, error: `${s.number} was sent to payroll, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
-  if (s.paidAt) return { ok: false, error: `${s.number} was marked paid ${ymd(s.paidAt)}, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
+  const pState = payrollStateOf(s, now);
+  if (pState === "paid") return { ok: false, error: `${s.number} was marked paid${s.paidAt ? ` ${ymd(s.paidAt)}` : ""}, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
+  if (pState === "sending") return { ok: false, error: `${s.number} is being sent to payroll right now. Wait a moment and reload it.` };
+  if (pState === "unconfirmed") return { ok: false, error: `${s.number} was sent to payroll without a clear answer. Wait for confirmation or ask an admin to resolve its payroll status before voiding.` };
+  if (pState === "sent") return { ok: false, error: `${s.number} was sent to payroll, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
   const total = numOrNull(s.total) ?? 0;
   try {
     await prisma.$transaction(async (tx) => {
@@ -628,8 +632,11 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement is paid." };
-  if (s.payrollSentAt) return { ok: false, error: `${s.number} was sent to payroll, so the driver is being paid on it there.` };
-  if (s.paidAt) return { ok: false, error: `${s.number} was already marked paid ${ymd(s.paidAt)}.` };
+  const pState = payrollStateOf(s, now);
+  if (pState === "paid") return { ok: false, error: `${s.number} was already marked paid${s.paidAt ? ` ${ymd(s.paidAt)}` : ""}.` };
+  if (pState === "sending") return { ok: false, error: `${s.number} is being sent to payroll right now. Wait a moment and reload it.` };
+  if (pState === "unconfirmed") return { ok: false, error: `${s.number} was sent to payroll without a clear answer. Wait for confirmation or ask an admin to resolve its payroll status before marking it paid.` };
+  if (pState === "sent") return { ok: false, error: `${s.number} was sent to payroll, so the driver is being paid on it there.` };
   const done = await prisma.$transaction(async (tx) => {
     const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, paidAt: null }, data: { paidAt: new Date(`${input.paidOn}T17:00:00Z`), paidMethod: input.method } });
     if (out.count !== 1) return false;

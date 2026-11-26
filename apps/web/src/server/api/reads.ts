@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { encodeCursor, type Cursor } from "@/lib/api-keys";
 import { notQuote } from "@/lib/quote-status";
+import { isPayrollInternalRef } from "@/lib/statement-pay";
 
 /**
  * What the partner read API answers (docs/MONEY_PLAN.md, Wave 7 step 2). Every function takes the workspace as a required parameter, with no default, and reads only that workspace's rows.
@@ -90,9 +91,9 @@ export const shapeSettlement = (r: Prisma.SettlementGetPayload<{ select: typeof 
     voided_at: iso(r.voidedAt),
     paid_at: iso(r.paidAt),
     paid_method: r.paidMethod,
-    // A claim the desk holds while it is sending (pending:...) is not a payroll run yet.
-    payroll_reference: r.payrollReference && !r.payrollReference.startsWith("pending:") ? r.payrollReference : null,
-    payroll_sent_at: r.payrollReference && !r.payrollReference.startsWith("pending:") ? iso(r.payrollSentAt) : null,
+    // An in-flight or unconfirmed claim (pending:... / unconfirmed:...) is not a confirmed payroll run yet.
+    payroll_reference: r.payrollReference && !isPayrollInternalRef(r.payrollReference) ? r.payrollReference : null,
+    payroll_sent_at: r.payrollReference && !isPayrollInternalRef(r.payrollReference) ? iso(r.payrollSentAt) : null,
     created_at: iso(r.createdAt),
     updated_at: iso(r.updatedAt)
 });

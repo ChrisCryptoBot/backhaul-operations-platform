@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { prisma } from "@/lib/db";
-import { sandboxPayrollEvent, SANDBOX_CLEAR_HOURS } from "@/server/partners/adapters/gusto";
+import { clearSandboxGustoRuns, sandboxPayrollEvent, SANDBOX_CLEAR_HOURS, SANDBOX_REJECT_SUBMIT_PREFIX } from "@/server/partners/adapters/gusto";
+import { partnerAdapters } from "@/server/partners/call";
 import { webhookPath } from "@/server/partners/connections";
-import { pollPayrollStatus, sendToPayroll } from "@/server/partners/payroll";
+import { listPayroll, pollPayrollStatus, resolvePayrollStatus, sendToPayroll } from "@/server/partners/payroll";
 import { saveKeysAndConnect } from "@/server/partners/setup";
 import { handleWebhook } from "@/server/partners/webhook";
+import { markSettlementPaid, voidSettlement } from "@/server/tl/settlement";
 
 /**
  * The payroll status poll on the simulator (docs/MONEY_PLAN.md, Wave 4 step 5, gap 12): a run sent days ago is asked about; paid marks it paid on the day it cleared, a refused worker's statement
@@ -169,5 +171,109 @@ describe.skipIf(!run)("the payroll status poll", () => {
     const paidTwice = await prisma.auditEvent.findMany({ where: { workspaceId: W, action: "partner_event", summary: { contains: "paid by payroll" } }, select: { summary: true } });
     const numbers = paidTwice.flatMap((p) => p.summary.match(/ST-PP-\d+/g) ?? []);
     expect(new Set(numbers).size).toBe(numbers.length);
+  });
+
+  test("mixed submit outcome releases only refused statements, keeps accepted on run, and names statement numbers rather than CUIDs", async () => {
+    clearSandboxGustoRuns();
+    const okSt = await statement("w-10");
+    const badSt = await statement(`${SANDBOX_REJECT_SUBMIT_PREFIX}10`);
+    const out = await sendToPayroll([okSt.id, badSt.id], NOW, W);
+    expect(out).toMatchObject({ ok: true, sent: 1, refused: 1 });
+    if (out.ok) {
+      expect(out.refusedNote).toContain(badSt.number);
+      expect(out.refusedNote).not.toContain(badSt.id);
+    }
+    expect((await get(okSt.id)).payrollReference).toMatch(/^GUS-SBX-/);
+    expect(await get(badSt.id)).toMatchObject({ payrollSentAt: null, payrollReference: null, payrollRejectReason: "The worker's payroll setup is incomplete at Gusto." });
+    // Sending only a submit-refused statement returns ok: false with statement number and zero CUIDs.
+    const solo = await sendToPayroll([badSt.id], NOW, W);
+    expect(solo.ok).toBe(false);
+    if (!solo.ok) {
+      expect(solo.error).toContain(badSt.number);
+      expect(solo.error).not.toContain(badSt.id);
+    }
+  });
+
+  test("negative wages after adjustments are refused on sendToPayroll and excluded from listPayroll.readyIds", async () => {
+    n += 1;
+    const d = await prisma.driver.create({ data: { workspaceId: W, name: `Driver ${n}`, payrollEmployeeId: `w-neg-${n}`, payrollWorkerType: "employee" } });
+    const negWages = await prisma.settlement.create({
+      data: {
+        workspaceId: W,
+        driverId: d.id,
+        number: `ST-PP-${n}`,
+        status: "final",
+        periodStart: new Date("2026-10-26"),
+        periodEnd: new Date("2026-11-01"),
+        total: 300,
+        finalizedAt: ago(1),
+        lineRows: {
+          create: [
+            { workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 100 },
+            { workspaceId: W, sort: 1, kind: "adjustment", label: "Deduction in wages", amount: -200 },
+            { workspaceId: W, sort: 2, kind: "reimbursement", label: "Lumper", amount: 400 }
+          ]
+        }
+      }
+    });
+    const lp = await listPayroll({ filter: "ready", now: NOW }, W);
+    expect(lp.readyIds).not.toContain(negWages.id);
+    const bad = await sendToPayroll([negWages.id], NOW, W);
+    expect(bad).toMatchObject({ ok: false, error: expect.stringContaining("Wages after adjustments are below zero") });
+  });
+
+  test("upstream error marks unconfirmed, blocks void/hand-pay, resolves via lookup (not found vs recovered), and obeys budgetMs", async () => {
+    clearSandboxGustoRuns();
+    const u1 = await statement("w-u1");
+    const realAdapter = partnerAdapters.payroll;
+    partnerAdapters.payroll = async () => ({ ok: false, code: "upstream_error", message: "Gusto timed out." });
+    try {
+      const failed = await sendToPayroll([u1.id], NOW, W);
+      expect(failed).toMatchObject({ ok: false, code: "upstream_error" });
+    } finally {
+      partnerAdapters.payroll = realAdapter;
+    }
+    const afterErr = await get(u1.id);
+    expect(afterErr.payrollReference?.startsWith("unconfirmed:")).toBe(true);
+    expect(await voidSettlement(u1.id, "wrong load", NOW, W)).toMatchObject({ ok: false, error: expect.stringContaining("without a clear answer") });
+    expect(await markSettlementPaid(u1.id, { paidOn: "2026-11-12", method: "check" }, NOW, W)).toMatchObject({ ok: false, error: expect.stringContaining("without a clear answer") });
+
+    // Budget cap of 0 stops before calling partner on due unconfirmed runs.
+    expect(await pollPayrollStatus({ now: NOW, workspaceId: W, budgetMs: 0 })).toMatchObject({ runs: 0 });
+    // Lookup finds nothing -> releases back to Ready.
+    expect(await pollPayrollStatus({ now: NOW, workspaceId: W })).toMatchObject({ runs: 1, rejected: 1 });
+    expect(await get(u1.id)).toMatchObject({ payrollSentAt: null, payrollReference: null });
+
+    // Simulate "Gusto DID accept the run before connection dropped": lookup recovers run_id and clears when paid!
+    const uRec = await statement("w-rec");
+    const recRun = await send([uRec.id], ago(5));
+    await prisma.settlement.update({ where: { id: uRec.id }, data: { payrollReference: "unconfirmed:dropped-after-accept", payrollCheckedAt: null } });
+    expect(await pollPayrollStatus({ now: NOW, workspaceId: W })).toMatchObject({ runs: 1, paid: 1 });
+    expect(await get(uRec.id)).toMatchObject({ paidMethod: "payroll", payrollReference: recRun });
+
+    // Admin escape hatch resolves both cancelled and cleared states.
+    const u2 = await statement("w-u2");
+    await prisma.settlement.update({ where: { id: u2.id }, data: { payrollSentAt: NOW, payrollReference: "unconfirmed:manual-1" } });
+    expect(await resolvePayrollStatus(u2.id, { resolution: "cancelled", reason: "Confirmed in Gusto not run" }, NOW, W)).toMatchObject({ ok: true });
+    expect(await get(u2.id)).toMatchObject({ payrollSentAt: null, payrollReference: null });
+
+    const u3 = await statement("w-u3");
+    await prisma.settlement.update({ where: { id: u3.id }, data: { payrollSentAt: NOW, payrollReference: "unconfirmed:manual-2" } });
+    expect(await resolvePayrollStatus(u3.id, { resolution: "cleared", paidOn: "2026-11-11", reference: "GUS-MANUAL-2", reason: "Confirmed paid in Gusto dashboard" }, NOW, W)).toMatchObject({ ok: true });
+    expect(await get(u3.id)).toMatchObject({ paidMethod: "payroll", payrollReference: "GUS-MANUAL-2" });
+  });
+
+  test("webhook payroll.paid honors check_date at noon Central and clamps future dates", async () => {
+    const sDate = await statement("w-date");
+    const runRef = await send([sDate.id], ago(5));
+    const e = sandboxPayrollEvent({ kind: "payroll.paid", runId: runRef, id: "evt_check_date", secret: SECRET, checkDate: "2026-11-10" });
+    expect(await handleWebhook({ provider: "gusto", token, raw: e.raw, signature: e.signature, now: NOW })).toMatchObject({ status: 200, body: { result: "applied" } });
+    expect((await get(sDate.id)).paidAt!.toISOString()).toBe("2026-11-10T17:00:00.000Z");
+
+    const sFuture = await statement("w-future");
+    const runFuture = await send([sFuture.id], ago(5));
+    const eFuture = sandboxPayrollEvent({ kind: "payroll.paid", runId: runFuture, id: "evt_future_date", secret: SECRET, checkDate: "2099-01-01" });
+    expect(await handleWebhook({ provider: "gusto", token, raw: eFuture.raw, signature: eFuture.signature, now: NOW })).toMatchObject({ status: 200, body: { result: "applied" } });
+    expect((await get(sFuture.id)).paidAt!.toISOString()).toBe(NOW.toISOString());
   });
 });

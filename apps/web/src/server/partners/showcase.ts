@@ -17,6 +17,7 @@ import { deliverDue } from "@/server/webhooks/deliver";
 import { createEndpoint, sendTestEvent } from "@/server/webhooks/endpoints";
 import type { Resolver, Transport } from "@/server/webhooks/transport";
 import { SECRET_ENV, WEBHOOK_SECRET_ENV } from "@/truelane/partners/contract";
+import { isPayrollInternalRef } from "@/lib/statement-pay";
 import { sandboxPayrollEvent } from "./adapters/gusto";
 import { SANDBOX_REALM } from "./adapters/oauth-exchange";
 import { sandboxTrackingEvent } from "./adapters/project44";
@@ -413,7 +414,7 @@ export async function showcaseSnapshot(): Promise<StepCard[]> {
       ["Reserve", usd(inv.factoringReserve)]
     ] : [])
   );
-  const run = st?.payrollReference && !st.payrollReference.startsWith("pending:") ? st.payrollReference : null;
+  const run = st?.payrollReference && !isPayrollInternalRef(st.payrollReference) ? st.payrollReference : null;
   cards.push(
     card("payroll", st?.paidAt != null, st ? [
       ["Statement", `${st.number} · ${usd(st.total)}`],

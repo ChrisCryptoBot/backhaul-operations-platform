@@ -39,6 +39,8 @@ export type NeutralEvent = {
   stop?: number | null;
   /** For a refusal (payroll.rejected): the company's reason, in its words. */
   detail?: string | null;
+  /** For payroll.paid: the pay date or timestamp reported by the company (`check_date` / `paid_at` / `timestamp`). */
+  paidAt?: string | null;
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -53,8 +55,9 @@ export function readNeutralEvent(parsed: unknown, raw: string): NeutralEvent | n
   const type = text(parsed.type, 40);
   if (!type || !(EVENT_KINDS as readonly string[]).includes(type)) return null;
   const id = text(parsed.id, 120) ?? text(parsed.event_id, 120) ?? `sha256:${createHash("sha256").update(raw, "utf8").digest("hex")}`;
-  // Only a refusal carries a reason; every other event keeps the shape it always had.
-  return { id, kind: type as PartnerEventKind, reference: text(parsed.reference, 80), referenceId: text(parsed.reference_id, 80), ...(type === "payroll.rejected" ? { detail: text(parsed.reason, 200) } : {}) };
+  // Only a refusal carries a reason, and only a cleared payroll carries check_date/paid_at/timestamp; other events keep the shape they always had.
+  const paidAt = type === "payroll.paid" ? (text(parsed.check_date, 40) ?? text(parsed.paid_at, 40) ?? text(parsed.timestamp, 40)) : null;
+  return { id, kind: type as PartnerEventKind, reference: text(parsed.reference, 80), referenceId: text(parsed.reference_id, 80), ...(type === "payroll.rejected" ? { detail: text(parsed.reason, 200) } : {}), ...(paidAt ? { paidAt } : {}) };
 }
 
 /**

@@ -13,6 +13,7 @@ import { reasonLabel } from "@/lib/disruptions";
 import { moneyState } from "@/lib/money-state";
 import { asSort } from "@/lib/paging";
 import { paidMethodLabel } from "@/lib/pay-method";
+import { isPayrollInternalRef } from "@/lib/statement-pay";
 import { toCentralLocal } from "@/lib/zoned";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
@@ -288,7 +289,7 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
             ymd(s.paidAt),
             s.paidMethod ? paidMethodLabel(s.paidMethod) : null,
             ymd(s.payrollSentAt),
-            s.payrollReference,
+            s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null,
             ymd(s.voidedAt),
             s.voidReason
           ])

@@ -387,15 +387,18 @@ describe.skipIf(!run)("invoices, settlements and payroll readiness on the demo d
 
     const dallasPayroll = await listPayroll({ page: 1, filter: "ready", terminal: "Dallas", now: NOW }, W);
     expect(dallasPayroll.rows).toHaveLength(50); // page 1 holds 50
-    expect(dallasPayroll.ready).toBe(56); // 55 + 1 stalePending
-    expect(dallasPayroll.readyIds).toHaveLength(56); // spans beyond page 1!
-    expect(dallasPayroll.readyIds).toContain(stalePending.id);
+    // Under Disagreement 2 / P-2, neither an expired pending: claim nor a fresh claim returns automatically to Ready until lookup or Admin resolution.
+    expect(dallasPayroll.ready).toBe(55);
+    expect(dallasPayroll.readyIds).toHaveLength(55); // spans beyond page 1!
+    expect(dallasPayroll.readyIds).not.toContain(stalePending.id);
     expect(dallasPayroll.readyIds).not.toContain(freshPending.id);
     expect(dallasPayroll.hiddenByTerminal).toBe(2);
 
-    // Trying to send freshPending while another tab's claim is active refuses cleanly.
+    // Trying to send freshPending or stalePending refuses cleanly so nothing can be double-sent.
     const activeAttempt = await sendToPayroll([freshPending.id], NOW, W);
     expect(activeAttempt.ok).toBe(false);
+    const staleAttempt = await sendToPayroll([stalePending.id], NOW, W);
+    expect(staleAttempt.ok).toBe(false);
 
     await prisma.settlement.deleteMany({ where: { workspaceId: W } });
     await prisma.load.delete({ where: { id: load.id } });

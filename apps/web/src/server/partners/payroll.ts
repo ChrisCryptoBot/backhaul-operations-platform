@@ -7,6 +7,7 @@ import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { allowedFor } from "@/server/tl/scope";
 import { payrollParts } from "@/lib/settlement";
+import { PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, isPayrollInternalRef, payrollStateOf, type PayrollState } from "@/lib/statement-pay";
 import { callPartner, partnerState, providerName } from "./call";
 import { applyPayrollPaid, applyPayrollRejected } from "./events";
 import { checkMoneyMoving } from "./gates";
@@ -33,6 +34,8 @@ export type PayrollRow = {
   employeeId: string | null;
   sentAt: Date | null;
   reference: string | null;
+  payrollState: PayrollState;
+  parts: { wages: number; reimbursements: number; other: number } | null;
   /** When the payroll company's run cleared, and how the statement was paid ("payroll" when its event said so). */
   paidAt: Date | null;
   paidMethod: string | null;
@@ -46,34 +49,36 @@ export type PayrollRow = {
 export const PAYROLL_PAGE = 50;
 export const PAYROLL_MAX_BATCH = 200;
 
-/** A claim on a statement while it is being sent. One that was never finished (the server stopped) is free again after this long. */
-const CLAIM_MS = 10 * 60_000;
-const CLAIM = "pending:";
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
-const readiness = (d: { payrollWorkerType: string | null; payrollEmployeeId: string | null }, sentAt: Date | null, extra: { paidAt?: Date | null; total?: number } = {}): string | null =>
-  sentAt
-    ? "Already sent."
-    : extra.paidAt
-      ? "Already marked paid (by check or transfer), so sending it to payroll would pay the driver twice."
-      : extra.total != null && extra.total <= 0
-        ? "It comes to nothing or less: the driver owes money. Carry it as an adjustment on the next statement."
-        : !d.payrollWorkerType
-          ? "Set the driver's worker type."
-          : !d.payrollEmployeeId
-            ? "Add the driver's payroll id."
-            : null;
+const readiness = (
+  d: { payrollWorkerType: string | null; payrollEmployeeId: string | null },
+  s: { paidAt?: Date | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number },
+  now: Date
+): string | null => {
+  const state = payrollStateOf({ paidAt: s.paidAt ?? null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference }, now);
+  if (state === "sending") return "Sending to payroll right now.";
+  if (state === "unconfirmed") return "Sent without a clear answer; waiting on payroll confirmation.";
+  if (state === "sent") return "Already sent.";
+  if (state === "paid") return "Already marked paid (by check or transfer), so sending it to payroll would pay the driver twice.";
+  if (s.total != null && s.total <= 0) return "It comes to nothing or less: the driver owes money. Carry it as an adjustment on the next statement.";
+  if (s.wagesCents != null && s.wagesCents < 0) return "Wages after adjustments are below zero. Move non-wage deductions out of wage adjustments before sending to payroll.";
+  if (!d.payrollWorkerType) return "Set the driver's worker type.";
+  if (!d.payrollEmployeeId) return "Add the driver's payroll id.";
+  return null;
+};
 
 /** Final statements, newest first, a page at a time, with whether each is ready to go. */
 export async function listPayroll(opts: { page?: number; filter?: "ready" | "sent" | "all"; terminal?: Terminals; now?: Date } = {}, workspaceId = currentWorkspaceId()) {
   const page = Math.max(1, opts.page ?? 1);
   const now = opts.now ?? new Date();
-  const stale = new Date(now.getTime() - CLAIM_MS);
   const terminalDriver = opts.terminal != null ? { terminal: terminalFilter(opts.terminal) } : {};
   const baseFinal = { workspaceId, status: "final" as const, ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}) };
-  const unsentWhere = { OR: [{ payrollSentAt: null }, { payrollSentAt: { lt: stale }, payrollReference: { startsWith: CLAIM } }] };
-  const sentWhere = { payrollSentAt: { not: null }, NOT: { payrollSentAt: { lt: stale }, payrollReference: { startsWith: CLAIM } } };
+  // Unconfirmed and stale claims stay in Sent (never Ready) until lookup or an admin resolves them.
+  const unsentWhere = { payrollSentAt: null };
+  const sentWhere = { payrollSentAt: { not: null } };
   const where = { ...baseFinal, ...(opts.filter === "sent" ? sentWhere : opts.filter === "ready" ? unsentWhere : {}) };
-  // Ready is what could be sent now: the driver is set up there, nothing has been paid by hand, and the statement comes to something.
+  // Ready candidates from DB; lines with wagesCents < 0 are filtered below.
   const readyWhere = {
     workspaceId,
     status: "final" as const,
@@ -83,19 +88,24 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
     driver: { payrollWorkerType: { not: null }, payrollEmployeeId: { not: null }, ...terminalDriver }
   };
 
-  const [rows, total, sent, unsent, ready, readyRows, unscopedFinal, state] = await Promise.all([
-    prisma.settlement.findMany({ where, include: { driver: true }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
+  const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state] = await Promise.all([
+    prisma.settlement.findMany({ where, include: { driver: true, lineRows: { select: { kind: true, amount: true } } }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
     prisma.settlement.count({ where }),
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere } }),
     prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere } }),
-    prisma.settlement.count({ where: readyWhere }),
-    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true } }),
+    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, lineRows: { select: { kind: true, amount: true } } } }),
     opts.terminal ? prisma.settlement.count({ where: { workspaceId, status: "final" } }) : Promise.resolve(0),
     partnerState("payroll", null, workspaceId)
   ]);
+  const readyIds = candidateReadyRows
+    .filter((r) => r.lineRows.length === 0 || payrollParts(r.lineRows.map((l) => ({ kind: l.kind, amount: num(l.amount) }))).wagesCents >= 0)
+    .map((r) => r.id);
+  const blockedReadyCount = candidateReadyRows.length - readyIds.length;
+  const ready = Math.max(0, candidateReadyRows.length < PAYROLL_MAX_BATCH ? readyIds.length : (await prisma.settlement.count({ where: readyWhere })) - blockedReadyCount);
   const list: PayrollRow[] = rows.map((s) => {
-    const unfinished = !!(s.payrollReference?.startsWith(CLAIM) && s.payrollSentAt != null && s.payrollSentAt.getTime() < stale.getTime());
-    const effectiveSentAt = unfinished ? null : s.payrollSentAt;
+    const pState = payrollStateOf(s, now);
+    const hasRows = s.lineRows.length > 0;
+    const partsRaw = hasRows ? payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) }))) : null;
     return {
       id: s.id,
       number: s.number,
@@ -107,20 +117,22 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
       finalizedAt: s.finalizedAt,
       workerType: s.driver.payrollWorkerType,
       employeeId: s.driver.payrollEmployeeId,
-      sentAt: effectiveSentAt,
-      reference: unfinished ? null : s.payrollReference,
+      sentAt: s.payrollSentAt,
+      reference: isPayrollInternalRef(s.payrollReference) ? null : s.payrollReference,
+      payrollState: pState,
+      parts: partsRaw ? { wages: partsRaw.wagesCents / 100, reimbursements: partsRaw.reimbursementCents / 100, other: partsRaw.otherCents / 100 } : null,
       paidAt: s.paidAt,
       paidMethod: s.paidMethod,
       rejectedAt: s.payrollRejectedAt,
       rejectReason: s.payrollRejectReason,
-      notReady: readiness(s.driver, effectiveSentAt, { paidAt: s.paidAt, total: num(s.total) })
+      notReady: readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents }, now)
     };
   });
   const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent)) : 0;
-  return { rows: list, readyIds: readyRows.map((r) => r.id), hiddenByTerminal, total, page, pageSize: PAYROLL_PAGE, sent, unsent, ready, state };
+  return { rows: list, readyIds, hiddenByTerminal, total, page, pageSize: PAYROLL_PAGE, sent, unsent, ready, state };
 }
 
-export type SendResult = { ok: true; sent: number; reference: string } | { ok: false; error: string; code?: string };
+export type SendResult = { ok: true; sent: number; reference: string; refused?: number; refusedNote?: string } | { ok: false; error: string; code?: string };
 
 export async function sendToPayroll(statementIds: string[], now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SendResult> {
   const ids = [...new Set(statementIds)];
@@ -129,29 +141,29 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
   const al = await allowedFor(workspaceId, allowed);
   const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
   if (statements.length !== ids.length) return { ok: false, error: "A statement is not final or does not exist." };
-  // Each statement in its parts (wages, receipts paid back, the rest), from its frozen rows: they must come to its total to the cent, or payroll would be told two different things.
+  // Each statement in its parts (wages, receipts paid back, the rest), from its frozen rows: they must come to its total to the cent, and wages cannot be below zero.
   const partsOf = new Map<string, { wages: number; reimbursements: number; other: number }>();
+  const wagesCentsOf = new Map<string, number>();
   for (const s of statements) {
     const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })));
     const totalCents = new Prisma.Decimal(num(s.total)).times(100).toDecimalPlaces(0).toNumber();
     if (s.lineRows.length === 0 || p.wagesCents + p.reimbursementCents + p.otherCents !== totalCents) return { ok: false, error: `${s.number} (${s.driver.name}): its lines do not come to its total, so it cannot be split for payroll. Check it on Data health.` };
     partsOf.set(s.id, { wages: p.wagesCents / 100, reimbursements: p.reimbursementCents / 100, other: p.otherCents / 100 });
+    wagesCentsOf.set(s.id, p.wagesCents);
   }
   for (const s of statements) {
-    // A claim that was never finished (the server stopped mid-send) does not count as sent once it is old.
-    const unfinished = s.payrollReference?.startsWith(CLAIM) && s.payrollSentAt != null && s.payrollSentAt.getTime() < now.getTime() - CLAIM_MS;
-    const why = readiness(s.driver, unfinished ? null : s.payrollSentAt, { paidAt: s.paidAt, total: num(s.total) });
+    const why = readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id) }, now);
     if (why) return { ok: false, error: `${s.number} (${s.driver.name}): ${why}` };
   }
   // A live send needs the money-moving switch (counsel's sign-off on the server and the fleet's own switch), checked before anything is claimed. The simulator passes.
   const gate = await checkMoneyMoving("payroll", workspaceId);
   if (!gate.ok) return { ok: false, error: gate.error, code: gate.code };
-  // Claimed BEFORE the company is called, in one step that only succeeds for statements nobody else has claimed or sent: two clicks, or two tabs, cannot both send the same
-  // statement, and a statement is never paid twice. If the call then fails, the claim is released so it can be sent again.
-  const claimRef = `${CLAIM}${randomUUID()}`;
-  const stale = new Date(now.getTime() - CLAIM_MS);
+  // Claimed BEFORE the company is called, only when payrollSentAt is null: two clicks/tabs cannot double-send, and stale/unconfirmed sends stay held until confirmed or resolved.
+  const claimId = randomUUID();
+  const claimRef = `${PAYROLL_CLAIM_PREFIX}${claimId}`;
+  const unconfirmedRef = `${PAYROLL_UNCONFIRMED_PREFIX}${claimId}`;
   const claimed = await prisma.settlement.updateMany({
-    where: { id: { in: ids }, workspaceId, status: "final", paidAt: null, OR: [{ payrollSentAt: null }, { payrollSentAt: { lt: stale }, payrollReference: { startsWith: CLAIM } }] },
+    where: { id: { in: ids }, workspaceId, status: "final", paidAt: null, payrollSentAt: null },
     data: { payrollSentAt: now, payrollReference: claimRef }
   });
   if (claimed.count !== ids.length) {
@@ -160,6 +172,25 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
     return { ok: false, error: "A statement was just sent, or is being sent, by someone else. Reload the page." };
   }
   const release = () => prisma.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: claimRef }, data: { payrollSentAt: null, payrollReference: null } });
+  const markUnconfirmed = async () => {
+    await prisma.$transaction(async (tx) => {
+      const moved = await tx.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: claimRef }, data: { payrollReference: unconfirmedRef, payrollCheckedAt: null } });
+      if (moved.count > 0) {
+        await recordAudit(
+          {
+            entity: "settlement",
+            action: "payroll_unconfirmed",
+            summary: `${moved.count} ${moved.count === 1 ? "statement" : "statements"} held without confirmation from payroll`,
+            before: null,
+            after: { Statements: statements.map((s) => `${s.number} (${s.driver.name})`).join(", ") },
+            at: now,
+            workspaceId
+          },
+          tx
+        );
+      }
+    });
+  };
   let called;
   try {
     called = await callPartner(
@@ -180,35 +211,84 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
       },
       workspaceId
     );
-  } catch (e) {
-    await release();
-    throw e;
+  } catch {
+    await markUnconfirmed();
+    return { ok: false, error: "Payroll did not answer in time. Statements are held as Sent, no answer yet until payroll confirms so they cannot be paid twice.", code: "upstream_error" };
   }
   const { provider, result } = called;
   if (!result.ok) {
+    if (result.code === "upstream_error") {
+      await markUnconfirmed();
+      return { ok: false, error: "Payroll did not answer in time. Statements are held as Sent, no answer yet until payroll confirms so they cannot be paid twice.", code: "upstream_error" };
+    }
     await release();
     return { ok: false, error: result.message ?? "Payroll could not be reached.", code: result.code };
   }
-  const { reference } = result.data;
+  const { reference, payments } = result.data;
+  const byId = new Map((payments ?? []).map((p) => [p.id, p]));
+  const accepted = payments && payments.length > 0 ? statements.filter((s) => byId.get(s.id)?.status !== "rejected") : statements;
+  const refused = payments && payments.length > 0 ? statements.filter((s) => byId.get(s.id)?.status === "rejected") : [];
+  const reasonOf = (id: string) => (byId.get(id)?.reason ?? "").trim().slice(0, 200) || "Payroll did not accept this statement.";
+
   await prisma.$transaction(async (tx) => {
-    // Sent again after a refusal: the refusal is history now (it stays in the audit log).
-    await tx.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: claimRef }, data: { payrollReference: reference, payrollCheckedAt: null, payrollRejectedAt: null, payrollRejectReason: null } });
-    await tx.driver.updateMany({ where: { id: { in: statements.map((s) => s.driverId) }, workspaceId }, data: { payrollStatus: "sent" } });
-    const total = statements.reduce((sum, s) => sum.plus(new Prisma.Decimal(num(s.total))), new Prisma.Decimal(0)).toDecimalPlaces(2).toNumber();
-    await recordAudit(
-      {
-        entity: "settlement",
-        action: "payroll_sent",
-        summary: `${ids.length} ${ids.length === 1 ? "statement" : "statements"} ($${total.toFixed(2)}) sent to ${providerName(provider)} (reference ${reference})`,
-        before: null,
-        after: { Statements: statements.map((s) => s.number).slice(0, 8).join(", ") + (ids.length > 8 ? `, and ${ids.length - 8} more` : ""), Reference: reference },
-        at: now,
-        workspaceId
-      },
-      tx
-    );
+    if (accepted.length > 0) {
+      // Sent again after a refusal: the refusal is history now (it stays in the audit log).
+      await tx.settlement.updateMany({ where: { id: { in: accepted.map((s) => s.id) }, workspaceId, payrollReference: claimRef }, data: { payrollReference: reference, payrollCheckedAt: null, payrollRejectedAt: null, payrollRejectReason: null } });
+      await tx.driver.updateMany({ where: { id: { in: [...new Set(accepted.map((s) => s.driverId))] }, workspaceId }, data: { payrollStatus: "sent" } });
+      const total = accepted.reduce((sum, s) => sum.plus(new Prisma.Decimal(num(s.total))), new Prisma.Decimal(0)).toDecimalPlaces(2).toNumber();
+      await recordAudit(
+        {
+          entity: "settlement",
+          action: "payroll_sent",
+          summary: `${accepted.length} ${accepted.length === 1 ? "statement" : "statements"} ($${total.toFixed(2)}) sent to ${providerName(provider)} (reference ${reference})`,
+          before: null,
+          after: { Statements: accepted.map((s) => `${s.number} (${s.driver.name})`).join(", "), Reference: reference },
+          at: now,
+          workspaceId
+        },
+        tx
+      );
+    }
+    if (refused.length > 0) {
+      for (const s of refused) {
+        await tx.settlement.updateMany({
+          where: { id: s.id, workspaceId, payrollReference: claimRef },
+          data: { payrollSentAt: null, payrollReference: null, payrollRejectedAt: now, payrollRejectReason: reasonOf(s.id) }
+        });
+      }
+      await tx.driver.updateMany({ where: { id: { in: [...new Set(refused.map((s) => s.driverId))] }, workspaceId }, data: { payrollStatus: "failed" } });
+      const refusedSummary = refused.map((s) => `${s.number} (${s.driver.name}): ${reasonOf(s.id)}`).join("; ");
+      await recordAudit(
+        {
+          entity: "settlement",
+          action: "partner_event",
+          summary: `${refused.length} ${refused.length === 1 ? "statement" : "statements"} refused at ${providerName(provider)} submit: ${refusedSummary}`,
+          at: now,
+          workspaceId
+        },
+        tx
+      );
+    }
   });
-  return { ok: true, sent: ids.length, reference };
+
+  if (accepted.length === 0) {
+    return {
+      ok: false,
+      error: refused.map((s) => `${s.number} (${s.driver.name}): ${reasonOf(s.id)}`).join("; ") || `${providerName(provider)} did not accept those statements.`,
+      code: "rejected"
+    };
+  }
+  if (refused.length > 0) {
+    const refusedText = refused.map((s) => `${s.number} (${s.driver.name}): ${reasonOf(s.id)}`).join("; ");
+    return {
+      ok: true,
+      sent: accepted.length,
+      reference,
+      refused: refused.length,
+      refusedNote: `Released ${refused.length === 1 ? "1 statement" : `${refused.length} statements`}: ${refusedText}`
+    };
+  }
+  return { ok: true, sent: accepted.length, reference };
 }
 
 // ── The status poll (docs/MONEY_PLAN.md, Wave 4 step 5, gap 12) ─────────────────────────────────
@@ -217,6 +297,7 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
 export const PAYROLL_POLL_AFTER_DAYS = 3;
 export const PAYROLL_POLL_EVERY_HOURS = 12;
 export const PAYROLL_POLL_MAX_RUNS = 50;
+export const PAYROLL_POLL_BUDGET_MS = 60_000;
 
 export type PayrollPollResult = { runs: number; paid: number; rejected: number; pending: number; failed: number; duplicate: number };
 
@@ -243,20 +324,35 @@ async function recordPolled(i: { workspaceId: string; provider: string; eventId:
  * and says why, exactly as the webhook would. A run still pending writes nothing but the time it was asked (no audit, no event), so the poll can run every heartbeat and ask each run at most every
  * PAYROLL_POLL_EVERY_HOURS. A company that cannot be reached is asked again at that rhythm too, never hammered. Counts only.
  */
-export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string; limit?: number } = {}): Promise<PayrollPollResult> {
+export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string; limit?: number; budgetMs?: number } = {}): Promise<PayrollPollResult> {
   const now = opts.now ?? new Date();
+  const startMs = Date.now();
+  const budgetMs = opts.budgetMs ?? PAYROLL_POLL_BUDGET_MS;
   const out: PayrollPollResult = { runs: 0, paid: 0, rejected: 0, pending: 0, failed: 0, duplicate: 0 };
   const sentBefore = new Date(now.getTime() - PAYROLL_POLL_AFTER_DAYS * 86_400_000);
   const checkedBefore = new Date(now.getTime() - PAYROLL_POLL_EVERY_HOURS * 3_600_000);
+  const stale = new Date(now.getTime() - PAYROLL_CLAIM_MS);
   const due = await prisma.settlement.findMany({
     where: {
       ...(opts.workspaceId ? { workspaceId: opts.workspaceId } : {}),
       status: "final",
       paidAt: null,
-      payrollSentAt: { lt: sentBefore },
-      AND: [{ payrollReference: { not: null } }, { NOT: { payrollReference: { startsWith: CLAIM } } }, { OR: [{ payrollCheckedAt: null }, { payrollCheckedAt: { lt: checkedBefore } }] }]
+      AND: [
+        {
+          OR: [
+            {
+              payrollSentAt: { lt: sentBefore },
+              payrollReference: { not: null },
+              NOT: [{ payrollReference: { startsWith: PAYROLL_CLAIM_PREFIX } }, { payrollReference: { startsWith: PAYROLL_UNCONFIRMED_PREFIX } }]
+            },
+            { payrollReference: { startsWith: PAYROLL_UNCONFIRMED_PREFIX } },
+            { payrollReference: { startsWith: PAYROLL_CLAIM_PREFIX }, payrollSentAt: { lt: stale } }
+          ]
+        },
+        { OR: [{ payrollCheckedAt: null }, { payrollCheckedAt: { lt: checkedBefore } }] }
+      ]
     },
-    select: { id: true, workspaceId: true, payrollReference: true, payrollSentAt: true, driver: { select: { payrollEmployeeId: true } } },
+    select: { id: true, number: true, workspaceId: true, payrollReference: true, payrollSentAt: true, driver: { select: { name: true, payrollEmployeeId: true } } },
     orderBy: [{ payrollSentAt: "asc" }, { id: "asc" }],
     take: 5000
   });
@@ -268,37 +364,88 @@ export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string
     runs.set(k, list);
   }
   for (const group of [...runs.values()].slice(0, opts.limit ?? PAYROLL_POLL_MAX_RUNS)) {
+    if (Date.now() - startMs >= budgetMs) break;
     const { workspaceId, payrollReference: reference } = group[0]!;
     if (!reference) continue;
     out.runs += 1;
     const ids = group.map((s) => s.id);
     const sentAt = group.reduce((m, s) => (s.payrollSentAt! < m ? s.payrollSentAt! : m), group[0]!.payrollSentAt!);
+    const isLookup = isPayrollInternalRef(reference);
     let called;
     try {
-      called = await callPartner("payroll", null, { op: "status", reference, sentAt: sentAt.toISOString(), asOf: now.toISOString(), statements: group.map((s) => ({ id: s.id, employeeId: s.driver.payrollEmployeeId })) }, workspaceId);
+      called = await callPartner(
+        "payroll",
+        null,
+        isLookup
+          ? { op: "lookup", sentAt: sentAt.toISOString(), asOf: now.toISOString(), statements: group.map((s) => ({ id: s.id, idempotencyKey: `statement:${s.id}`, employeeId: s.driver.payrollEmployeeId })) }
+          : { op: "status", reference, sentAt: sentAt.toISOString(), asOf: now.toISOString(), statements: group.map((s) => ({ id: s.id, employeeId: s.driver.payrollEmployeeId })) },
+        workspaceId
+      );
     } catch {
       called = null;
     }
-    // Asked: whatever the answer, this run waits PAYROLL_POLL_EVERY_HOURS before it is asked again. A timestamp, not an event: "still pending" leaves no trail.
-    await prisma.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference }, data: { payrollCheckedAt: now } });
     if (!called || !called.result.ok) {
+      await prisma.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference }, data: { payrollCheckedAt: now } });
       out.failed += 1;
       continue;
     }
     const { provider } = called;
     const answer = called.result.data;
+    if (isLookup && answer.found === false) {
+      await prisma.$transaction(async (tx) => {
+        const freed = await tx.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference, paidAt: null }, data: { payrollSentAt: null, payrollReference: null, payrollCheckedAt: now } });
+        if (freed.count > 0) {
+          await recordAudit(
+            {
+              entity: "settlement",
+              action: "payroll_status_resolved",
+              summary: `${freed.count} ${freed.count === 1 ? "statement" : "statements"} released after payroll lookup confirmed none received: ${group.map((s) => `${s.number} (${s.driver.name})`).join(", ")}`,
+              before: { Status: "Sent, no answer yet" },
+              after: { Status: "Released to Ready", Reason: "Not found at payroll" },
+              at: now,
+              workspaceId
+            },
+            tx
+          );
+        }
+      });
+      out.rejected += 1;
+      continue;
+    }
+    let activeRef = reference;
+    if (isLookup && answer.reference) {
+      activeRef = answer.reference;
+      await prisma.$transaction(async (tx) => {
+        const bound = await tx.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference, paidAt: null }, data: { payrollReference: activeRef, payrollCheckedAt: now } });
+        if (bound.count > 0) {
+          await recordAudit(
+            {
+              entity: "settlement",
+              action: "payroll_status_resolved",
+              summary: `Recovered payroll run ${activeRef} for ${group.map((s) => `${s.number} (${s.driver.name})`).join(", ")}`,
+              before: { Status: "Sent, no answer yet" },
+              after: { Status: "With payroll", Reference: activeRef },
+              at: now,
+              workspaceId
+            },
+            tx
+          );
+        }
+      });
+    } else {
+      await prisma.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference }, data: { payrollCheckedAt: now } });
+    }
     const payments = answer.payments ?? [];
     let moved = false;
     for (const p of payments.filter((x) => x.status === "rejected" && ids.includes(x.id))) {
-      const r = await recordPolled({ workspaceId, provider, eventId: `poll:payroll.rejected:${reference}:${p.id}`, kind: "payroll.rejected", now, apply: () => applyPayrollRejected(reference, now, workspaceId, { statementIds: [p.id], reason: p.reason ?? null, via: "poll" }) });
+      const r = await recordPolled({ workspaceId, provider, eventId: `poll:payroll.rejected:${activeRef}:${p.id}`, kind: "payroll.rejected", now, apply: () => applyPayrollRejected(activeRef, now, workspaceId, { statementIds: [p.id], reason: p.reason ?? null, via: "poll" }) });
       if (r === "applied") out.rejected += 1;
       else if (r === "duplicate") out.duplicate += 1;
       moved = true;
     }
     const paidIds = answer.state === "paid" ? ids.filter((id) => !payments.some((p) => p.id === id && p.status === "rejected")) : payments.filter((p) => p.status === "paid" && ids.includes(p.id)).map((p) => p.id);
     if (paidIds.length > 0) {
-      const paidAt = answer.paidAt ? new Date(answer.paidAt) : null;
-      const r = await recordPolled({ workspaceId, provider, eventId: `poll:payroll.paid:${reference}`, kind: "payroll.paid", now, apply: () => applyPayrollPaid(reference, now, workspaceId, { statementIds: paidIds, paidAt: paidAt && !Number.isNaN(paidAt.getTime()) ? paidAt : null, via: "poll" }) });
+      const r = await recordPolled({ workspaceId, provider, eventId: `poll:payroll.paid:${activeRef}`, kind: "payroll.paid", now, apply: () => applyPayrollPaid(activeRef, now, workspaceId, { statementIds: paidIds, paidAt: answer.paidAt ?? null, via: "poll" }) });
       if (r === "applied") out.paid += 1;
       else if (r === "duplicate") out.duplicate += 1;
       moved = true;
@@ -306,6 +453,92 @@ export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string
     if (!moved) out.pending += 1;
   }
   return out;
+}
+
+export type ResolvePayrollInput = {
+  resolution: "released" | "cleared" | "cancelled";
+  reference?: string;
+  paidOn?: string;
+  reason: string;
+};
+
+/**
+ * Admin-only escape hatch for resolving a statement stuck as unconfirmed (`Sent, no answer yet`) or waiting on a run (`With payroll`) without dropping duplicate-payment guards.
+ */
+export async function resolvePayrollStatus(
+  id: string,
+  input: ResolvePayrollInput,
+  now = new Date(),
+  workspaceId = currentWorkspaceId(),
+  allowed?: Terminals
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const reason = (input.reason ?? "").trim().slice(0, 200);
+  if (reason.length < 3) return { ok: false, error: "Say why this payroll status is being resolved." };
+  if (input.resolution !== "released" && input.resolution !== "cleared" && input.resolution !== "cancelled") {
+    return { ok: false, error: "Choose how to resolve this statement." };
+  }
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true } });
+  if (!s) return { ok: false, error: "That statement does not exist." };
+  if (s.status !== "final") return { ok: false, error: "Only a finalized statement has a payroll status." };
+  const pState = payrollStateOf(s, now);
+  if (pState !== "unconfirmed" && pState !== "sent") return { ok: false, error: "This statement is not waiting on payroll." };
+
+  const beforeLabel = pState === "unconfirmed" ? "Sent, no answer yet" : "With payroll";
+  const beforeRef = isPayrollInternalRef(s.payrollReference) ? null : s.payrollReference;
+
+  if (input.resolution === "cleared") {
+    const paidOn = (input.paidOn ?? "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) return { ok: false, error: "Pick the day payroll paid it." };
+    if (paidOn > ymd(new Date(now.getTime() + 24 * 3_600_000))) return { ok: false, error: "That day has not come yet." };
+    const cleanRef = (input.reference ?? "").trim().slice(0, 80) || beforeRef;
+    if (cleanRef && isPayrollInternalRef(cleanRef)) return { ok: false, error: "Enter the payroll run reference or leave it blank." };
+    const paidAt = new Date(`${paidOn}T17:00:00Z`);
+    const ok = await prisma.$transaction(async (tx) => {
+      const updated = await tx.settlement.updateMany({
+        where: { id, workspaceId, status: "final", paidAt: null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference },
+        data: { paidAt, paidMethod: "payroll", payrollReference: cleanRef, payrollCheckedAt: now }
+      });
+      if (updated.count !== 1) return false;
+      await recordAudit(
+        {
+          entity: "settlement",
+          action: "payroll_status_resolved",
+          summary: `${s.number} (${s.driver.name}) marked paid by payroll (${paidOn}${cleanRef ? `, run ${cleanRef}` : ""}): ${reason}`,
+          before: { Status: beforeLabel, Reference: beforeRef },
+          after: { Status: "Paid by payroll", Paid: paidOn, Reference: cleanRef, Reason: reason },
+          at: now,
+          workspaceId
+        },
+        tx
+      );
+      return true;
+    });
+    return ok ? { ok: true, id } : { ok: false, error: `${s.number} changed while you were working. Reload it.` };
+  }
+
+  const nextLabel = input.resolution === "cancelled" ? "Payroll cancelled (released)" : "Released";
+  const ok = await prisma.$transaction(async (tx) => {
+    const updated = await tx.settlement.updateMany({
+      where: { id, workspaceId, status: "final", paidAt: null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference },
+      data: { payrollSentAt: null, payrollReference: null, payrollCheckedAt: null }
+    });
+    if (updated.count !== 1) return false;
+    await recordAudit(
+      {
+        entity: "settlement",
+        action: "payroll_status_resolved",
+        summary: `${s.number} (${s.driver.name}) ${input.resolution === "cancelled" ? "payroll run cancelled" : "released"} back to Ready/unpaid: ${reason}`,
+        before: { Status: beforeLabel, Reference: beforeRef },
+        after: { Status: nextLabel, Reason: reason },
+        at: now,
+        workspaceId
+      },
+      tx
+    );
+    return true;
+  });
+  return ok ? { ok: true, id } : { ok: false, error: `${s.number} changed while you were working. Reload it.` };
 }
 
 export { partnerState };

@@ -61,7 +61,7 @@ export async function sendTestEvent(capability: string, provider: string, now = 
 
   if (capability === "payroll") {
     // A pay run that has been sent and not yet cleared is paid, as the company's own event says it.
-    const sent = await prisma.settlement.findFirst({ where: { workspaceId, status: "final", paidAt: null, payrollReference: { not: null }, NOT: { payrollReference: { startsWith: "pending:" } } }, orderBy: { payrollSentAt: "desc" }, select: { id: true, number: true, payrollReference: true } });
+    const sent = await prisma.settlement.findFirst({ where: { workspaceId, status: "final", paidAt: null, payrollReference: { not: null }, NOT: [{ payrollReference: { startsWith: "pending:" } }, { payrollReference: { startsWith: "unconfirmed:" } }] }, orderBy: { payrollSentAt: "desc" }, select: { id: true, number: true, payrollReference: true } });
     if (sent?.payrollReference) {
       const ev = sandboxPayrollEvent({ kind: "payroll.paid", runId: sent.payrollReference, id, secret, now });
       const out = await handleWebhook({ provider, token: conn.webhookToken, raw: ev.raw, signature: ev.signature, now });

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
+import { discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -845,6 +845,146 @@ export function VoidStatement({ id, number }: { id: string; number: string }) {
         <p className="tl-note">It stays on record as void, with your reason. Its loads are released, so they can go on a new statement. Use it for a statement that was wrong and has not been paid.</p>
         {message ? <p className="tl-note warn" role="alert">{message}</p> : null}
       </ConfirmDialog>
+    </>
+  );
+}
+
+// ── Payroll status (admin escape hatch) ────────────────────────────────────────────────────────
+
+export function PayrollStatusModal({
+  id,
+  number,
+  driverName,
+  state,
+  reference
+}: {
+  id: string;
+  number: string;
+  driverName: string;
+  state: "unconfirmed" | "sent";
+  reference: string | null;
+}) {
+  const router = useRouter();
+  const toast = useToast();
+  const today = () => new Date().toLocaleDateString("en-CA", { timeZone: activeTz() });
+  const [open, setOpen] = React.useState(false);
+  const [form, setForm, draft] = useDraft(`payroll-status:${id}`, {
+    resolution: (state === "unconfirmed" ? "released" : "cancelled") as "released" | "cleared" | "cancelled",
+    reference: reference ?? "",
+    paidOn: today(),
+    reason: ""
+  });
+  const [busy, setBusy] = React.useState(false);
+  const [message, setMessage] = React.useState<string | null>(null);
+
+  async function submit() {
+    if (busy) return;
+    setMessage(null);
+    setBusy(true);
+    try {
+      const got = await attempt(() =>
+        resolvePayrollStatusAction(id, {
+          resolution: form.resolution,
+          reference: form.reference,
+          paidOn: form.paidOn,
+          reason: form.reason
+        })
+      );
+      if (!got.ok) {
+        setMessage(got.message);
+        return;
+      }
+      const out = got.value;
+      if (out.ok) {
+        draft.saved();
+        setOpen(false);
+        toast({ text: `${number} payroll status updated.`, tone: "ok" });
+        router.refresh();
+      } else {
+        setMessage(out.error);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="tl-btn"
+        onClick={() => {
+          setMessage(null);
+          setOpen(true);
+        }}>
+        Payroll status
+      </button>
+      <Modal
+        open={open}
+        onClose={() => !busy && setOpen(false)}
+        eyebrow={number}
+        title={`Resolve payroll status for ${number}`}
+        footer={
+          <>
+            <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="payroll-status-form" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined}>
+              {busy ? "Saving…" : "Save status"}
+            </button>
+          </>
+        }>
+        <form
+          id="payroll-status-form"
+          className="dlg-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}>
+          <p className="tl-note">
+            {state === "unconfirmed"
+              ? `${driverName}'s statement was sent to payroll without a clear answer. Confirm what happened inside Gusto before releasing or marking it paid.`
+              : `${driverName}'s statement is marked With payroll${reference ? ` (${reference})` : ""}. Only change this if you confirmed the outcome inside Gusto.`}
+          </p>
+          <Fld label="What happened at payroll?">
+            <select
+              value={form.resolution}
+              onChange={(e) => setForm((p) => ({ ...p, resolution: e.target.value as "released" | "cleared" | "cancelled" }))}>
+              <option value="released">Not sent — release back to Ready</option>
+              <option value="cancelled">Cancelled at payroll — release back to Ready</option>
+              <option value="cleared">Already paid by payroll — record clearing date</option>
+            </select>
+          </Fld>
+          {form.resolution === "cleared" ? (
+            <div className="dlg-two">
+              <Fld label="Paid by payroll on">
+                <DateInput type="date" value={form.paidOn} onChange={(e) => setForm((p) => ({ ...p, paidOn: e.target.value }))} />
+              </Fld>
+              <Fld label="Run reference (optional)">
+                <input
+                  type="text"
+                  value={form.reference}
+                  onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
+                  placeholder="e.g. GUS-12345"
+                />
+              </Fld>
+            </div>
+          ) : null}
+          <Fld label="Reason (required for audit log)">
+            <input
+              type="text"
+              value={form.reason}
+              onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))}
+              placeholder="e.g. Verified in Gusto dashboard that batch did not run"
+            />
+          </Fld>
+          {message ? (
+            <p className="tl-note warn" role="alert">
+              {message}
+            </p>
+          ) : null}
+        </form>
+      </Modal>
     </>
   );
 }

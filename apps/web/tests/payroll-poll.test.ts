@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { gustoEventToNeutral, normalizeGustoRun, SANDBOX_CLEAR_HOURS, SANDBOX_REJECT_PREFIX, sandboxGustoClient, sandboxPayrollEvent } from "../src/server/partners/adapters/gusto";
+import { movesMoney } from "../src/lib/partner-gates";
+import { paidMethodLabel } from "../src/lib/pay-method";
+import { payrollStateOf, statementPayBadge } from "../src/lib/statement-pay";
+import { clearSandboxGustoRuns, gustoEventToNeutral, normalizeGusto, normalizeGustoRun, SANDBOX_CLEAR_HOURS, SANDBOX_REJECT_PREFIX, SANDBOX_REJECT_SUBMIT_PREFIX, sandboxGustoClient, sandboxPayrollEvent, toGustoPayments } from "../src/server/partners/adapters/gusto";
+import { parsePartnerPaidAt } from "../src/server/partners/events";
 import { PAYROLL_POLL_AFTER_DAYS } from "../src/server/partners/payroll";
+import { PARTNER_CALL_TIMEOUT_MS, withPartnerTimeout } from "../src/server/partners/call";
 import { readNeutralEvent } from "../src/server/partners/webhook-core";
 
 /**
@@ -44,8 +49,74 @@ describe("a refusal by webhook", () => {
     expect(paid).not.toHaveProperty("detail");
   });
 
-  test("the neutral envelope reads it too", () => {
+  test("the neutral envelope reads it too, plus clearing date on payroll.paid", () => {
     const raw = JSON.stringify({ id: "n1", type: "payroll.rejected", reference: "RUN-1", reference_id: "st_9", reason: "Bad routing number." });
     expect(readNeutralEvent(JSON.parse(raw), raw)).toEqual({ id: "n1", kind: "payroll.rejected", reference: "RUN-1", referenceId: "st_9", detail: "Bad routing number." });
+    const paidRaw = JSON.stringify({ id: "n2", type: "payroll.paid", reference: "RUN-1", check_date: "2026-11-10" });
+    expect(readNeutralEvent(JSON.parse(paidRaw), paidRaw)).toEqual({ id: "n2", kind: "payroll.paid", reference: "RUN-1", referenceId: null, paidAt: "2026-11-10" });
+    const gustoPaid = sandboxPayrollEvent({ kind: "payroll.paid", runId: "RUN-1", id: "evt_p2", secret: "x", checkDate: "2026-11-10" });
+    expect(gustoEventToNeutral(JSON.parse(gustoPaid.raw))).toMatchObject({ kind: "payroll.paid", paidAt: "2026-11-10" });
+  });
+});
+
+describe("submit rejections, lookup, states, dates, and method labels", () => {
+  test("per-payment submit refusal keeps accepted statements on the run while releasing refused ones; lookup recovers recorded runs", async () => {
+    clearSandboxGustoRuns();
+    const { payments } = toGustoPayments({
+      statements: [
+        { id: "st_ok", number: "ST-1", employeeId: "w-1", workerType: "contractor", total: 500, periodStart: "2026-11-01", periodEnd: "2026-11-07" },
+        { id: "st_bad", number: "ST-2", employeeId: `${SANDBOX_REJECT_SUBMIT_PREFIX}2`, workerType: "employee", total: 300, periodStart: "2026-11-01", periodEnd: "2026-11-07" }
+      ]
+    });
+    const submitted = await sandboxGustoClient.submitPayments({ payments });
+    const norm = normalizeGusto(submitted, []);
+    expect(norm).toMatchObject({
+      ok: true,
+      data: {
+        reference: submitted.run_id,
+        state: "mixed",
+        payments: [
+          { id: "st_ok", status: "pending" },
+          { id: "st_bad", status: "rejected", reason: "The worker's payroll setup is incomplete at Gusto." }
+        ]
+      }
+    });
+    const found = await sandboxGustoClient.lookupRun({ context: { sent_at: SENT, as_of: at(10), payments: [{ idempotency_key: "statement:st_ok", worker_id: "w-1" }] } });
+    expect(found?.run_id).toBe(submitted.run_id);
+    const missing = await sandboxGustoClient.lookupRun({ context: { sent_at: SENT, as_of: at(10), payments: [{ idempotency_key: "statement:never", worker_id: "w-9" }] } });
+    expect(missing).toBeNull();
+    expect(movesMoney("payroll", { op: "lookup", sentAt: SENT, asOf: at(10), statements: [] })).toBe(false);
+  });
+
+  test("payrollStateOf and statementPayBadge hide internal claims and surface unconfirmed sends", () => {
+    const t0 = new Date("2026-11-10T12:00:00Z");
+    expect(payrollStateOf({ paidAt: null, payrollSentAt: t0, payrollReference: "pending:uuid" }, new Date("2026-11-10T12:05:00Z"))).toBe("sending");
+    expect(payrollStateOf({ paidAt: null, payrollSentAt: t0, payrollReference: "pending:uuid" }, new Date("2026-11-10T12:15:00Z"))).toBe("unconfirmed");
+    expect(payrollStateOf({ paidAt: null, payrollSentAt: t0, payrollReference: "unconfirmed:uuid" }, new Date("2026-11-10T12:01:00Z"))).toBe("unconfirmed");
+    const badge = statementPayBadge({ paidAt: null, paidMethod: null, payrollSentAt: t0, payrollReference: "unconfirmed:secret-uuid" }, new Date("2026-11-10T12:01:00Z"));
+    expect(badge).toMatchObject({ label: "Sent, no answer yet", tone: "warn" });
+    expect(JSON.stringify(badge)).not.toContain("secret-uuid");
+  });
+
+  test("parsePartnerPaidAt handles calendar days at noon Central and clamps future dates", () => {
+    const now = new Date("2026-11-12T18:00:00Z");
+    expect(parsePartnerPaidAt("2026-11-10", now).toISOString()).toBe("2026-11-10T17:00:00.000Z");
+    expect(parsePartnerPaidAt("2099-01-01", now).toISOString()).toBe(now.toISOString());
+    expect(parsePartnerPaidAt("bad-date", now).toISOString()).toBe(now.toISOString());
+  });
+
+  test("paidMethodLabel handles transfer, cash, payroll, and standard invoice methods", () => {
+    expect(paidMethodLabel("transfer")).toBe("Transfer");
+    expect(paidMethodLabel("cash")).toBe("Cash");
+    expect(paidMethodLabel("payroll")).toBe("Payroll");
+    expect(paidMethodLabel("check")).toBe("Check");
+  });
+
+  test("withPartnerTimeout converts hung or throwing calls into upstream_error", async () => {
+    expect(PARTNER_CALL_TIMEOUT_MS).toBe(15_000);
+    const timedOut = await withPartnerTimeout(new Promise<never>(() => {}), "gusto", 20);
+    expect(timedOut).toMatchObject({ ok: false, code: "upstream_error", message: "Gusto did not answer." });
+    const threw = await withPartnerTimeout(Promise.reject(new Error("boom")), "gusto", 500);
+    expect(threw).toMatchObject({ ok: false, code: "upstream_error", message: "Gusto did not answer." });
   });
 });

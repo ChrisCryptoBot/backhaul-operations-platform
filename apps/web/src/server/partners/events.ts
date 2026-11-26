@@ -13,13 +13,31 @@ import { recordAudit } from "@/server/tl/audit";
 export type PayrollVia = "webhook" | "poll";
 const viaText = (via: PayrollVia) => (via === "poll" ? " (found by the payroll status check)" : "");
 
+/**
+ * Parses a payroll clearing date from a webhook or poll answer and clamps future dates to `now`. Date-only values ("YYYY-MM-DD") become 17:00 UTC (noon Central) so calendar dates stay
+ * true in all US zones.
+ */
+export function parsePartnerPaidAt(raw: string | Date | null | undefined, now: Date): Date {
+  if (!raw) return now;
+  let d: Date;
+  if (raw instanceof Date) {
+    d = raw;
+  } else {
+    const s = raw.trim();
+    if (!s) return now;
+    d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T17:00:00Z`) : new Date(s);
+  }
+  if (Number.isNaN(d.getTime())) return now;
+  return d.getTime() <= now.getTime() ? d : now;
+}
+
 /** A pay run cleared: the statements sent on that run (or the named ones on it) are paid, once, on the day it cleared when the company said, else now. A statement already paid, voided or not on that run is left alone. */
-export async function applyPayrollPaid(reference: string | null, now: Date, workspaceId: string, opts: { statementIds?: string[]; paidAt?: Date | null; via?: PayrollVia } = {}): Promise<boolean> {
+export async function applyPayrollPaid(reference: string | null, now: Date, workspaceId: string, opts: { statementIds?: string[]; paidAt?: string | Date | null; via?: PayrollVia } = {}): Promise<boolean> {
   if (!reference) return false;
   const only = opts.statementIds ? { id: { in: opts.statementIds } } : {};
   const rows = await prisma.settlement.findMany({ where: { workspaceId, status: "final", payrollReference: reference, paidAt: null, ...only }, select: { id: true, number: true } });
   if (rows.length === 0) return false;
-  const paidAt = opts.paidAt && opts.paidAt.getTime() <= now.getTime() ? opts.paidAt : now;
+  const paidAt = parsePartnerPaidAt(opts.paidAt, now);
   return prisma.$transaction(async (tx) => {
     const out = await tx.settlement.updateMany({ where: { id: { in: rows.map((r) => r.id) }, workspaceId, status: "final", payrollReference: reference, paidAt: null }, data: { paidAt, paidMethod: "payroll" } });
     if (out.count === 0) return false;

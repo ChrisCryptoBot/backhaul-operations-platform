@@ -99,7 +99,7 @@ import { applyFactoringUpdate, factorInvoice, type FactorResult } from "@/server
 import { syncEld, type SyncResult } from "@/server/partners/eld";
 import { importFuelForLoad, saveFuelCard, type FuelCardResult, type SaveFuelCard } from "@/server/partners/fuel-card";
 import { vetDriverCarrier, type VetResult } from "@/server/partners/vetting";
-import { sendToPayroll, type SendResult } from "@/server/partners/payroll";
+import { resolvePayrollStatus, sendToPayroll, type ResolvePayrollInput, type SendResult } from "@/server/partners/payroll";
 import { markThreadRead, sendMessage, type SendResult as SendMessageResult } from "@/server/tl/messages";
 import { commitImport, locateHomeBases, previewImport, type ImportPreview, type ImportResult, type LocateResult } from "@/server/tl/import";
 import { commitHistoryImport, previewHistoryImport, removeHistoryImport, type HistoryImportMap, type HistoryImportPreview, type HistoryImportResult, type RemoveHistoryResult } from "@/server/tl/tracker-import";
@@ -1850,7 +1850,27 @@ export async function vetCarrierAction(driverId: string): Promise<VetResult> {
 export async function sendToPayrollAction(statementIds: string[]): Promise<SendResult> {
   await requireCan("payout");
   const out = await sendToPayroll(Array.isArray(statementIds) ? statementIds.filter((i) => typeof i === "string") : []);
-  if (out.ok) revalidatePath("/payroll", "layout");
+  if (out.ok || out.code === "upstream_error" || out.code === "rejected") {
+    refreshSettlements();
+    revalidatePath("/payroll", "layout");
+  }
+  return out;
+}
+
+/** Admin escape hatch to resolve an unconfirmed or stuck payroll statement without bypassing duplicate-pay locks. */
+export async function resolvePayrollStatusAction(id: string, input: ResolvePayrollInput): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  await requireCan("admin");
+  const clean: ResolvePayrollInput = {
+    resolution: input?.resolution,
+    reference: typeof input?.reference === "string" ? input.reference : undefined,
+    paidOn: typeof input?.paidOn === "string" ? input.paidOn : undefined,
+    reason: typeof input?.reason === "string" ? input.reason : ""
+  };
+  const out = await resolvePayrollStatus(String(id), clean);
+  if (out.ok) {
+    refreshSettlements(id);
+    revalidatePath("/payroll", "layout");
+  }
   return out;
 }
 

@@ -22,6 +22,26 @@ export { notImplemented };
  * "not connected yet". The adapters live in a registry so the day a company is chosen its call replaces one entry, and a test can stand one in.
  */
 /** `secret(name)` is one of the company's keys by name, the fleet's own first and then the server's, read for this call only: an adapter never has to know where it came from. */
+/** Maximum wait for a synchronous partner call that may move money, so a hung socket releases and becomes unconfirmed rather than tying up the request. */
+export const PARTNER_CALL_TIMEOUT_MS = 15_000;
+
+/** Races an in-flight partner adapter call against `timeoutMs` (clearing the timer cleanly on settlement) and converts throws/timeouts into `upstream_error`. */
+export async function withPartnerTimeout<T>(call: Promise<PartnerResult<T>>, provider: string, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<PartnerResult<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Prevent unhandled rejection if the underlying adapter rejects after the timeout has already won the race.
+  void call.catch(() => {});
+  try {
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Partner call timed out")), timeoutMs);
+    });
+    return await Promise.race([call, timedOut]);
+  } catch {
+    return err("upstream_error", `${providerName(provider)} did not answer.`);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const stub: Adapter<never, never> = async ({ provider }) => notImplemented(provider);
 
 /** A load's lane for the simulator: where the tractor picks up and delivers, when, and whether the load is on the road (then it is somewhere along the lane whatever the clock says). */
@@ -153,8 +173,9 @@ export type AdapterShapes = {
   payroll: {
     in:
       | { op?: "send"; statements: Array<{ id: string; number: string; employeeId: string | null; workerType: string | null; total: number; periodStart: string; periodEnd: string; idempotencyKey?: string; /** The total in its parts (lib/settlement.ts payrollParts), dollars: wages, receipts paid back, and what came off or went back after that, signed. */ parts?: { wages: number; reimbursements: number; other: number } }> }
-      | { op: "status"; reference: string; /** When the desk sent the run, and the desk's clock now (ISO): the simulator clears a run a set time after it was sent. */ sentAt: string; asOf: string; statements: Array<{ id: string; employeeId: string | null }> };
-    out: { reference: string; state?: "pending" | "paid" | "rejected" | "mixed"; paidAt?: string | null; payments?: Array<{ id: string; status: string; reason?: string | null }> };
+      | { op: "status"; reference: string; /** When the desk sent the run, and the desk's clock now (ISO): the simulator clears a run a set time after it was sent. */ sentAt: string; asOf: string; statements: Array<{ id: string; employeeId: string | null }> }
+      | { op: "lookup"; sentAt: string; asOf: string; statements: Array<{ id: string; idempotencyKey: string; employeeId: string | null }> };
+    out: { reference: string; found?: boolean; state?: "pending" | "paid" | "rejected" | "mixed"; paidAt?: string | null; payments?: Array<{ id: string; status: string; reason?: string | null }> };
   };
   /**
    * Fuel-tax mileage (Wave 5 step 5b): route each leg (lib/ifta-legs.ts) and say its miles by jurisdiction, in route order, exact decimal strings. `miles` is the desk's own figure for the leg:
@@ -218,11 +239,15 @@ export async function callPartner<K extends Capability>(capability: K, requested
     if (!gate.ok) return { provider, result: err("not_configured", gate.error) };
   }
   let result: PartnerResult<AdapterShapes[K]["out"]>;
-  try {
-    result = await (partnerAdapters[capability] as Adapter<AdapterShapes[K]["in"], AdapterShapes[K]["out"]>)({ provider, input, secret: reader });
-  } catch {
-    // Whatever the company's call threw is not shown or kept: a reading that failed is "upstream_error".
-    result = err("upstream_error", `${providerName(provider)} did not answer.`);
+  if (capability === "payroll") {
+    result = await withPartnerTimeout((partnerAdapters[capability] as Adapter<AdapterShapes[K]["in"], AdapterShapes[K]["out"]>)({ provider, input, secret: reader }), provider);
+  } else {
+    try {
+      result = await (partnerAdapters[capability] as Adapter<AdapterShapes[K]["in"], AdapterShapes[K]["out"]>)({ provider, input, secret: reader });
+    } catch {
+      // Whatever the company's call threw is not shown or kept: a reading that failed is "upstream_error".
+      result = err("upstream_error", `${providerName(provider)} did not answer.`);
+    }
   }
   // The connection keeps how its last call went (never a body or a message the company wrote): a run of failures is shown, and a success clears it.
   await recordHealth(workspaceId, capability, provider, result);

@@ -8,8 +8,10 @@ import { CanGate } from "@/components/desk/kit/can-gate";
 import { PageHead, Stat, Tabs } from "@/components/desk/ui";
 import { dayYear, usd } from "@/lib/desk-format";
 import { asPage } from "@/lib/paging";
+import { paidMethodLabel } from "@/lib/pay-method";
 import { can, whoCan } from "@/lib/roles";
 import { periodText } from "@/lib/settlement";
+import { payrollStateOf } from "@/lib/statement-pay";
 import { listPayroll, PAYROLL_PAGE, WORKER_TYPES } from "@/server/partners/payroll";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { currentTerminal } from "@/server/tl/terminal";
@@ -23,7 +25,7 @@ const BASE_COLUMNS: Column[] = [
   { key: "statement", label: "Statement", sticky: true, width: 110, max: 180 },
   { key: "driver", label: "Driver" },
   { key: "period", label: "Period", priority: 2 },
-  { key: "total", label: "Gross pay", align: "num" },
+  { key: "total", label: "Total", align: "num" },
   { key: "worker", label: "Worker type", max: 200, priority: 2 },
   { key: "state", label: "Payroll", max: 380 }
 ];
@@ -66,33 +68,67 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
       ),
       driver: <Link href={`/drivers/${r.driverId}`}>{r.driverName}</Link>,
       period: periodText(r.periodStart.toISOString().slice(0, 10), r.periodEnd.toISOString().slice(0, 10)),
-      total: usd(r.total, 2),
+      total:
+        r.parts && (r.parts.reimbursements !== 0 || r.parts.other !== 0) ? (
+          <>
+            {usd(r.total, 2)}
+            <span
+              className="sub cut"
+              title={`Wages ${usd(r.parts.wages, 2)}${r.parts.reimbursements !== 0 ? ` · Money back ${usd(r.parts.reimbursements, 2)}` : ""}${r.parts.other !== 0 ? ` · Other ${usd(r.parts.other, 2)}` : ""}`}>
+              Wages {usd(r.parts.wages, 2)}
+              {r.parts.reimbursements !== 0 ? ` · Money back ${usd(r.parts.reimbursements, 2)}` : ""}
+              {r.parts.other !== 0 ? ` · Other ${usd(r.parts.other, 2)}` : ""}
+            </span>
+          </>
+        ) : (
+          usd(r.total, 2)
+        ),
       worker: r.workerType ? `${WORKER_TYPES.find((w) => w.key === r.workerType)?.label ?? r.workerType}${r.employeeId ? ` · ${r.employeeId}` : ""}` : <span className="dim">Not set</span>,
-      state: r.paidAt && r.paidMethod === "payroll" ? (
-        <span className="t-st say" data-tone="ok" title="The payroll company's run cleared">
-          Paid by payroll {dayYear(r.paidAt)}
-          {r.reference ? ` · ${r.reference}` : ""}
-        </span>
-      ) : r.sentAt ? (
-        <span className="t-st say" data-tone="warn" title="Sent to the payroll company; its run has not cleared yet">
-          With payroll, sent {dayYear(r.sentAt)}
-          {r.reference ? ` · ${r.reference}` : ""}
-        </span>
-      ) : r.rejectedAt && !r.sentAt ? (
-        <span className="t-st say wrap" data-tone="warn" title={`${r.rejectReason ?? "No reason given"}. Payroll refused it ${dayYear(r.rejectedAt)}. Fix it, then send it again.`}>
-          Rejected by payroll: {r.rejectReason ?? "no reason given"}
-        </span>
-      ) : r.notReady ? (
-        <span className="t-st say wrap" data-tone="warn" title={r.notReady}>{r.notReady}</span>
-      ) : (
-        <span className="t-st say" data-tone="info">Ready</span>
-      )
+      state:
+        r.payrollState === "paid" && r.paidAt ? (
+          r.paidMethod === "payroll" ? (
+            <span className="t-st say" data-tone="ok" title="The payroll company's run cleared">
+              Paid by payroll {dayYear(r.paidAt)}
+              {r.reference ? ` · ${r.reference}` : ""}
+            </span>
+          ) : (
+            <span className="t-st say" data-tone="ok" title="Marked paid directly outside payroll">
+              Paid {dayYear(r.paidAt)}
+              {r.paidMethod ? ` · ${paidMethodLabel(r.paidMethod)}` : ""}
+            </span>
+          )
+        ) : r.payrollState === "sending" ? (
+          <span className="t-st say" data-tone="warn" title="Sending to payroll right now">
+            Sending to payroll
+          </span>
+        ) : r.payrollState === "unconfirmed" && r.sentAt ? (
+          <span className="t-st say" data-tone="warn" title="Sent without a clear answer; the desk checks payroll automatically or an admin can resolve its status on the statement.">
+            Sent, no answer yet · {dayYear(r.sentAt)}
+          </span>
+        ) : r.payrollState === "sent" && r.sentAt ? (
+          <span className="t-st say" data-tone="warn" title="Sent to the payroll company; its run has not cleared yet">
+            With payroll, sent {dayYear(r.sentAt)}
+            {r.reference ? ` · ${r.reference}` : ""}
+          </span>
+        ) : r.rejectedAt && !r.sentAt ? (
+          <span className="t-st say wrap" data-tone="warn" title={`${r.rejectReason ?? "No reason given"}. Payroll refused it ${dayYear(r.rejectedAt)}. Fix it, then send it again.`}>
+            Rejected by payroll: {r.rejectReason ?? "no reason given"}
+          </span>
+        ) : r.notReady ? (
+          <span className="t-st say wrap" data-tone="warn" title={r.notReady}>
+            {r.notReady}
+          </span>
+        ) : (
+          <span className="t-st say" data-tone="info">
+            Ready
+          </span>
+        )
     }
   }));
 
   return (
     <>
-      <PageHead title="Payroll" sub="Finalized driver statements, and whether each driver is set up with the payroll company. A statement goes once; gross pay only, with no taxes or deductions worked out here.">
+      <PageHead title="Payroll" sub="Finalized driver statements, and whether each driver is set up with the payroll company. A statement goes once, split into wages, money back, and deductions or adjustments; no taxes are worked out here.">
         <CanGate caps={["billing_details"]}>
           <Link className="tl-btn" href="/payroll/1099">
             1099 totals
