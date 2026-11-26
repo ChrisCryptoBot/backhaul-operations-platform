@@ -75,6 +75,7 @@ function pushSoon(loadId: string) {
   void retryBridgeDelivery(loadId, ws).catch(() => undefined);
 }
 import { currentTerminal } from "@/server/tl/terminal";
+import { payableInvoices, type PayableInvoice } from "@/server/tl/queries";
 import { assignTrailerToLoad, hookTrailer, saveTrailer, setTrailerArchived, type AssignTrailerResult, type SaveResult as TrailerSaveResult } from "@/server/tl/trailers";
 import { connectPartner, disconnectPartner, retryConnection, type ConnectResult } from "@/server/partners/connections";
 import { deleteCredential } from "@/server/partners/credentials";
@@ -109,7 +110,7 @@ import { saveBillingDetails, type BillingResult } from "@/server/tl/billing-deta
 import type { BillingDetailsValues } from "@/lib/billing-details";
 import { completeTrip, correctTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip, type TripResult } from "@/server/tl/execution";
 import type { SupplementalLineInput } from "@/lib/invoicing";
-import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, invoiceLoads, issueCreditMemo, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
+import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, applyPayment, MAX_REMITTANCE_LINES, type RemittanceLine, type RemittanceOut, invoiceLoads, issueCreditMemo, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
 import { unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { saveFactoringTerms, type SaveTermsResult } from "@/server/partners/factoring-terms";
 import { setMoneyMoving, type SwitchResult } from "@/server/partners/gates";
@@ -1511,6 +1512,29 @@ export async function paidAction(
   const typed = typedPayment(amount);
   if (!typed.ok) return { ok: false, error: typed.error };
   const out = await markLoadPaid(loadId, new Date(), { amount: typed.amount, paidOn, method, shortAction: shortAction === "writeoff" ? "writeoff" : "balance", shortReason, reference: (extra.reference ?? "").slice(0, 80), payer: (extra.payer ?? "").slice(0, 120), shortCode: extra.shortCode });
+  if (out.ok) refreshLoads();
+  return out;
+}
+
+/** The open invoices a payment can be applied to, for the "Apply a payment" dialog: across every customer, narrowed by the header's terminal. */
+export async function payableInvoicesAction(q: string): Promise<PayableInvoice[]> {
+  await requireCan("bill");
+  return payableInvoices(String(q ?? "").slice(0, 80), undefined, await currentTerminal());
+}
+
+/** One payment applied to several invoices, all or none: the reference, payer, day and method typed once, each invoice's share as typed (dollars and cents, read as text). */
+export async function applyPaymentAction(input: { total: string; paidOn: string; method: string; reference: string; payer: string; lines: Array<{ loadId?: string | null; invoiceId?: string | null; amount: string }> }): Promise<RemittanceOut> {
+  await requireCan("bill");
+  const total = typedPayment(input.total);
+  if (!total.ok || total.amount === undefined) return { ok: false, error: total.ok ? "Type the amount that came in." : total.error };
+  const lines: RemittanceLine[] = [];
+  for (const l of (input.lines ?? []).slice(0, MAX_REMITTANCE_LINES + 1)) {
+    const share = typedPayment(l.amount);
+    if (!share.ok) return { ok: false, error: share.error };
+    if (share.amount === undefined || share.amount === 0) continue;
+    lines.push({ loadId: l.loadId ? String(l.loadId).slice(0, 40) : undefined, invoiceId: l.invoiceId ? String(l.invoiceId).slice(0, 40) : undefined, amount: share.amount });
+  }
+  const out = await applyPayment({ total: total.amount, paidOn: String(input.paidOn ?? ""), method: String(input.method ?? ""), reference: String(input.reference ?? ""), payer: String(input.payer ?? ""), lines });
   if (out.ok) refreshLoads();
   return out;
 }

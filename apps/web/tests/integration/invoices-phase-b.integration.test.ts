@@ -1,8 +1,80 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { agingSummary, clearAgingCache } from "@/server/tl/aging";
-import { getInvoice, invoiceLoad, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase } from "@/server/tl/invoicing";
-import { countInvoices, listInvoiceRows, listOpenSupplementals } from "@/server/tl/queries";
+import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase } from "@/server/tl/invoicing";
+import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices } from "@/server/tl/queries";
+
+describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B2: one payment, several invoices, all or none", () => {
+  const W2 = "ib2-w";
+  const NOW2 = new Date("2026-11-20T18:00:00Z");
+  const ids: Record<string, string> = {};
+  const clean = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: W2 } });
+    await prisma.workspace.deleteMany({ where: { id: W2 } });
+  };
+  beforeAll(async () => {
+    await clean();
+    await prisma.workspace.create({ data: { id: W2, name: "IB2 Fleet", plan: "enterprise" } as never });
+    for (const [key, customer, rate] of [["A", "Alpha Logistics", 1000], ["B", "Bravo Freight", 800], ["C", "Bravo Freight", 600], ["D", "Bravo Freight", 400]] as const) {
+      const l = await prisma.load.create({ data: { workspaceId: W2, loadNumber: `IB2-${key}`, brokerName: customer, originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", loadedMiles: 200, status: "completed", completedAt: new Date("2026-10-01T18:00:00Z"), quotedRevenue: rate, podNote: "Signed" } as never });
+      ids[key] = l.id;
+    }
+    // A alone; C and D on one invoice of two loads; B alone.
+    expect((await invoiceLoad(ids.A!, { form: { number: "IB2-INV-A", terms: "30", detention: false, lumper: "", layover: "", otherLabel: "", other: "" } }, new Date("2026-10-02T18:00:00Z"), W2, null)).ok).toBe(true);
+    expect((await invoiceLoad(ids.B!, { form: { number: "IB2-INV-B", terms: "30", detention: false, lumper: "", layover: "", otherLabel: "", other: "" } }, new Date("2026-10-03T18:00:00Z"), W2, null)).ok).toBe(true);
+    expect((await invoiceLoads([ids.C!, ids.D!], { number: "IB2-INV-CD", terms: "30" }, new Date("2026-10-04T18:00:00Z"), W2, null)).ok).toBe(true);
+  });
+  afterAll(clean);
+
+  test("the dialog offers every customer's open invoices, oldest due first, one row for an invoice of several loads", async () => {
+    const p = await payableInvoices("", W2, null);
+    expect(p.map((x) => [x.number, x.owing])).toEqual([["IB2-INV-A", 1000], ["IB2-INV-B", 800], ["IB2-INV-CD", 1000]]);
+  });
+
+  test("refused before anything is written: shares not adding up, a share over what is owed, an invoice ticked twice", async () => {
+    expect((await applyPayment({ total: 1500, lines: [{ loadId: ids.A!, amount: 1000 }, { loadId: ids.B!, amount: 400 }] }, NOW2, W2, null)).ok).toBe(false);
+    const over = await applyPayment({ total: 1100, lines: [{ loadId: ids.A!, amount: 1100 }] }, NOW2, W2, null);
+    expect(over).toMatchObject({ ok: false });
+    expect(!over.ok && over.error).toContain("IB2-INV-A owes $1000.00");
+    const twice = await applyPayment({ total: 1000, lines: [{ loadId: ids.C!, amount: 500 }, { loadId: ids.D!, amount: 500 }] }, NOW2, W2, null);
+    expect(!twice.ok && twice.error).toContain("ticked twice");
+    expect(await prisma.invoicePayment.count({ where: { workspaceId: W2 } })).toBe(0);
+  });
+
+  test("a line that fails inside the transaction rolls back the lines already written", async () => {
+    // Paid on Oct 3: A (invoiced Oct 2) takes its share, then CD (invoiced Oct 4) refuses a payment before its invoice, so A's payment must not stay.
+    const out = await applyPayment({ total: 2000, paidOn: "2026-10-03", reference: "ACH 75", lines: [{ loadId: ids.A!, amount: 1000 }, { loadId: ids.C!, amount: 1000 }] }, NOW2, W2, null);
+    expect(out.ok).toBe(false);
+    expect(!out.ok && out.error).toContain("Nothing was recorded. IB2-INV-CD");
+    expect(await prisma.invoicePayment.count({ where: { workspaceId: W2, reference: "ACH 75" } })).toBe(0);
+    expect((await prisma.load.findUniqueOrThrow({ where: { id: ids.A! } })).paymentStatus).toBe("invoiced");
+    expect(await prisma.auditEvent.count({ where: { workspaceId: W2, action: { in: ["paid", "payment_part"] } } })).toBe(0);
+  });
+
+  test("a line that went stale before the click leaves every invoice as it was", async () => {
+    // B is paid in another tab after the dialog read it: its share is then over what it owes, and nothing of the remittance is recorded.
+    const lines = [{ loadId: ids.A!, amount: 1000 }, { loadId: ids.B!, amount: 800 }];
+    expect((await markLoadPaid(ids.B!, NOW2, { amount: 800 }, W2, null)).ok).toBe(true);
+    const out = await applyPayment({ total: 1800, reference: "ACH 76", lines }, NOW2, W2, null);
+    expect(out.ok).toBe(false);
+    expect(await prisma.invoicePayment.count({ where: { workspaceId: W2, reference: "ACH 76" } })).toBe(0);
+    const a = await prisma.load.findUniqueOrThrow({ where: { id: ids.A! } });
+    expect(a.paidAmount).toBeNull();
+  });
+
+  test("applied across customers and an invoice of several loads, each with the reference, oldest first with the shortfall on the newest", async () => {
+    const out = await applyPayment({ total: 1700, paidOn: "2026-11-19", method: "ach", reference: "ACH 77", payer: "QuickPay Co", lines: [{ loadId: ids.A!, amount: 1000 }, { loadId: ids.D!, amount: 700 }] }, NOW2, W2, null);
+    expect(out).toEqual({ ok: true, applied: 2, numbers: ["IB2-INV-A", "IB2-INV-CD"] });
+    const pays = await prisma.invoicePayment.findMany({ where: { workspaceId: W2, reference: "ACH 77" }, include: { invoice: { select: { number: true, status: true, paidTotal: true } } }, orderBy: { amount: "desc" } });
+    expect(pays.map((p) => [p.invoice.number, p.amount.toNumber(), p.payer, p.method, p.invoice.status])).toEqual([
+      ["IB2-INV-A", 1000, "QuickPay Co", "ach", "paid"],
+      ["IB2-INV-CD", 700, "QuickPay Co", "ach", "open"]
+    ]);
+    // The invoice of two loads shares what came in across its loads (rule A): C first, D the rest.
+    const [c, d] = await Promise.all([prisma.load.findUniqueOrThrow({ where: { id: ids.C! } }), prisma.load.findUniqueOrThrow({ where: { id: ids.D! } })]);
+    expect([c.paidAmount?.toNumber(), d.paidAmount?.toNumber()]).toEqual([600, 100]);
+  });
+});
 
 /**
  * Invoices Phase B: open supplementals are rows of their own on the Out list, the Overdue tab counts what the tile and the rail count, and a supplemental is chased on its own record.

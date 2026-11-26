@@ -8,6 +8,7 @@ import { Prisma } from "@prisma/client";
 import { agingFor, asInvoiceShow, countInvoices, INVOICE_SHOWS, INVOICE_SORT_KEYS, listInvoiceRows, listOpenSupplementals, SUPPLEMENTAL_OUT_CAP, type InvoiceSort } from "@/server/tl/queries";
 import { listHistory } from "@/server/tl/history";
 import { ChaseActions } from "@/components/desk/chase-actions";
+import { ApplyPaymentButton } from "@/components/desk/apply-payment";
 import { WaiveDetentionButton } from "@/components/desk/waive-detention";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { asPage, asSort, nextSortParam } from "@/lib/paging";
@@ -376,6 +377,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
       <PageHead title="Invoices" sub="Delivered loads that still need an invoice, what is out, and what has been paid.">
         <a className="tl-btn" href={exportHref("all")}>Export CSV</a>
         <Link className="tl-btn" href="/invoices/factoring">Factoring</Link>
+        {canBill ? <ApplyPaymentButton tz={tz} /> : null}
         {canBill ? <a className="tl-btn" href="/invoices/schedule">Schedule of accounts (CSV)</a> : null}
       </PageHead>
       {!canBill ? <ReadOnlyBanner who={whoCan("bill")} what="invoices" /> : null}

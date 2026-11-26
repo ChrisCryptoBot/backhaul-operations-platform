@@ -231,6 +231,20 @@ export function validateSupplementalLines(
   return { ok: true, lines, total: totalCents / 100 };
 }
 
+/**
+ * One payment shared across invoices, oldest due first (the order given): each invoice is filled to what it owes before the next gets anything, so a payment short of the whole leaves the
+ * newest owing. In whole cents. `left` is what no invoice could take (more than they owe together). Pure.
+ */
+export function splitOldestFirst(totalCents: number, owingCents: readonly number[]): { shares: number[]; left: number } {
+  let left = Math.max(0, Math.round(totalCents));
+  const shares = owingCents.map((o) => {
+    const take = Math.min(left, Math.max(0, Math.round(o)));
+    left -= take;
+    return take;
+  });
+  return { shares, left };
+}
+
 /** Terms in words: "Net 30", or "Due on receipt" for 0 days. */
 export const termsLabel = (days: number | null | undefined): string => (days === 0 ? "Due on receipt" : `Net ${days ?? 0}`);
 

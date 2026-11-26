@@ -198,6 +198,8 @@ export type ShortAction = "balance" | "writeoff";
 const FACTORED_OPEN = ["requested", "submitted", "funded"];
 const dayOf = (d: Date, tz: string) => toCentralLocal(d.getTime(), tz).slice(0, 10);
 const dec = (n: number) => new Prisma.Decimal(n).toDecimalPlaces(2);
+/** The caller's transaction when it has one (several payments made all or none), else one of its own. */
+const inTx = <T>(outer: Prisma.TransactionClient | undefined, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => (outer ? fn(outer) : prisma.$transaction(fn));
 /** The most one payment can be, on every path (one load or an invoice of several): far above any real invoice, so a slipped zero is caught. */
 export const MAX_PAYMENT = 1_000_000;
 
@@ -220,6 +222,7 @@ export async function markLoadPaid(
     /** Who paid, when not the customer billed (a factor, a quick-pay service). */ payer?: string;
     /** Where the payment was learned from: the desk (typed), a factor's status file, or the accounting system (a payment a bookkeeper entered there, pulled by the sync). */ source?: "desk" | "factor" | "accounting";
     /** The outside system's own id for this payment: with the source it is unique, so the same payment pulled twice is recorded once. */ externalId?: string;
+    /** Run inside this transaction instead of one of its own (one remittance applied to several invoices, all or none). */ tx?: Prisma.TransactionClient;
   } = {},
   workspaceId = currentWorkspaceId(),
   allowed?: Terminals
@@ -262,7 +265,7 @@ export async function markLoadPaid(
   const how = method ? ` by ${paidMethodLabel(method).toLowerCase()}` : "";
   const onDay = paidOn !== today ? ` on ${paidOn}` : "";
 
-  const done = await prisma.$transaction(async (tx) => {
+  const done = await inTx(opts.tx, async (tx) => {
     // Only the invoice as it was read is changed: a second click, or a payment entered in another tab a moment ago, finds the amount received has moved and records nothing twice.
     const claimed = await tx.load.updateMany({
       where: { id: loadId, workspaceId, deletedAt: null, paymentStatus: "invoiced", paidAmount: load.paidAmount, ...inTerminal(scope) },
@@ -970,7 +973,7 @@ async function reproject(tx: Prisma.TransactionClient, invoiceId: string, extra:
 export async function payInvoiceRecord(
   invoiceId: string,
   now: Date,
-  opts: { amount?: number; paidOn?: string; method?: string; shortAction?: ShortAction; shortReason?: string; shortCode?: string; reference?: string; payer?: string; source?: "desk" | "factor" | "accounting"; externalId?: string },
+  opts: { amount?: number; paidOn?: string; method?: string; shortAction?: ShortAction; shortReason?: string; shortCode?: string; reference?: string; payer?: string; source?: "desk" | "factor" | "accounting"; externalId?: string; tx?: Prisma.TransactionClient },
   workspaceId = currentWorkspaceId(),
   allowed?: Terminals
 ): Promise<PaidOut> {
@@ -1009,7 +1012,7 @@ export async function payInvoiceRecord(
   const firstLoad = rec.loads[0]?.loadId ?? rec.lines.find((l) => l.loadId != null)?.loadId ?? rec.supplementOf?.loads[0]?.loadId ?? null;
   const touchIds = [...new Set([...rec.loads.map((x) => x.loadId), ...rec.lines.map((x) => x.loadId).filter((x): x is string => !!x), ...(rec.supplementOf?.loads.map((x) => x.loadId) ?? [])])];
   const scopeNote = rec.loads.length > 1 ? ` across ${rec.loads.length} loads` : rec.supplementOfId ? " (supplemental)" : "";
-  const done = await prisma.$transaction(async (tx) => {
+  const done = await inTx(opts.tx, async (tx) => {
     const claimed = await tx.invoice.updateMany({ where: { id: invoiceId, status: "open", paidTotal: rec.paidTotal }, data: { updatedAt: now } });
     if (claimed.count !== 1) return false;
     await addInvoicePayment(tx, { workspaceId, invoiceId, amount, paidAt, method: method || null, reference: opts.reference, payer: opts.payer, source: opts.source ?? "desk", externalId: opts.externalId });
@@ -1461,4 +1464,84 @@ export async function unbilledExtrasOfLoad(loadId: string, workspaceId = current
     }
   }
   return unbilledExtrasOf(extras, billed);
+}
+
+// ── One remittance, several invoices (Phase B2) ───────────────────────────────────────────────────
+
+export type RemittanceLine = { loadId?: string; invoiceId?: string; amount: number };
+export type RemittanceIn = { total: number; paidOn?: string; method?: string; reference?: string; payer?: string; lines: RemittanceLine[] };
+export type RemittanceOut = { ok: true; applied: number; numbers: string[] } | { ok: false; error: string };
+export const MAX_REMITTANCE_LINES = 50;
+
+class RemittanceLineFailed extends Error {
+  constructor(readonly number: string, readonly why: string) {
+    super("remittance line failed");
+  }
+}
+
+/**
+ * One payment that came in for several invoices (a broker's ACH with a remittance list, a factor's or quick-pay deposit across customers): the reference, payer, day and method are typed once,
+ * and each invoice gets its share as a payment of its own through the one write path (markLoadPaid, payInvoiceRecord). All or none: one transaction, so a line that fails (the invoice changed in
+ * another tab, or is out of scope) leaves every invoice as it was. A share above what an invoice owes is refused: there is nowhere yet to keep money over an invoice (customer credit is Phase C).
+ */
+export async function applyPayment(input: RemittanceIn, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<RemittanceOut> {
+  const scope = await allowedFor(workspaceId, allowed);
+  const lines = (input.lines ?? []).filter((l) => l && (l.loadId || l.invoiceId));
+  if (lines.length === 0) return { ok: false, error: "Tick the invoices this payment is for." };
+  if (lines.length > MAX_REMITTANCE_LINES) return { ok: false, error: `One payment can be applied to at most ${MAX_REMITTANCE_LINES} invoices.` };
+  const cents = (n: number) => new Prisma.Decimal(n).times(100).toDecimalPlaces(0).toNumber();
+  for (const l of lines) {
+    if (!Number.isFinite(l.amount) || !(l.amount > 0) || dec(l.amount).toNumber() !== l.amount) return { ok: false, error: "Each invoice's share has to be dollars and cents above zero." };
+  }
+  if (!Number.isFinite(input.total) || !(input.total > 0) || input.total > MAX_PAYMENT) return { ok: false, error: `Type the amount that came in, above zero and at most $${MAX_PAYMENT.toLocaleString("en-US")}.` };
+  const sum = lines.reduce((s, l) => s + cents(l.amount), 0);
+  if (sum !== cents(input.total)) return { ok: false, error: `The shares add up to $${(sum / 100).toFixed(2)}, not the $${input.total.toFixed(2)} that came in.` };
+
+  // Each line is one invoice: a load of an invoice of several loads is that invoice, so it cannot be ticked twice under two of its loads.
+  type Target = { kind: "load" | "invoice"; id: string; number: string; owing: number; amount: number };
+  const targets: Target[] = [];
+  const seen = new Set<string>();
+  const recordTarget = async (invoiceId: string): Promise<Omit<Target, "amount"> | null> => {
+    const rec = await prisma.invoice.findFirst({ where: { id: invoiceId, workspaceId, kind: "invoice", status: "open" }, select: { id: true, number: true, total: true, paidTotal: true } });
+    if (!rec || !(await invoiceInScope(rec.id, workspaceId, scope))) return null;
+    return { kind: "invoice", id: rec.id, number: rec.number, owing: dec(rec.total.toNumber()).minus(dec(rec.paidTotal.toNumber())).toNumber() };
+  };
+  for (const l of lines) {
+    let t: Omit<Target, "amount"> | null = null;
+    if (l.invoiceId) t = await recordTarget(l.invoiceId);
+    else if (l.loadId) {
+      const shared = await sharedInvoiceOf(l.loadId, workspaceId);
+      if (shared) t = await recordTarget(shared);
+      else {
+        const load = await prisma.load.findFirst({ where: { id: l.loadId, workspaceId, deletedAt: null, paymentStatus: "invoiced", ...inTerminal(scope) } });
+        if (load) {
+          const billed = billedOf({ invoicedAmount: numOrNull(load.invoicedAmount), status: load.status, quotedRevenue: num(load.quotedRevenue), fuelSurcharge: numOrNull(load.fuelSurcharge), tonuRevenue: numOrNull(load.tonuRevenue) });
+          t = { kind: "load", id: load.id, number: load.invoiceNumber ?? load.loadNumber ?? "An invoice", owing: dec(billed).minus(dec(numOrNull(load.paidAmount) ?? 0)).toNumber() };
+        }
+      }
+    }
+    if (!t) return { ok: false, error: "One of those invoices is not out any more. Reload and pick again." };
+    const key = `${t.kind}:${t.id}`;
+    if (seen.has(key)) return { ok: false, error: `${t.number} is ticked twice.` };
+    seen.add(key);
+    if (cents(l.amount) > cents(t.owing)) return { ok: false, error: `${t.number} owes $${t.owing.toFixed(2)}, so its share can be at most that. Money over an invoice is not applied here.` };
+    targets.push({ ...t, amount: l.amount });
+  }
+
+  const opts = { paidOn: input.paidOn, method: input.method, reference: (input.reference ?? "").slice(0, 80), payer: (input.payer ?? "").slice(0, 120), shortAction: "balance" as const };
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        for (const t of targets) {
+          const out = t.kind === "load" ? await markLoadPaid(t.id, now, { ...opts, amount: t.amount, tx }, workspaceId, scope) : await payInvoiceRecord(t.id, now, { ...opts, amount: t.amount, tx }, workspaceId, scope);
+          if (!out.ok) throw new RemittanceLineFailed(t.number, out.error ?? "it could not be paid");
+        }
+      },
+      { timeout: 30_000, maxWait: 10_000 }
+    );
+  } catch (e) {
+    if (e instanceof RemittanceLineFailed) return { ok: false, error: `Nothing was recorded. ${e.number}: ${e.why}` };
+    throw e;
+  }
+  return { ok: true, applied: targets.length, numbers: targets.map((t) => t.number) };
 }

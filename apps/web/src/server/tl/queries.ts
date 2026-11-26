@@ -651,3 +651,34 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
   const total = found.length < SUPPLEMENTAL_OUT_CAP ? rows.length : opts.show === "overdue" ? rows.length : await prisma.invoice.count({ where });
   return { rows, total };
 }
+
+/** An invoice that can take a share of one payment: a load's invoice (or an invoice of several loads, by its lead load) or a supplemental, with what it still owes on its own. */
+export type PayableInvoice = { key: string; loadId: string | null; invoiceId: string | null; number: string; customer: string | null; loads: string; due: string | null; owing: number };
+
+/** How many invoices one search offers in the payment dialog. */
+export const PAYABLE_PAGE = 40;
+
+/**
+ * The open invoices a payment can be applied to, oldest due first, for the "Apply a payment" dialog: the search runs over the invoice number, the load, the PO and the customer, across every
+ * customer (a factor's or quick-pay deposit covers several). Each offers what it owes on its own: a parent's open supplemental is an invoice of its own here too.
+ */
+export async function payableInvoices(q: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null): Promise<PayableInvoice[]> {
+  const [loads, supps] = await Promise.all([listInvoiceRows(workspaceId, { scope: "out", q, terminal, sort: { key: "due", dir: "asc" }, take: PAYABLE_PAGE, lean: true }), listOpenSupplementals(workspaceId, { q, terminal })]);
+  const out: PayableInvoice[] = [
+    ...loads.map((r) => ({
+      key: `load:${r.id}`,
+      loadId: r.id,
+      invoiceId: null,
+      number: r.invoiceNumber ?? r.loadNumber ?? "Invoice",
+      customer: r.broker,
+      loads: r.loadNumber ?? "",
+      due: dueAt(r.invoicedAt, r.payTermsDays)?.toISOString() ?? null,
+      owing: Math.max(0, new Prisma.Decimal(r.balance).minus(r.supplementalOpen).toDecimalPlaces(2).toNumber())
+    })),
+    ...supps.rows.map((s) => ({ key: `inv:${s.id}`, loadId: null, invoiceId: s.id, number: s.number, customer: s.customer, loads: s.loadNumbers, due: dueAt(s.issuedAt, s.termsDays)?.toISOString() ?? null, owing: s.balance }))
+  ];
+  return out
+    .filter((p) => p.owing > 0)
+    .sort((a, b) => (a.due ?? "").localeCompare(b.due ?? "") || a.number.localeCompare(b.number))
+    .slice(0, PAYABLE_PAGE);
+}

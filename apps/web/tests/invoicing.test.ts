@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultInvoiceNumber, invoiceReadiness, owedOf, reminderText, typedPayment, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
+import { defaultInvoiceNumber, invoiceReadiness, owedOf, reminderText, splitOldestFirst, typedPayment, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
 
 const ready = (over: Partial<ReadinessLoad> = {}): ReadinessLoad => ({ status: "completed", brokerName: "Acme", loadNumber: "AF-1", brokerEmail: "ap@acme.example", brokerPhone: null, closedWithoutPod: false, podNote: "Signed BOL", quotedRevenue: 1000, ...over });
 const form = (over: Partial<InvoiceForm> = {}): InvoiceForm => ({ number: "INV-AF-1", terms: "", detention: false, lumper: "", layover: "", otherLabel: "", other: "", ...over });
@@ -102,5 +102,15 @@ describe("the amount typed for a payment", () => {
   });
   it("anything else is refused, not read as a number", () => {
     for (const bad of ["0x10", "1e3", "12.345", "-50", "abc", "Infinity"]) expect(typedPayment(bad).ok).toBe(false);
+  });
+});
+
+describe("one payment shared oldest due first", () => {
+  it("fills each invoice before the next, and a shortfall lands on the newest", () => {
+    expect(splitOldestFirst(250000, [100000, 80000, 120000])).toEqual({ shares: [100000, 80000, 70000], left: 0 });
+  });
+  it("says what no invoice could take", () => {
+    expect(splitOldestFirst(200000, [100000, 50000])).toEqual({ shares: [100000, 50000], left: 50000 });
+    expect(splitOldestFirst(0, [100000])).toEqual({ shares: [0], left: 0 });
   });
 });
