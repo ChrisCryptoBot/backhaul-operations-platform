@@ -80,6 +80,23 @@ export async function recordChase(loadId: string, how: "email" | "phone", now = 
   return { ok: true };
 }
 
+/**
+ * The same memory for a supplemental invoice, which is chased on its own (its parent may be paid already, so the load is not "invoiced" any more). Kept on the invoice record (the audit entry's
+ * entity id) and shown against the parent's lead load.
+ */
+export async function recordInvoiceChase(invoiceId: string, how: "email" | "phone", now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ ok: boolean; error?: string }> {
+  const scope = await allowedFor(workspaceId, allowed);
+  const rec = await prisma.invoice.findFirst({
+    where: { id: invoiceId, workspaceId, kind: "invoice", supplementOfId: { not: null }, status: "open" },
+    select: { number: true, billToName: true, supplementOf: { select: { lines: { orderBy: { sort: "asc" }, select: { loadId: true } }, loads: { select: { loadId: true, load: { select: { loadNumber: true } } } } } } }
+  });
+  if (!rec || !(await invoiceInScope(invoiceId, workspaceId, scope))) return { ok: false, error: "That invoice is not out any more." };
+  const leadId = rec.supplementOf?.lines.find((l) => l.loadId != null)?.loadId ?? rec.supplementOf?.loads[0]?.loadId ?? null;
+  const lead = rec.supplementOf?.loads.find((l) => l.loadId === leadId)?.load ?? null;
+  await recordAudit({ entity: "invoice", entityId: invoiceId, action: "invoice_chased", loadId: leadId, loadNumber: lead?.loadNumber ?? null, summary: `${rec.number} chased by ${how === "email" ? "email" : "phone"}${rec.billToName ? ` (${rec.billToName})` : ""}`, before: null, after: { Invoice: rec.number, How: how === "email" ? "Email" : "Phone" }, at: now, workspaceId });
+  return { ok: true };
+}
+
 export type InvoiceOut = { ok: boolean; detention: number; total?: number; error?: string; errors?: Record<string, string> };
 
 export async function invoiceLoad(loadId: string, opts: { includeDetention?: boolean; form?: InvoiceForm } = {}, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<InvoiceOut> {
@@ -561,7 +578,7 @@ export async function getInvoice(loadId: string, workspaceId = currentWorkspaceI
   const scope = await allowedFor(workspaceId, terminal);
   const [l, lastChase] = await Promise.all([
     prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, paymentStatus: { not: null }, ...inTerminal(scope) }, include: { stops: { orderBy: { stopSequence: "asc" } }, workspace: true, payments: { orderBy: [{ paidAt: "asc" }, { id: "asc" }] } } }),
-    prisma.auditEvent.findFirst({ where: { workspaceId, loadId, action: "invoice_chased" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { createdAt: true, actor: true } })
+    prisma.auditEvent.findFirst({ where: { workspaceId, loadId, action: "invoice_chased", entityId: null }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { createdAt: true, actor: true } })
   ]);
   if (!l || !l.invoicedAt) return getSupplementalInvoiceView(loadId, workspaceId, scope);
   // The invoice as its own record, when the load has one (rule I): its lines, loads, payments and credits. An imported invoice with no record keeps reading the load (gap 16).
@@ -681,9 +698,11 @@ async function getSupplementalInvoiceView(invoiceId: string, workspaceId: string
   for (const x of supp.lines) if (x.loadId && !order.includes(x.loadId)) order.push(x.loadId);
   for (const x of supp.supplementOf.lines) if (x.loadId && !order.includes(x.loadId)) order.push(x.loadId);
   for (const x of supp.supplementOf.loads) if (!order.includes(x.loadId)) order.push(x.loadId);
-  const [loadRows, memos] = await Promise.all([
+  const [loadRows, memos, lastChase] = await Promise.all([
     order.length > 0 ? prisma.load.findMany({ where: { id: { in: order }, workspaceId }, include: { stops: { orderBy: { stopSequence: "asc" } } } }) : Promise.resolve([]),
-    prisma.invoice.findMany({ where: { workspaceId, kind: "credit_memo", creditOfId: supp.id }, include: { lines: true }, orderBy: [{ issuedAt: "asc" }, { id: "asc" }] })
+    prisma.invoice.findMany({ where: { workspaceId, kind: "credit_memo", creditOfId: supp.id }, include: { lines: true }, orderBy: [{ issuedAt: "asc" }, { id: "asc" }] }),
+    // A supplemental is chased on its own: its memory is kept on the record (server/tl/invoicing.ts recordInvoiceChase).
+    prisma.auditEvent.findFirst({ where: { workspaceId, entityId: supp.id, action: "invoice_chased" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { createdAt: true, actor: true } })
   ]);
   const byId = new Map(loadRows.map((x) => [x.id, x]));
   const loads: InvoiceLoadView[] = order
@@ -742,8 +761,8 @@ async function getSupplementalInvoiceView(invoiceId: string, workspaceId: string
     payments: supp.payments.map((p) => ({ amount: p.amount.toNumber(), paidAt: p.paidAt, method: p.method, reference: p.reference, payer: p.payer, source: p.source as string, note: p.note })),
     paidMethod,
     poNumber: first?.poNumber ?? null,
-    lastChasedAt: null as Date | null,
-    lastChasedBy: null as string | null,
+    lastChasedAt: lastChase?.createdAt ?? null,
+    lastChasedBy: lastChase?.actor ?? null,
     recordId: supp.id,
     shared: loads.length > 1,
     credits: memos.map((m) => ({

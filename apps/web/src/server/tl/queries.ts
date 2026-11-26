@@ -1,7 +1,7 @@
 import { terminalFilter, type Terminals } from "@/lib/scope";
 import { Prisma } from "@prisma/client";
 import { grossOf } from "@/lib/load-gross";
-import { dueAt } from "@/lib/overdue";
+import { dueAt, isOverdue } from "@/lib/overdue";
 import { customerTermsMap } from "./customers";
 import { prisma } from "@/lib/db";
 import { defaultInvoiceNumber, invoiceBasis, invoiceReadiness, owedOf, parseBilledExtras, revisedInvoiceNumber } from "@/lib/invoicing";
@@ -442,7 +442,7 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
   if (!opts.lean && (scope === "out" || scope === "all") && loads.length > 0) {
     const outIds = loads.filter((l) => l.paymentStatus === "invoiced").map((l) => l.id);
     if (outIds.length > 0) {
-      const g = await prisma.auditEvent.groupBy({ by: ["loadId"], where: { workspaceId, action: "invoice_chased", loadId: { in: outIds } }, _max: { createdAt: true } });
+      const g = await prisma.auditEvent.groupBy({ by: ["loadId"], where: { workspaceId, action: "invoice_chased", loadId: { in: outIds }, entityId: null }, _max: { createdAt: true } });
       for (const r of g) if (r.loadId && r._max.createdAt) chased.set(r.loadId, r._max.createdAt);
     }
   }
@@ -539,4 +539,115 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
       imported: false
     };
   });
+}
+
+/** An open supplemental invoice (late detention, layover, a rate correction) as a row of its own on the Out list: it is chased and paid on its own, whatever its parent's state. */
+export type SupplementalOutRow = {
+  id: string;
+  number: string;
+  parentId: string;
+  parentNumber: string;
+  /** The parent's lead load: where the load page and the chase memory point. */
+  loadId: string | null;
+  loadNumbers: string;
+  customer: string | null;
+  email: string | null;
+  phone: string | null;
+  poNumber: string | null;
+  origin: string | null;
+  destination: string | null;
+  issuedAt: Date;
+  termsDays: number;
+  total: number;
+  paidTotal: number;
+  balance: number;
+  factoringStatus: string;
+  lastChasedAt: Date | null;
+};
+
+/** At most this many open supplementals are read for one screen; the count beside them is for all of them. Supplementals are few (one per late charge). */
+export const SUPPLEMENTAL_OUT_CAP = 200;
+
+/**
+ * The open supplemental invoices, narrowed the way the Out list is (the search, the header's terminal, and the Overdue / Part paid / With a factor filter), oldest due first. The terminal rule is
+ * the aging's (server/tl/aging.ts): a supplemental belongs where its parent's loads are, so the Overdue tab, the tile and the rail count the same invoices.
+ */
+export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), opts: { q?: string; terminal?: Terminals; show?: InvoiceShow | null; now?: Date } = {}): Promise<{ rows: SupplementalOutRow[]; total: number }> {
+  const now = opts.now ?? new Date();
+  const terminal = opts.terminal ?? null;
+  const placed = { supplementOf: { loads: { some: { load: { deletedAt: null, ...inTerminal(terminal) } } } } };
+  const where: Prisma.InvoiceWhereInput = {
+    workspaceId,
+    kind: "invoice",
+    supplementOfId: { not: null },
+    status: "open",
+    AND: [
+      terminal == null ? { OR: [placed, { supplementOf: { loads: { none: {} } } }] } : placed,
+      ...(opts.show === "part" ? [{ paidTotal: { gt: 0 } }] : []),
+      ...(opts.show === "factored" ? [{ factoringStatus: { not: "none" } }] : []),
+      ...(opts.q ?? "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 6)
+        .map((t) => ({
+          OR: [
+            { number: { contains: t, mode: "insensitive" as const } },
+            { billToName: { contains: t, mode: "insensitive" as const } },
+            { supplementOf: { number: { contains: t, mode: "insensitive" as const } } },
+            { supplementOf: { loads: { some: { load: { OR: [{ loadNumber: { contains: t, mode: "insensitive" as const } }, { poNumber: { contains: t, mode: "insensitive" as const } }] } } } } }
+          ]
+        }))
+    ]
+  };
+  const found = await prisma.invoice.findMany({
+    where,
+    orderBy: [{ issuedAt: "asc" }, { id: "asc" }],
+    take: SUPPLEMENTAL_OUT_CAP,
+    include: {
+      supplementOf: {
+        select: {
+          id: true,
+          number: true,
+          lines: { orderBy: { sort: "asc" }, select: { loadId: true } },
+          loads: { select: { loadId: true, load: { select: { loadNumber: true, poNumber: true, brokerEmail: true, brokerPhone: true, originAddress: true, destinationAddress: true } } } }
+        }
+      }
+    }
+  });
+  // "Overdue" is the same day rule as every other list (lib/overdue.ts), worked out here on the few that are open.
+  const kept = opts.show === "overdue" ? found.filter((s) => isOverdue(s.issuedAt, s.termsDays, now)) : found;
+  const chased = new Map<string, Date>();
+  if (kept.length > 0) {
+    const g = await prisma.auditEvent.groupBy({ by: ["entityId"], where: { workspaceId, action: "invoice_chased", entityId: { in: kept.map((s) => s.id) } }, _max: { createdAt: true } });
+    for (const r of g) if (r.entityId && r._max.createdAt) chased.set(r.entityId, r._max.createdAt);
+  }
+  const rows = kept.map((s): SupplementalOutRow => {
+    const p = s.supplementOf!;
+    const leadId = p.lines.find((l) => l.loadId != null)?.loadId ?? p.loads[0]?.loadId ?? null;
+    const lead = p.loads.find((l) => l.loadId === leadId)?.load ?? p.loads[0]?.load ?? null;
+    const balance = new Prisma.Decimal(s.total).minus(s.paidTotal);
+    return {
+      id: s.id,
+      number: s.number,
+      parentId: p.id,
+      parentNumber: p.number,
+      loadId: leadId,
+      loadNumbers: p.loads.map((l) => l.load.loadNumber).filter(Boolean).join(", "),
+      customer: s.billToName,
+      email: s.billToEmail ?? lead?.brokerEmail ?? null,
+      phone: s.billToPhone ?? lead?.brokerPhone ?? null,
+      poNumber: lead?.poNumber ?? null,
+      origin: lead?.originAddress ?? null,
+      destination: lead?.destinationAddress ?? null,
+      issuedAt: s.issuedAt,
+      termsDays: s.termsDays,
+      total: s.total.toNumber(),
+      paidTotal: s.paidTotal.toNumber(),
+      balance: balance.isNegative() ? 0 : balance.toDecimalPlaces(2).toNumber(),
+      factoringStatus: s.factoringStatus,
+      lastChasedAt: chased.get(s.id) ?? null
+    };
+  });
+  const total = found.length < SUPPLEMENTAL_OUT_CAP ? rows.length : opts.show === "overdue" ? rows.length : await prisma.invoice.count({ where });
+  return { rows, total };
 }

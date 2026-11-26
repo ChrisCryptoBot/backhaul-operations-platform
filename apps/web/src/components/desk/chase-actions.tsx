@@ -11,6 +11,7 @@ import { tried } from "./kit/tried";
  */
 export function ChaseActions({
   loadId,
+  invoiceId,
   email,
   phone,
   subject,
@@ -19,6 +20,8 @@ export function ChaseActions({
   canChase = true
 }: {
   loadId: string;
+  /** A supplemental invoice: chased on its own record, whatever its parent's state. */
+  invoiceId?: string;
   email: string | null;
   phone: string | null;
   subject: string;
@@ -29,7 +32,7 @@ export function ChaseActions({
   const router = useRouter();
   const note = (how: "email" | "phone") => {
     if (!canChase) return;
-    void tried(() => chasedAction(loadId, how)).then((got) => {
+    void tried(() => chasedAction(loadId, how, invoiceId)).then((got) => {
       if (got.ok && got.value.ok) router.refresh();
     });
   };

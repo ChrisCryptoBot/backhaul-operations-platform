@@ -109,7 +109,7 @@ import { saveBillingDetails, type BillingResult } from "@/server/tl/billing-deta
 import type { BillingDetailsValues } from "@/lib/billing-details";
 import { completeTrip, correctTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip, type TripResult } from "@/server/tl/execution";
 import type { SupplementalLineInput } from "@/lib/invoicing";
-import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, voidInvoice, invoiceLoads, issueCreditMemo, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
+import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, invoiceLoads, issueCreditMemo, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
 import { unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { saveFactoringTerms, type SaveTermsResult } from "@/server/partners/factoring-terms";
 import { setMoneyMoving, type SwitchResult } from "@/server/partners/gates";
@@ -1525,9 +1525,11 @@ export async function voidInvoiceAction(formData: FormData) {
   });
 }
 
-export async function chasedAction(loadId: string, how: "email" | "phone"): Promise<{ ok: boolean; error?: string }> {
+/** The chase memory: on the load's invoice, or, with an invoice id, on a supplemental invoice (chased on its own, whatever its parent's state). */
+export async function chasedAction(loadId: string, how: "email" | "phone", invoiceId?: string): Promise<{ ok: boolean; error?: string }> {
   await requireCan("bill");
-  const out = await recordChase(loadId, how === "phone" ? "phone" : "email");
+  const way = how === "phone" ? "phone" : "email";
+  const out = invoiceId ? await recordInvoiceChase(String(invoiceId).slice(0, 40), way) : await recordChase(loadId, way);
   if (out.ok) revalidatePath("/invoices");
   return out;
 }

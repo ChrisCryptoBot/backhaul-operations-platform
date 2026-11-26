@@ -162,6 +162,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
             <CopyText size="md" label="Copy reminder" text={reminder} />
             <ChaseActions
               loadId={loadTargetId ?? inv.id}
+              invoiceId={isSupplemental ? (inv.recordId ?? inv.id) : undefined}
               email={inv.billTo.email}
               phone={inv.billTo.phone}
               subject={`Invoice ${inv.invoiceNumber ?? ""} — past due`}

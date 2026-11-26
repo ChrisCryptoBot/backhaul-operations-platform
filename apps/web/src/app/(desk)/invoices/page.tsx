@@ -5,7 +5,7 @@ import { dueAt, isOverdue, daysPastDue } from "@/lib/overdue";
 import Link from "next/link";
 import React from "react";
 import { Prisma } from "@prisma/client";
-import { agingFor, asInvoiceShow, countInvoices, INVOICE_SHOWS, INVOICE_SORT_KEYS, listInvoiceRows, type InvoiceSort } from "@/server/tl/queries";
+import { agingFor, asInvoiceShow, countInvoices, INVOICE_SHOWS, INVOICE_SORT_KEYS, listInvoiceRows, listOpenSupplementals, SUPPLEMENTAL_OUT_CAP, type InvoiceSort } from "@/server/tl/queries";
 import { listHistory } from "@/server/tl/history";
 import { ChaseActions } from "@/components/desk/chase-actions";
 import { WaiveDetentionButton } from "@/components/desk/waive-detention";
@@ -62,6 +62,14 @@ const OUT: Column[] = [
   { key: "amount", label: "Owed", align: "num", sortable: true },
   { key: "act", label: "", align: "num" }
 ];
+const SUPP: Column[] = [
+  { key: "invoice", label: "Supplemental", sticky: true, width: 150, max: 200 },
+  { key: "broker", label: "Customer", max: 130 },
+  { key: "sent", label: "Sent", priority: 2 },
+  { key: "due", label: "Due" },
+  { key: "amount", label: "Owed", align: "num" },
+  { key: "act", label: "", align: "num" }
+];
 const PAID: Column[] = [
   { key: "invoice", label: "Invoice", sticky: true, width: 150, max: 160, sortable: true },
   { key: "broker", label: "Customer", sortable: true, max: 170 },
@@ -109,7 +117,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
   const readyPage = pageOf(searchParams?.ready, readyTotal, READY_PAGE);
   const outPage = pageOf(searchParams?.out, outTotal, OUT_PAGE);
   const paidPage = pageOf(searchParams?.paid, paidTotal, PAID_PAGE);
-  const [toInvoice, open, paid, aging, detention, proposed, history, tz] = await Promise.all([
+  const [toInvoice, open, paid, aging, detention, proposed, history, tz, supps] = await Promise.all([
     listInvoiceRows(undefined, { scope: "ready", q, terminal, sort: readySort, skip: (readyPage - 1) * READY_PAGE, take: READY_PAGE }),
     listInvoiceRows(undefined, { scope: "out", q, terminal, show, sort: outSort, skip: (outPage - 1) * OUT_PAGE, take: OUT_PAGE }),
     listInvoiceRows(undefined, { scope: "paid", q, terminal, sort: paidSort, skip: (paidPage - 1) * PAID_PAGE, take: PAID_PAGE }),
@@ -119,7 +127,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     listProposed(terminal),
     // How this customer has treated the desk, when the search narrows to one (the Loads History computes it from the loads' own money columns).
     q ? listHistory({ q, pageSize: 1, terminal }) : Promise.resolve(null),
-    workspaceTimezone(currentWorkspaceId())
+    workspaceTimezone(currentWorkspaceId()),
+    // Open supplemental invoices are chased and paid on their own, so they are rows of their own under Out (the aging and the rail count them the same way).
+    listOpenSupplementals(undefined, { q, terminal, show })
   ]);
   // Factoring by batch: only when this fleet's factor takes invoices as files (Settings, Factoring terms).
   const factoringTerms = await getFactoringTerms();
@@ -208,6 +218,8 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     }
   }));
   const outRows: Row[] = open.map((r) => {
+    // What the invoice itself still owes: an open supplemental is a row of its own below, paid and chased there, so it is not part of what this row's payment dialog asks for.
+    const owing = r.status === "invoiced" ? Math.max(0, Math.round((r.balance - r.supplementalOpen) * 100) / 100) : r.balance;
     const due = dueOf(r);
     const now = new Date();
     const late = isOverdue(r.invoicedAt, r.payTermsDays, now);
@@ -235,15 +247,15 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
         due: <span className={late ? "tone-neg" : ""}>{dayYear(due)}{late ? ` · ${lateDays} ${lateDays === 1 ? "day" : "days"} late` : ""}</span>,
         amount: (
           <>
-            {usd(r.balance, 2)}
+            {usd(owing, 2)}
             {r.paidAmount != null && r.paidAmount > 0 ? <span className="sub">{moneyState({ paymentStatus: "invoiced", billed: r.amount, received: r.paidAmount, overdueDays: null }).detail}</span> : null}
-            {r.supplementalOpen > 0 ? <span className="sub">includes {usd(r.supplementalOpen, 2)} supplemental</span> : null}
+            {r.supplementalOpen > 0 ? <span className="sub">plus {usd(r.supplementalOpen, 2)} supplemental, listed below</span> : null}
           </>
         ),
         // The payment, and for a late one the chase: an email already written, or a call, remembered on the invoice. The invoice and its reminder open from its number.
         act: canBill ? (
           <>
-            <PaidDialog loadId={r.id} invoiceNumber={r.invoiceNumber} billed={r.amount} owing={r.balance} canWriteOff={canWriteOff} tz={tz} size="sm" />
+            <PaidDialog loadId={r.id} invoiceNumber={r.invoiceNumber} billed={r.amount} owing={owing} canWriteOff={canWriteOff} tz={tz} size="sm" />
             {late && due ? (
               <ChaseActions
                 loadId={r.id}
@@ -252,7 +264,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
                 canChase={canBill}
                 lastChased={r.lastChasedAt ? dayYear(r.lastChasedAt) : null}
                 subject={`Payment status: invoice ${r.invoiceNumber ?? ""}${r.loadNumber ? ` (load ${r.loadNumber})` : ""}`}
-                body={reminderText({ broker: r.broker, invoiceNumber: r.invoiceNumber, loadNumber: r.loadNumber, poNumber: r.poNumber, amount: r.balance, sent: r.invoicedAt ?? now, due, now, origin: r.origin, destination: r.destination })}
+                body={reminderText({ broker: r.broker, invoiceNumber: r.invoiceNumber, loadNumber: r.loadNumber, poNumber: r.poNumber, amount: owing, sent: r.invoicedAt ?? now, due, now, origin: r.origin, destination: r.destination })}
               />
             ) : r.lastChasedAt ? (
               <span className="sub">Last chased {dayYear(r.lastChasedAt)}</span>
@@ -264,6 +276,60 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
       }
     };
   });
+  const suppRows: Row[] = supps.rows.map((s) => {
+    const now = new Date();
+    const due = dueAt(s.issuedAt, s.termsDays);
+    const late = isOverdue(s.issuedAt, s.termsDays, now);
+    const lateDays = late ? (daysPastDue(s.issuedAt, s.termsDays, now) ?? 1) : 0;
+    return {
+      id: s.id,
+      href: `/invoices/${s.id}`,
+      flag: late ? "bad" : undefined,
+      search: [s.number, s.parentNumber, s.customer, s.loadNumbers, s.poNumber].filter(Boolean).join(" "),
+      cells: {
+        invoice: (
+          <>
+            <Link href={`/invoices/${s.id}`}>{s.number}</Link>
+            <span className="sub">
+              Supplemental to {s.parentNumber}
+              {s.factoringStatus !== "none" ? <> · <span className="tl-chip say info">{factoringLabel(s.factoringStatus)}</span></> : null}
+            </span>
+          </>
+        ),
+        broker: s.customer,
+        sent: dayYear(s.issuedAt),
+        due: <span className={late ? "tone-neg" : ""}>{dayYear(due)}{late ? ` · ${lateDays} ${lateDays === 1 ? "day" : "days"} late` : ""}</span>,
+        amount: (
+          <>
+            {usd(s.balance, 2)}
+            {s.paidTotal > 0 ? <span className="sub">{moneyState({ paymentStatus: "invoiced", billed: s.total, received: s.paidTotal, overdueDays: null }).detail}</span> : null}
+          </>
+        ),
+        act: canBill ? (
+          <>
+            <PaidDialog loadId={s.loadId ?? s.id} invoiceId={s.id} invoiceNumber={s.number} billed={s.total} owing={s.balance} canWriteOff={canWriteOff} tz={tz} size="sm" />
+            {late && due ? (
+              <ChaseActions
+                loadId={s.loadId ?? s.id}
+                invoiceId={s.id}
+                email={s.email}
+                phone={s.phone}
+                canChase={canBill}
+                lastChased={s.lastChasedAt ? dayYear(s.lastChasedAt) : null}
+                subject={`Payment status: invoice ${s.number}${s.loadNumbers ? ` (load ${s.loadNumbers})` : ""}`}
+                body={reminderText({ broker: s.customer, invoiceNumber: s.number, loadNumber: s.loadNumbers || null, poNumber: s.poNumber, amount: s.balance, sent: s.issuedAt, due, now, origin: s.origin, destination: s.destination })}
+              />
+            ) : s.lastChasedAt ? (
+              <span className="sub">Last chased {dayYear(s.lastChasedAt)}</span>
+            ) : null}
+          </>
+        ) : s.lastChasedAt ? (
+          <span className="sub">Last chased {dayYear(s.lastChasedAt)}</span>
+        ) : null
+      }
+    };
+  });
+  const outAll = outTotal + supps.total;
   const paidRows: Row[] = paid.map((r) => ({
     id: r.id,
     href: `/loads/${r.id}`,
@@ -346,7 +412,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
           {history.record.outstanding > 0 ? `, ${usd(history.record.outstanding, 2)} still out` : ""}.
         </p>
       ) : null}
-      <Card title={`Out and waiting · ${outTotal}${q || show ? " matching" : ""}`} action={<a className="tl-btn ghost sm" href={exportHref("out", searchParams?.outSort)}>Export Out CSV</a>}>
+      <Card title={`Out and waiting · ${outAll}${q || show ? " matching" : ""}`} action={<a className="tl-btn ghost sm" href={exportHref("out", searchParams?.outSort)}>Export Out CSV</a>}>
         {aging.count > 0 ? (
           <dl className="iv-aging" aria-label="How late what is out is">
             {([["Not yet due", aging.buckets.current], ["1 to 30 days late", aging.buckets.d1_30], ["31 to 60 days", aging.buckets.d31_60], ["61 to 90 days", aging.buckets.d61_90], ["Over 90 days", aging.buckets.d90plus]] as const).map(([label, b]) => (
@@ -360,8 +426,15 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
           </dl>
         ) : null}
         <Tabs label="Show" active={show ?? "all"} hrefFor={(k) => href({ show: k === "all" ? null : k, out: 1 })} items={[{ key: "all", label: "All" }, ...INVOICE_SHOWS]} />
-        <DataTable id="inv-out" label="Out and waiting" columns={OUT} rows={outRows} sortHref={sortLink("outSort", outSort)} empty={<EmptyState icon="invoices" title={q || show ? "Nothing matches that" : "Nothing waiting on payment"} />} />
+        <DataTable id="inv-out" label="Out and waiting" columns={OUT} rows={outRows} sortHref={sortLink("outSort", outSort)} empty={<EmptyState icon="invoices" title={suppRows.length > 0 ? "No load invoices here; the supplemental invoices are below" : q || show ? "Nothing matches that" : "Nothing waiting on payment"} />} />
         <Pager page={outPage} pageSize={OUT_PAGE} total={outTotal} hrefFor={(n) => href({ out: n })} newer="Previous" older="Next" />
+        {suppRows.length > 0 ? (
+          <>
+            <h3 className="t-after">Supplemental invoices · {supps.total}</h3>
+            <DataTable id="inv-out-supp" label="Supplemental invoices out" columns={SUPP} rows={suppRows} />
+            {supps.total > suppRows.length ? <p className="tl-note t-after">The oldest {SUPPLEMENTAL_OUT_CAP} are shown; search to find another.</p> : null}
+          </>
+        ) : null}
       </Card>
       <Card title={`Ready to invoice · ${readyTotal}${q ? " matching" : ""}`} action={<a className="tl-btn ghost sm" href={exportHref("ready", searchParams?.readySort)}>Export Ready CSV</a>}>
         <TogetherProvider loads={togetherLoads} canPick={canBill}>
