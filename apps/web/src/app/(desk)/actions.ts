@@ -110,7 +110,7 @@ import { saveBillingDetails, type BillingResult } from "@/server/tl/billing-deta
 import type { BillingDetailsValues } from "@/lib/billing-details";
 import { completeTrip, correctTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip, type TripResult } from "@/server/tl/execution";
 import type { SupplementalLineInput } from "@/lib/invoicing";
-import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, applyPayment, MAX_REMITTANCE_LINES, type RemittanceLine, type RemittanceOut, invoiceLoads, issueCreditMemo, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
+import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, applyPayment, MAX_REMITTANCE_LINES, type RemittanceLine, type RemittanceOut, invoiceLoads, issueCreditMemo, issueCreditMemoOnRecord, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
 import { unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { saveFactoringTerms, type SaveTermsResult } from "@/server/partners/factoring-terms";
 import { setMoneyMoving, type SwitchResult } from "@/server/partners/gates";
@@ -1228,6 +1228,19 @@ export async function creditMemoAction(loadId: string, amount: string, reason: s
   if (!/^\d{1,9}(\.\d{1,2})?$/.test(text)) return { ok: false, error: "Type the amount to credit as dollars and cents, like 125.50." };
   const out = await issueCreditMemo(loadId, { amount: Number.parseFloat(text), reason: reason.slice(0, 200), label: label.slice(0, 80) });
   if (out.ok) refreshLoads();
+  return out;
+}
+
+/** A credit memo on a supplemental invoice, by its record (its parent may be paid already). Typed and checked the same way. */
+export async function creditMemoOnInvoiceAction(invoiceId: string, amount: string, reason: string, label: string): Promise<CreditOut> {
+  await requireCan("bill");
+  const text = amount.trim().replace(/,/g, "");
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text)) return { ok: false, error: "Type the amount to credit as dollars and cents, like 125.50." };
+  const out = await issueCreditMemoOnRecord(String(invoiceId).slice(0, 40), { amount: Number.parseFloat(text), reason: reason.slice(0, 200), label: label.slice(0, 80) });
+  if (out.ok) {
+    refreshLoads();
+    revalidatePath(`/invoices/${invoiceId}`);
+  }
   return out;
 }
 

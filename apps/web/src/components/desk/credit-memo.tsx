@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import React from "react";
-import { creditMemoAction, voidCreditMemoAction } from "@/app/(desk)/actions";
+import { creditMemoAction, creditMemoOnInvoiceAction, voidCreditMemoAction } from "@/app/(desk)/actions";
 import { usd } from "@/lib/desk-format";
 import { Modal } from "./kit/modal";
 import { useToast } from "./kit/toast";
@@ -45,11 +45,11 @@ function centsOf(text: string): number | null {
   return Number.parseInt(m[1]!, 10) * 100 + Number.parseInt((m[2] ?? "").padEnd(2, "0") || "0", 10);
 }
 
-export function CreditMemoDialog({ loadId, invoiceNumber, owingCents }: { loadId: string; invoiceNumber: string | null; owingCents: number }) {
+export function CreditMemoDialog({ loadId, invoiceId, invoiceNumber, owingCents }: { loadId: string; /** A supplemental invoice, credited by its own record. */ invoiceId?: string; invoiceNumber: string | null; owingCents: number }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
-  const [f, setF, kept] = useDraft<{ amount: string; reason: ReasonKey; notes: string; label: string }>(`credit:${loadId}`, { amount: (owingCents / 100).toFixed(2), reason: "customer_discount", notes: "", label: "" });
+  const [f, setF, kept] = useDraft<{ amount: string; reason: ReasonKey; notes: string; label: string }>(`credit:${invoiceId ?? loadId}`, { amount: (owingCents / 100).toFixed(2), reason: "customer_discount", notes: "", label: "" });
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const cents = centsOf(f.amount);
@@ -61,7 +61,9 @@ export function CreditMemoDialog({ loadId, invoiceNumber, owingCents }: { loadId
     setMessage(null);
     if (problem) return setMessage(problem);
     setBusy(true);
-    const got = await tried(() => creditMemoAction(loadId, f.amount, `${reasonLabel}: ${f.notes.trim()}`, f.label.trim() || reasonLabel));
+    const reason = `${reasonLabel}: ${f.notes.trim()}`;
+    const label = f.label.trim() || reasonLabel;
+    const got = await tried(() => (invoiceId ? creditMemoOnInvoiceAction(invoiceId, f.amount, reason, label) : creditMemoAction(loadId, f.amount, reason, label)));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;

@@ -140,7 +140,9 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           />
         ) : null}
         {/* A credit on an invoice a factor has is the factor's to settle (server/tl/invoicing.ts refuses it), so it is not offered. */}
-        {canBill && !isSupplemental && inv.status === "invoiced" && inv.recordId && inv.balance > 0 && !(factoring && ["requested", "submitted", "funded"].includes(factoring.status)) ? <CreditMemoDialog loadId={inv.id} invoiceNumber={inv.invoiceNumber} owingCents={new Prisma.Decimal(inv.balance).times(100).toDecimalPlaces(0).toNumber()} /> : null}
+        {canBill && inv.status === "invoiced" && inv.recordId && inv.balance > 0 && !["requested", "submitted", "funded"].includes(isSupplemental ? inv.factoringStatus : (factoring?.status ?? "none")) ? (
+          <CreditMemoDialog loadId={isSupplemental ? (loadTargetId ?? inv.id) : inv.id} invoiceId={isSupplemental ? inv.recordId : undefined} invoiceNumber={inv.invoiceNumber} owingCents={new Prisma.Decimal(inv.balance).times(100).toDecimalPlaces(0).toNumber()} />
+        ) : null}
         {canAdmin && lastPayment && lastPayment.source !== "credit" ? (
           <ConfirmForm
             action={isSupplemental ? undoSupplementalPaymentAction : undoPaidAction}

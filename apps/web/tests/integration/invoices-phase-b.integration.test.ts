@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { agingSummary, clearAgingCache } from "@/server/tl/aging";
-import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase } from "@/server/tl/invoicing";
+import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo } from "@/server/tl/invoicing";
 import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices } from "@/server/tl/queries";
 
 describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B2: one payment, several invoices, all or none", () => {
@@ -155,5 +155,21 @@ describe.skipIf(!run)("invoices Phase B: receivables you can work", () => {
     expect(sheet?.lastChasedAt?.toISOString()).toBe(NOW.toISOString());
     const parentSheet = await getInvoice(ids.P!, W, null);
     expect(parentSheet?.lastChasedAt).toBeNull();
+  });
+
+  test("a supplemental can be credited on its own record, and voiding the credit puts its balance back", async () => {
+    expect((await issueCreditMemoOnRecord(suppId, { amount: 200, reason: "Too much" }, NOW, W, null)).ok).toBe(false); // over what it owes
+    const credit = await issueCreditMemoOnRecord(suppId, { amount: 50, reason: "Customer discount: agreed on the call", label: "Detention discount" }, NOW, W, null);
+    expect(credit).toMatchObject({ ok: true, number: "IB-INV-P-S1-CR1", closed: false });
+    expect((await listOpenSupplementals(W, { now: NOW })).rows[0]?.balance).toBe(130);
+    const sheet = await getInvoice(suppId, W, null);
+    expect(sheet?.credits.map((c) => [c.number, c.amount, c.reason])).toEqual([["IB-INV-P-S1-CR1", 50, "Customer discount: agreed on the call"]]);
+    // The parent load's own money is untouched: a supplemental has no load projection.
+    const parent = await prisma.load.findUniqueOrThrow({ where: { id: ids.P! } });
+    expect([parent.paymentStatus, parent.paidAmount?.toNumber()]).toEqual(["paid", 1000]);
+    const memo = await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W, number: "IB-INV-P-S1-CR1" } });
+    expect((await voidCreditMemo(memo.id, "Issued in error", NOW, W, null)).ok).toBe(true);
+    expect((await listOpenSupplementals(W, { now: NOW })).rows[0]?.balance).toBe(180);
+    expect((await prisma.load.findUniqueOrThrow({ where: { id: ids.P! } })).paymentStatus).toBe("paid");
   });
 });

@@ -1071,7 +1071,7 @@ async function voidSharedInvoice(invoiceId: string, why: string, now: Date, work
  * A credit memo on an invoice of several loads (rule F). The memo's line names no load, so it stays on the memo and never enters a load's gross (rule A); the credit lands on the
  * invoice as a payment row of its own source, and every load's projected amount received is worked out again from the record.
  */
-async function creditSharedInvoice(invoiceId: string, input: { amount: number; label?: string }, why: string, now: Date, workspaceId: string): Promise<CreditOut> {
+async function creditSharedInvoice(invoiceId: string, input: { amount: number; label?: string }, why: string, now: Date, workspaceId: string, opts: { leadLoadId?: string | null; touch?: string[] } = {}): Promise<CreditOut> {
   const rec = await prisma.invoice.findFirst({ where: { id: invoiceId, workspaceId, kind: "invoice", status: "open" }, include: { loads: true } });
   if (!rec) return { ok: false, error: "That invoice is not open any more. Reload the page." };
   if (FACTORED_OPEN.includes(rec.factoringStatus)) return { ok: false, error: "This invoice is with a factoring company, so a credit changes what the factor collects and is settled with the factor, not here. Record what the factor reports instead." };
@@ -1079,7 +1079,7 @@ async function creditSharedInvoice(invoiceId: string, input: { amount: number; l
   if (dec(input.amount).gt(owing)) return { ok: false, error: `Only $${owing.toNumber().toFixed(2)} is still owed, so the credit can be at most that.` };
   const closes = dec(input.amount).gte(owing);
   const label = (input.label ?? "").trim() || "Credit";
-  const firstLoad = rec.loads[0]?.loadId ?? null;
+  const firstLoad = rec.loads[0]?.loadId ?? opts.leadLoadId ?? null;
   try {
     return await prisma.$transaction(async (tx) => {
       const claimed = await tx.invoice.updateMany({ where: { id: invoiceId, status: "open", paidTotal: rec.paidTotal }, data: { updatedAt: now } });
@@ -1111,6 +1111,7 @@ async function creditSharedInvoice(invoiceId: string, input: { amount: number; l
       // Never with a factor here (refused above), so closing it releases no factor reserve.
       if (closes) await closeInvoiceRecord(tx, invoiceId, { paidAt: now, writeOff: null, factoringPaid: false, now });
       await reproject(tx, invoiceId, () => ({ paidMethod: "credit" }));
+      if (opts.touch && opts.touch.length > 0) await bumpLoads(tx, opts.touch, now);
       const left = owing.minus(dec(input.amount)).toNumber();
       await recordAudit(
         {
@@ -1118,7 +1119,7 @@ async function creditSharedInvoice(invoiceId: string, input: { amount: number; l
           action: "credit_memo_issued",
           loadId: firstLoad,
           loadNumber: null,
-          summary: `${number}: $${input.amount.toFixed(2)} credited on ${rec.number} (${rec.loads.length} loads)${closes ? ", which closes it" : `; $${left.toFixed(2)} still owed`}`,
+          summary: `${number}: $${input.amount.toFixed(2)} credited on ${rec.number}${rec.loads.length > 1 ? ` (${rec.loads.length} loads)` : rec.supplementOfId ? " (supplemental)" : ""}${closes ? ", which closes it" : `; $${left.toFixed(2)} still owed`}`,
           reason: why,
           before: { Owed: `$${owing.toNumber().toFixed(2)}` },
           after: { "Credit memo": number, Credited: `$${input.amount.toFixed(2)}`, Owed: `$${left.toFixed(2)}` },
@@ -1133,6 +1134,28 @@ async function creditSharedInvoice(invoiceId: string, input: { amount: number; l
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, error: "Another credit was just made on this invoice. Reload and try again." };
     throw e;
   }
+}
+
+/**
+ * A credit memo on a supplemental invoice (rule F): its own memo naming the supplemental, applied to it as a credit, so its balance and the aging fall by it. A supplemental carries no load
+ * projection, so no load's amounts change; its parent's loads are only touched so every list reads the change. Refused while a factor has it, as on any invoice.
+ */
+export async function issueCreditMemoOnRecord(invoiceId: string, input: { amount: number; reason: string; label?: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<CreditOut> {
+  const scope = await allowedFor(workspaceId, allowed);
+  const why = (input.reason ?? "").trim();
+  if (why.length < 3) return { ok: false, error: "Say why the customer is credited." };
+  if (!Number.isFinite(input.amount) || !(input.amount > 0)) return { ok: false, error: "Type the amount to credit, above zero." };
+  if (dec(input.amount).toNumber() !== input.amount) return { ok: false, error: "Dollars and cents, like 125.50." };
+  const rec = await prisma.invoice.findFirst({
+    where: { id: invoiceId, workspaceId, kind: "invoice", supplementOfId: { not: null } },
+    select: { id: true, status: true, factoringStatus: true, lines: { select: { loadId: true } }, supplementOf: { select: { lines: { orderBy: { sort: "asc" }, select: { loadId: true } }, loads: { select: { loadId: true } } } } }
+  });
+  if (!rec || !(await invoiceInScope(rec.id, workspaceId, scope))) return { ok: false, error: "That invoice does not exist." };
+  if (rec.status !== "open") return { ok: false, error: rec.status === "paid" ? "This invoice is paid. A credit after payment is a refund, which the desk does not record." : "This invoice was voided." };
+  if (FACTORED_OPEN.includes(rec.factoringStatus)) return { ok: false, error: "This invoice is with a factoring company, so a credit changes what the factor collects and is settled with the factor, not here. Record what the factor reports instead." };
+  const leadLoadId = rec.supplementOf?.lines.find((l) => l.loadId != null)?.loadId ?? rec.supplementOf?.loads[0]?.loadId ?? null;
+  const touch = [...new Set([...rec.lines.map((l) => l.loadId).filter((x): x is string => !!x), ...(rec.supplementOf?.loads.map((l) => l.loadId) ?? [])])];
+  return creditSharedInvoice(rec.id, { amount: input.amount, label: input.label }, why, now, workspaceId, { leadLoadId, touch });
 }
 
 /** Take the newest payment back on an invoice of several loads: the invoice is open again with what the others add up to, and every load shows its share again. A credit is voided, not undone. */
