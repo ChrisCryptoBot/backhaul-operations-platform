@@ -298,6 +298,24 @@ export const PAYROLL_POLL_AFTER_DAYS = 3;
 export const PAYROLL_POLL_EVERY_HOURS = 12;
 export const PAYROLL_POLL_MAX_RUNS = 50;
 export const PAYROLL_POLL_BUDGET_MS = 60_000;
+/**
+ * A send held without an answer is released only when payroll says "not found" twice, the second time at least this long after the first. A company can take a while to record a submission it
+ * did receive; releasing on one miss would let a person pay by hand while that run still pays the driver.
+ */
+export const PAYROLL_LOOKUP_RELEASE_AFTER_MS = 6 * 3_600_000;
+
+/** Remembers the first "not found" for a held send (a partner event under a :poll: key, so it is never a Partner issue) and returns when it was first seen. */
+async function firstLookupMiss(workspaceId: string, provider: string, reference: string, now: Date): Promise<Date> {
+  const eventId = `${workspaceId}:poll:payroll.lookup_miss:${reference}`;
+  try {
+    await prisma.partnerEvent.create({ data: { workspaceId, provider, eventId, kind: "payroll.lookup_miss", outcome: "ignored", detail: "Not found at payroll; asked again before releasing.", receivedAt: now } });
+    return now;
+  } catch (e) {
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
+    const prior = await prisma.partnerEvent.findUnique({ where: { provider_eventId: { provider, eventId } }, select: { receivedAt: true } });
+    return prior?.receivedAt ?? now;
+  }
+}
 
 export type PayrollPollResult = { runs: number; paid: number; rejected: number; pending: number; failed: number; duplicate: number };
 
@@ -392,6 +410,13 @@ export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string
     const { provider } = called;
     const answer = called.result.data;
     if (isLookup && answer.found === false) {
+      const firstMiss = await firstLookupMiss(workspaceId, provider, reference, now);
+      if (now.getTime() - firstMiss.getTime() < PAYROLL_LOOKUP_RELEASE_AFTER_MS) {
+        // One miss is not proof: stay "Sent, no answer yet" and ask again on the next check (PAYROLL_POLL_EVERY_HOURS).
+        await prisma.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference }, data: { payrollCheckedAt: now } });
+        out.pending += 1;
+        continue;
+      }
       await prisma.$transaction(async (tx) => {
         const freed = await tx.settlement.updateMany({ where: { id: { in: ids }, workspaceId, payrollReference: reference, paidAt: null }, data: { payrollSentAt: null, payrollReference: null, payrollCheckedAt: now } });
         if (freed.count > 0) {
@@ -399,9 +424,9 @@ export async function pollPayrollStatus(opts: { now?: Date; workspaceId?: string
             {
               entity: "settlement",
               action: "payroll_status_resolved",
-              summary: `${freed.count} ${freed.count === 1 ? "statement" : "statements"} released after payroll lookup confirmed none received: ${group.map((s) => `${s.number} (${s.driver.name})`).join(", ")}`,
+              summary: `${freed.count} ${freed.count === 1 ? "statement" : "statements"} released after payroll said twice it never received them (first ${firstMiss.toISOString().slice(0, 16).replace("T", " ")} UTC): ${group.map((s) => `${s.number} (${s.driver.name})`).join(", ")}`,
               before: { Status: "Sent, no answer yet" },
-              after: { Status: "Released to Ready", Reason: "Not found at payroll" },
+              after: { Status: "Released to Ready", Reason: "Not found at payroll on two checks" },
               at: now,
               workspaceId
             },

@@ -240,9 +240,22 @@ describe.skipIf(!run)("the payroll status poll", () => {
 
     // Budget cap of 0 stops before calling partner on due unconfirmed runs.
     expect(await pollPayrollStatus({ now: NOW, workspaceId: W, budgetMs: 0 })).toMatchObject({ runs: 0 });
-    // Lookup finds nothing -> releases back to Ready.
-    expect(await pollPayrollStatus({ now: NOW, workspaceId: W })).toMatchObject({ runs: 1, rejected: 1 });
+    // Lookup finds nothing once -> still held: one miss is not proof (the company may not have recorded it yet).
+    expect(await pollPayrollStatus({ now: NOW, workspaceId: W })).toMatchObject({ runs: 1, pending: 1, rejected: 0 });
+    expect((await get(u1.id)).payrollReference?.startsWith("unconfirmed:")).toBe(true);
+    expect(await markSettlementPaid(u1.id, { paidOn: "2026-11-12", method: "check" }, later(1), W)).toMatchObject({ ok: false });
+    // A second miss sooner than PAYROLL_LOOKUP_RELEASE_AFTER_MS after the first still holds it.
+    await prisma.settlement.update({ where: { id: u1.id }, data: { payrollCheckedAt: null } });
+    expect(await pollPayrollStatus({ now: later(2), workspaceId: W })).toMatchObject({ runs: 1, pending: 1, rejected: 0 });
+    expect((await get(u1.id)).payrollReference?.startsWith("unconfirmed:")).toBe(true);
+    // The next regular check (12 h on), a second miss well after the first -> released back to Ready, audited.
+    expect(await pollPayrollStatus({ now: later(15), workspaceId: W })).toMatchObject({ runs: 1, rejected: 1 });
     expect(await get(u1.id)).toMatchObject({ payrollSentAt: null, payrollReference: null });
+    const released = await prisma.auditEvent.findFirst({ where: { workspaceId: W, action: "payroll_status_resolved", summary: { contains: "said twice" } } });
+    expect(released).not.toBeNull();
+    // The miss marker is a poll row, never a Partner issue.
+    const marker = await prisma.partnerEvent.findFirst({ where: { workspaceId: W, kind: "payroll.lookup_miss" } });
+    expect(marker?.eventId).toContain(":poll:");
 
     // Simulate "Gusto DID accept the run before connection dropped": lookup recovers run_id and clears when paid!
     const uRec = await statement("w-rec");
