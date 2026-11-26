@@ -1214,9 +1214,9 @@ export async function invoiceLoadAction(loadId: string, form: InvoiceForm): Prom
 }
 
 /** One invoice for several delivered loads of the same customer (docs/MONEY_PLAN.md, rule G). The server checks the same-customer rule again; the screen only explains it first. */
-export async function invoiceLoadsAction(loadIds: string[], form: { number: string; terms: string }): Promise<MultiInvoiceOut> {
+export async function invoiceLoadsAction(loadIds: string[], form: { number: string; terms: string; date?: string }): Promise<MultiInvoiceOut> {
   await requireCan("bill");
-  const out = await invoiceLoads(loadIds.slice(0, 60), { number: form.number.slice(0, 40), terms: form.terms.slice(0, 4) });
+  const out = await invoiceLoads(loadIds.slice(0, 60), { number: form.number.slice(0, 40), terms: form.terms.slice(0, 4), date: String(form.date ?? "").slice(0, 10) });
   if (out.ok) refreshLoads();
   return out;
 }

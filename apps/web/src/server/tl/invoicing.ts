@@ -124,6 +124,8 @@ export async function invoiceLoad(loadId: string, opts: { includeDetention?: boo
   });
   if (!check.ok) return { ok: false, detention: 0, errors: check.errors };
   const { number, terms, lines, total } = check.value;
+  const issued = await issuedAtOf(form.date, now, workspaceId, load.completedAt);
+  if (!issued.ok) return { ok: false, detention: 0, errors: { date: issued.error } };
   const detention = lines.find((l) => l.label === "Detention")?.amount ?? 0;
   const extra = lines.filter((l) => l.label !== basis.label && l.label !== "Fuel surcharge");
   const takenMessage = (on: string | null) => ({ ok: false as const, detention: 0, errors: { number: `${number} is already on ${on ?? "another load"}. Use another number.` } });
@@ -133,13 +135,13 @@ export async function invoiceLoad(loadId: string, opts: { includeDetention?: boo
       const taken = await tx.load.findFirst({ where: { workspaceId: load.workspaceId, invoiceNumber: number, deletedAt: null, id: { not: loadId } }, select: { loadNumber: true } });
       if (taken) throw new NumberTaken(taken.loadNumber);
       // Only a load that is not invoiced yet is invoiced: two clicks, or two tabs, make one invoice and leave its date and its audit entry alone.
-      const claimed = await tx.load.updateMany({ where: { id: loadId, workspaceId, deletedAt: null, status: { in: ["completed", "tonu"] }, paymentStatus: null, ...inTerminal(scope) }, data: { paymentStatus: "invoiced", invoicedAt: now, invoicedAmount: total, invoiceNumber: number, payTermsDays: terms, invoiceLines: lines } });
+      const claimed = await tx.load.updateMany({ where: { id: loadId, workspaceId, deletedAt: null, status: { in: ["completed", "tonu"] }, paymentStatus: null, ...inTerminal(scope) }, data: { paymentStatus: "invoiced", invoicedAt: issued.at, invoicedAmount: total, invoiceNumber: number, payTermsDays: terms, invoiceLines: lines } });
       if (claimed.count !== 1) throw new AlreadyInvoiced();
       // The invoice as its own record, in the same transaction as the load's projection of it (docs/MONEY_PLAN.md, Wave 1).
       await createInvoiceRecord(tx, {
         workspaceId,
         number,
-        issuedAt: now,
+        issuedAt: issued.at,
         termsDays: terms,
         billTo: { name: load.brokerName, mc: load.brokerMcNumber, email: load.brokerEmail, phone: load.brokerPhone },
         lines: lines.map((l) => ({ loadId, label: l.label, amount: l.amount })),
@@ -153,7 +155,7 @@ export async function invoiceLoad(loadId: string, opts: { includeDetention?: boo
           loadNumber: load.loadNumber,
           summary: `${number} created for $${total.toFixed(2)}${extra.length > 0 ? `, with ${extra.map((l) => `$${l.amount.toFixed(2)} of ${l.label.toLowerCase()}`).join(" and ")}` : ""}`,
           before: { Invoice: null, Amount: null, "Terms before": load.payTermsDays == null ? null : String(load.payTermsDays) },
-          after: { Invoice: number, Amount: `$${total.toFixed(2)}`, ...Object.fromEntries(extra.map((l) => [l.label, `$${l.amount.toFixed(2)}`])), Terms: termsLabel(terms) },
+          after: { Invoice: number, Amount: `$${total.toFixed(2)}`, ...Object.fromEntries(extra.map((l) => [l.label, `$${l.amount.toFixed(2)}`])), Terms: termsLabel(terms), ...(issued.day ? { "Invoice date": issued.day } : {}) },
           at: now, workspaceId
         },
         tx
@@ -200,6 +202,21 @@ const dayOf = (d: Date, tz: string) => toCentralLocal(d.getTime(), tz).slice(0, 
 const dec = (n: number) => new Prisma.Decimal(n).toDecimalPlaces(2);
 /** The caller's transaction when it has one (several payments made all or none), else one of its own. */
 const inTx = <T>(outer: Prisma.TransactionClient | undefined, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => (outer ? fn(outer) : prisma.$transaction(fn));
+
+/**
+ * The invoice date as typed (YYYY-MM-DD on the desk's calendar), for an invoice sent before it was entered here: blank is now; never a day that has not happened, never before the last load
+ * on it was delivered. Due dates, aging and days-to-pay all count from it.
+ */
+async function issuedAtOf(raw: string | undefined, now: Date, workspaceId: string, deliveredAt: Date | null): Promise<{ ok: true; at: Date; day: string | null } | { ok: false; error: string }> {
+  const day = (raw ?? "").trim();
+  if (day === "") return { ok: true, at: now, day: null };
+  const tz = await workspaceTimezone(workspaceId);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || parseCentralLocal(`${day}T12:00`, tz) == null) return { ok: false, error: "Type the invoice date like 2026-11-20." };
+  const today = dayOf(now, tz);
+  if (day > today) return { ok: false, error: "An invoice cannot be dated on a day that has not happened." };
+  if (deliveredAt && day < dayOf(deliveredAt, tz)) return { ok: false, error: `The load was delivered on ${dayOf(deliveredAt, tz)}, so the invoice cannot be dated before that.` };
+  return day === today ? { ok: true, at: now, day: null } : { ok: true, at: new Date(parseCentralLocal(`${day}T12:00`, tz)!), day };
+}
 /** The most one payment can be, on every path (one load or an invoice of several): far above any real invoice, so a slipped zero is caught. */
 export const MAX_PAYMENT = 1_000_000;
 
@@ -880,7 +897,7 @@ export type MultiInvoiceOut = { ok: boolean; error?: string; errors?: Record<str
  * One invoice for several delivered loads of the same customer (rule G). Each load keeps its own lines (its rate, its fuel surcharge), so its projected amount is its own
  * share (rule A); the invoice number is shared. Every load must be ready to invoice on its own, and none may be invoiced already: all are claimed in one transaction or none.
  */
-export async function invoiceLoads(loadIds: string[], form: { number?: string; terms?: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<MultiInvoiceOut> {
+export async function invoiceLoads(loadIds: string[], form: { number?: string; terms?: string; date?: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<MultiInvoiceOut> {
   const scope = await allowedFor(workspaceId, allowed);
   const ids = [...new Set(loadIds)];
   if (ids.length < 2) return { ok: false, error: "Pick at least two loads to put on one invoice." };
@@ -906,6 +923,9 @@ export async function invoiceLoads(loadIds: string[], form: { number?: string; t
   if (!Number.isInteger(terms) || terms < 0 || terms > 120) return { ok: false, errors: { terms: "Whole days, 0 to 120." } };
   const number = ((form.number ?? "").trim() || (await suggestedInvoiceNumber(loads[0]!, workspaceId))).slice(0, 40);
   if (number.length < 3) return { ok: false, errors: { number: "Give the invoice a number." } };
+  const lastDelivered = loads.reduce<Date | null>((m, l) => (l.completedAt && (!m || l.completedAt > m) ? l.completedAt : m), null);
+  const issued = await issuedAtOf(form.date, now, workspaceId, lastDelivered);
+  if (!issued.ok) return { ok: false, errors: { date: issued.error } };
 
   const linesOf = (l: (typeof loads)[number]) => {
     const basis = invoiceBasis({ status: l.status, quotedRevenue: num(l.quotedRevenue), fuelSurcharge: num(l.fuelSurcharge), tonuRevenue: numOrNull(l.tonuRevenue) });
@@ -929,7 +949,7 @@ export async function invoiceLoads(loadIds: string[], form: { number?: string; t
         const amount = p.lines.reduce((t, x) => t.plus(dec(x.amount)), new Prisma.Decimal(0));
         const claimed = await tx.load.updateMany({
           where: { id: p.load.id, workspaceId, deletedAt: null, status: { in: ["completed", "tonu"] }, paymentStatus: null },
-          data: { paymentStatus: "invoiced", invoicedAt: now, invoicedAmount: amount, invoiceNumber: number, payTermsDays: terms, invoiceLines: p.lines.map(({ label, amount: a }) => ({ label, amount: a })) }
+          data: { paymentStatus: "invoiced", invoicedAt: issued.at, invoicedAmount: amount, invoiceNumber: number, payTermsDays: terms, invoiceLines: p.lines.map(({ label, amount: a }) => ({ label, amount: a })) }
         });
         if (claimed.count !== 1) throw new AlreadyInvoiced();
         await recordAudit(
@@ -940,7 +960,7 @@ export async function invoiceLoads(loadIds: string[], form: { number?: string; t
             loadNumber: p.load.loadNumber,
             summary: `${number} created for $${total.toNumber().toFixed(2)} across ${loads.length} loads; this load's share $${amount.toNumber().toFixed(2)}`,
             before: { Invoice: null, Amount: null, "Terms before": p.load.payTermsDays == null ? null : String(p.load.payTermsDays) },
-            after: { Invoice: number, Amount: `$${amount.toNumber().toFixed(2)}`, "Invoice total": `$${total.toNumber().toFixed(2)}`, Loads: String(loads.length), Terms: termsLabel(terms) },
+            after: { Invoice: number, Amount: `$${amount.toNumber().toFixed(2)}`, "Invoice total": `$${total.toNumber().toFixed(2)}`, Loads: String(loads.length), Terms: termsLabel(terms), ...(issued.day ? { "Invoice date": issued.day } : {}) },
             at: now,
             workspaceId
           },
@@ -951,7 +971,7 @@ export async function invoiceLoads(loadIds: string[], form: { number?: string; t
       await createInvoiceRecord(tx, {
         workspaceId,
         number,
-        issuedAt: now,
+        issuedAt: issued.at,
         termsDays: terms,
         billTo: { name: first.brokerName, mc: first.brokerMcNumber, email: first.brokerEmail, phone: first.brokerPhone },
         lines: perLoad.flatMap((p) => p.lines),

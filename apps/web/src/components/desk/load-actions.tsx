@@ -9,7 +9,7 @@ import { termsLabel, validateInvoice, type InvoiceContext, type InvoiceForm } fr
 import { dueAt } from "@/lib/overdue";
 import { isStopChangeReason, PACKING_GROUPS, REEFER_MODES, STOP_CHANGE_FEE_LABEL, STOP_CHANGE_REASONS, validateLoadEdit, type DealValues, type EditStopValues, type LoadEditValues, type StopChangeReason } from "@/lib/load-edit";
 import { EXPENSE_ITEMS, validateComplete, validateCorrection, validateExpenses, validateStart, type CompleteValues, type CorrectValues, type ExpenseValues, type StartValues } from "@/lib/trip";
-import { toCentralLocal } from "@/lib/zoned";
+import { parseCentralLocal, toCentralLocal } from "@/lib/zoned";
 import { TRAILER_TYPES } from "@/truelane/constants/trailerData";
 import { AddressInput } from "./address-input";
 import { PAID_METHODS } from "@/lib/pay-method";
@@ -875,7 +875,7 @@ export function InvoiceDialog({
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
-  const [f, setF, kept] = useDraft<InvoiceForm>(`invoice:${loadId}`, { number: defaults.number, terms: "", detention: context.detention > 0, lumper: "", layover: "", otherLabel: "", other: "" });
+  const [f, setF, kept] = useDraft<InvoiceForm>(`invoice:${loadId}`, { number: defaults.number, terms: "", detention: context.detention > 0, lumper: "", layover: "", otherLabel: "", other: "", date: "" });
   const [errors, setErrors] = React.useState<Errors>({});
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -883,7 +883,9 @@ export function InvoiceDialog({
 
   // The terms in force: the chip or number chosen, else the customer's own, else the desk's. Shown with the day it makes the invoice due.
   const termsDays = f.terms.trim() === "" ? context.defaultTerms : Number(f.terms);
-  const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(new Date(), termsDays) : null;
+  // Due counts from the invoice date when one is typed (an invoice sent before it was entered here), else from today.
+  const typedDay = (f.date ?? "").trim() ? parseCentralLocal(`${(f.date ?? "").trim()}T12:00`) : null;
+  const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(typedDay != null ? new Date(typedDay) : new Date(), termsDays) : null;
 
   async function create() {
     setErrors({});
@@ -963,6 +965,9 @@ export function InvoiceDialog({
               <input inputMode="numeric" value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} />
             </Fld>
           </div>
+          <Fld label="Invoice date" error={errors.date} hint="Only when it went to the customer before today. Never before delivery.">
+            <DateInput type="date" value={f.date ?? ""} max={nowLocal().slice(0, 10)} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </Fld>
           <div className="dlg-row" role="group" aria-label="Common terms">
             {[15, 30, 45, 0].map((d) => (
               <button key={d} type="button" className={`tl-btn sm${termsDays === d ? " primary" : ""}`} aria-pressed={termsDays === d} onClick={() => setF({ ...f, terms: String(d) })}>

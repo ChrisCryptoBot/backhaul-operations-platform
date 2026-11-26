@@ -4,6 +4,46 @@ import { agingSummary, clearAgingCache } from "@/server/tl/aging";
 import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo, voidInvoice } from "@/server/tl/invoicing";
 import { invoicePdfData } from "@/server/tl/invoice-pdf";
 import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices, voidedInvoicesMatching } from "@/server/tl/queries";
+import { toCentralLocal } from "@/lib/zoned";
+
+describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B5: the invoice date", () => {
+  const W4 = "ib4-w";
+  const NOW4 = new Date("2026-11-20T18:00:00Z");
+  const ids: string[] = [];
+  const form = (number: string, date: string) => ({ number, terms: "30", detention: false, lumper: "", layover: "", otherLabel: "", other: "", date });
+  const clean = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: W4 } });
+    await prisma.workspace.deleteMany({ where: { id: W4 } });
+  };
+  beforeAll(async () => {
+    await clean();
+    await prisma.workspace.create({ data: { id: W4, name: "IB4 Fleet", plan: "enterprise" } as never });
+    for (const [n, done] of [["1", "2026-11-10T18:00:00Z"], ["2", "2026-11-08T18:00:00Z"], ["3", "2026-11-12T18:00:00Z"]] as const) {
+      ids.push((await prisma.load.create({ data: { workspaceId: W4, loadNumber: `IB4-${n}`, brokerName: "IB4 Customer", originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", loadedMiles: 200, status: "completed", completedAt: new Date(done), quotedRevenue: 500, podNote: "Signed" } as never })).id);
+    }
+  });
+  afterAll(clean);
+
+  test("refused in the future and before delivery, kept on the record and the load when it fits", async () => {
+    expect((await invoiceLoad(ids[0]!, { form: form("IB4-INV-1", "2026-11-21") }, NOW4, W4, null)).errors?.date).toContain("has not happened");
+    expect((await invoiceLoad(ids[0]!, { form: form("IB4-INV-1", "2026-11-09") }, NOW4, W4, null)).errors?.date).toContain("delivered on 2026-11-10");
+    expect((await invoiceLoad(ids[0]!, { form: form("IB4-INV-1", "2026-11-12") }, NOW4, W4, null)).ok).toBe(true);
+    const rec = await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W4, number: "IB4-INV-1" } });
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: ids[0]! } });
+    expect(toCentralLocal(rec.issuedAt.getTime()).slice(0, 10)).toBe("2026-11-12");
+    expect(load.invoicedAt?.toISOString()).toBe(rec.issuedAt.toISOString());
+    // A payment dated before the invoice is still refused, now against the typed date.
+    expect((await markLoadPaid(ids[0]!, NOW4, { paidOn: "2026-11-11" }, W4, null)).ok).toBe(false);
+  });
+
+  test("an invoice of several loads is never dated before its last delivery", async () => {
+    const early = await invoiceLoads([ids[1]!, ids[2]!], { number: "IB4-INV-23", terms: "30", date: "2026-11-11" }, NOW4, W4, null);
+    expect(early.errors?.date).toContain("delivered on 2026-11-12");
+    expect((await invoiceLoads([ids[1]!, ids[2]!], { number: "IB4-INV-23", terms: "30", date: "2026-11-13" }, NOW4, W4, null)).ok).toBe(true);
+    const rec = await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W4, number: "IB4-INV-23" } });
+    expect(toCentralLocal(rec.issuedAt.getTime()).slice(0, 10)).toBe("2026-11-13");
+  });
+});
 
 describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B4: a voided invoice still opens", () => {
   const W3 = "ib3-w";

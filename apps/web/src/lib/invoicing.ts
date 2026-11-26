@@ -108,7 +108,7 @@ export function unbilledExtrasOf(
   return unbilled;
 }
 
-export type InvoiceForm = { number: string; terms: string; detention: boolean; lumper: string; layover: string; otherLabel: string; other: string };
+export type InvoiceForm = { number: string; terms: string; detention: boolean; lumper: string; layover: string; otherLabel: string; other: string; /** The day it went to the customer, YYYY-MM-DD on the desk's calendar; blank is today. */ date?: string };
 export type InvoiceContext = { rate: number; surcharge: number; detention: number; defaultTerms: number; /** What the rate is called on the invoice: "Line haul", or "TONU fee". */ rateLabel?: string; /** Unbilled stop-change / reconsignment extras on the load. */ billedExtras?: InvoiceLine[] };
 export type InvoiceCheck = { ok: true; value: { number: string; terms: number; lines: InvoiceLine[]; total: number } } | { ok: false; errors: Record<string, string> };
 

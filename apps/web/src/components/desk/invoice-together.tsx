@@ -7,6 +7,8 @@ import { customerKey, MAX_LOADS_PER_INVOICE } from "@/lib/customer-key";
 import { shortDate, usd } from "@/lib/desk-format";
 import { termsLabel } from "@/lib/invoicing";
 import { dueAt } from "@/lib/overdue";
+import { parseCentralLocal, toCentralLocal } from "@/lib/zoned";
+import { DateInput } from "./date-input";
 import { Modal } from "./kit/modal";
 import { useToast } from "./kit/toast";
 import { tried } from "./kit/tried";
@@ -140,20 +142,21 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
   const toast = useToast();
   const ids = chosen.map((l) => l.id);
   const first = chosen[0]!;
-  const [f, setF, kept] = useDraft<{ number: string; terms: string }>(`invoice-together:${setKey(ids)}`, { number: first.defaultNumber, terms: "" });
-  const [errors, setErrors] = React.useState<{ number?: string; terms?: string }>({});
+  const [f, setF, kept] = useDraft<{ number: string; terms: string; date?: string }>(`invoice-together:${setKey(ids)}`, { number: first.defaultNumber, terms: "", date: "" });
+  const [errors, setErrors] = React.useState<{ number?: string; terms?: string; date?: string }>({});
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const total = chosen.reduce((s, l) => s + l.cents, 0);
   const termsDays = f.terms.trim() === "" ? first.defaultTerms : /^\d{1,3}$/.test(f.terms.trim()) ? Number.parseInt(f.terms.trim(), 10) : NaN;
-  const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(new Date(), termsDays) : null;
+  const typedDay = (f.date ?? "").trim() ? parseCentralLocal(`${(f.date ?? "").trim()}T12:00`) : null;
+  const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(typedDay != null ? new Date(typedDay) : new Date(), termsDays) : null;
 
   async function create() {
     setErrors({});
     setMessage(null);
     if (f.number.trim().length < 3) return setErrors({ number: "Give the invoice a number." });
     setBusy(true);
-    const got = await tried(() => invoiceLoadsAction(ids, { number: f.number, terms: f.terms }));
+    const got = await tried(() => invoiceLoadsAction(ids, { number: f.number, terms: f.terms, date: f.date ?? "" }));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;
@@ -204,6 +207,9 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
             <input inputMode="numeric" value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} />
           </Fld>
         </div>
+        <Fld label="Invoice date" error={errors.date} hint="Only when it went to the customer before today. Never before the last delivery.">
+          <DateInput type="date" value={f.date ?? ""} max={toCentralLocal(Date.now()).slice(0, 10)} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        </Fld>
         <dl className="rc-facts">
           {chosen.map((l) => (
             <div key={l.id}>
