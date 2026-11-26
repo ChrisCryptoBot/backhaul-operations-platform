@@ -152,7 +152,7 @@ export type AdapterShapes = {
    */
   payroll: {
     in:
-      | { op?: "send"; statements: Array<{ id: string; number: string; employeeId: string | null; workerType: string | null; total: number; periodStart: string; periodEnd: string; idempotencyKey?: string }> }
+      | { op?: "send"; statements: Array<{ id: string; number: string; employeeId: string | null; workerType: string | null; total: number; periodStart: string; periodEnd: string; idempotencyKey?: string; /** The total in its parts (lib/settlement.ts payrollParts), dollars: wages, receipts paid back, and what came off or went back after that, signed. */ parts?: { wages: number; reimbursements: number; other: number } }> }
       | { op: "status"; reference: string; /** When the desk sent the run, and the desk's clock now (ISO): the simulator clears a run a set time after it was sent. */ sentAt: string; asOf: string; statements: Array<{ id: string; employeeId: string | null }> };
     out: { reference: string; state?: "pending" | "paid" | "rejected" | "mixed"; paidAt?: string | null; payments?: Array<{ id: string; status: string; reason?: string | null }> };
   };

@@ -29,7 +29,7 @@ describe.skipIf(!run)("the payroll status poll", () => {
   const statement = async (worker: string) => {
     n += 1;
     const d = await prisma.driver.create({ data: { workspaceId: W, name: `Driver ${n}`, payrollEmployeeId: worker, payrollWorkerType: "contractor" } });
-    return prisma.settlement.create({ data: { workspaceId: W, driverId: d.id, number: `ST-PP-${n}`, status: "final", periodStart: new Date("2026-10-26"), periodEnd: new Date("2026-11-01"), total: 1000 + n, finalizedAt: ago(6) } });
+    return prisma.settlement.create({ data: { workspaceId: W, driverId: d.id, number: `ST-PP-${n}`, status: "final", periodStart: new Date("2026-10-26"), periodEnd: new Date("2026-11-01"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 1000 + n }] }, total: 1000 + n, finalizedAt: ago(6) } });
   };
   const send = async (ids: string[], at: Date) => {
     const out = await sendToPayroll(ids, at, W);

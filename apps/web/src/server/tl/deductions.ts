@@ -6,6 +6,11 @@ import { toCentralLocal } from "@/lib/zoned";
 import { usd } from "@/lib/desk-format";
 import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
+import { allowedFor } from "./scope";
+import { terminalFilter, type Terminals } from "@/lib/scope";
+
+/** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so a rule or an advance cannot be set or changed by id alone. */
+const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
 
 /**
  * Recurring deductions and escrow (docs/MONEY_PLAN.md, Wave 4 step 3, rule K): the rules on a driver, the ledger balances they are checked against, and what a draft statement is offered.
@@ -88,10 +93,10 @@ const day = (s: string) => (s ? new Date(`${s}T00:00:00Z`) : null);
 const money = (c: number | null) => (c == null ? null : usd(c / 100, 2));
 
 /** Add a rule to a driver, or change one. A change applies to statements finalized from now on; what was taken stays in the ledger. */
-export async function saveDeduction(raw: Record<string, unknown>, driverId: string, id: string | null, now = new Date(), workspaceId = currentWorkspaceId()): Promise<DeductionSave> {
+export async function saveDeduction(raw: Record<string, unknown>, driverId: string, id: string | null, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<DeductionSave> {
   const check = validateDeduction(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
-  const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId } });
+  const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIn(await allowedFor(workspaceId, allowed)) } });
   if (!driver) return { ok: false, error: "That driver does not exist." };
   if (driver.payrollWorkerType === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: deductions for an employee run through payroll, not the driver statement.` };
   const v = check.value;
@@ -127,8 +132,8 @@ export async function saveDeduction(raw: Record<string, unknown>, driverId: stri
 }
 
 /** Stop a rule (it is no longer offered) or start it again. Never deleted: the ledger names it. */
-export async function setDeductionActive(id: string, active: boolean, now = new Date(), workspaceId = currentWorkspaceId()): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await prisma.driverDeduction.findFirst({ where: { id, workspaceId }, include: { driver: { select: { name: true, payrollWorkerType: true } } } });
+export async function setDeductionActive(id: string, active: boolean, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ ok: true } | { ok: false; error: string }> {
+  const r = await prisma.driverDeduction.findFirst({ where: { id, workspaceId, driver: terminalIn(await allowedFor(workspaceId, allowed)) }, include: { driver: { select: { name: true, payrollWorkerType: true } } } });
   if (!r) return { ok: false, error: "That deduction does not exist." };
   if (r.active === active) return { ok: true };
   if (active && r.driver.payrollWorkerType === "employee") return { ok: false, error: `${r.driver.name} is a W-2 employee: deductions run through payroll.` };
@@ -147,11 +152,11 @@ export type AdvanceSave = { ok: true; id: string } | { ok: false; error?: string
  * Record money given to a contractor ahead of their pay: the advance and its ledger entry (money given, owed back) in one transaction. Repaid by a proposed line on each statement until it is
  * cleared. A W-2 employee's advances run through payroll (rule E).
  */
-export async function recordAdvance(raw: Record<string, unknown>, driverId: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<AdvanceSave> {
+export async function recordAdvance(raw: Record<string, unknown>, driverId: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<AdvanceSave> {
   const today = toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10);
   const check = validateAdvance(raw, today);
   if (!check.ok) return { ok: false, errors: check.errors };
-  const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId } });
+  const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIn(await allowedFor(workspaceId, allowed)) } });
   if (!driver) return { ok: false, error: "That driver does not exist." };
   if (driver.payrollWorkerType === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: an advance for an employee runs through payroll, not the driver statement.` };
   const v = check.value;
@@ -167,8 +172,8 @@ export async function recordAdvance(raw: Record<string, unknown>, driverId: stri
 }
 
 /** Pause an advance's repayment (it is not proposed) or resume it. What is owed does not change. */
-export async function setAdvanceActive(id: string, active: boolean, now = new Date(), workspaceId = currentWorkspaceId()): Promise<{ ok: true } | { ok: false; error: string }> {
-  const a = await prisma.driverAdvance.findFirst({ where: { id, workspaceId }, include: { driver: { select: { name: true } } } });
+export async function setAdvanceActive(id: string, active: boolean, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ ok: true } | { ok: false; error: string }> {
+  const a = await prisma.driverAdvance.findFirst({ where: { id, workspaceId, driver: terminalIn(await allowedFor(workspaceId, allowed)) }, include: { driver: { select: { name: true } } } });
   if (!a) return { ok: false, error: "That advance does not exist." };
   if (a.active === active) return { ok: true };
   const label = advanceLabel(toAdvance(a));

@@ -11,7 +11,11 @@ import { NotLive, type Adapter, type ProviderAdapter } from "./types";
  * the desk's own idempotency key so the same statement sent twice is paid once. Gross pay only: no taxes or deductions are worked out here, as the statement is. As with the other adapters,
  * the shapes are what the desk ASSUMES, not the company's documentation.
  */
-export type GustoPayment = { idempotency_key: string; worker_id: string; worker_kind: "contractor" | "employee"; amount: string; period_start: string; period_end: string; memo: string };
+/**
+ * `amount` is what the worker is paid (the statement's total). When the desk sends the parts, they ride along: `wages` (taxable for an employee), `reimbursement` (money back, never taxed as
+ * wages) and `post_tax_adjustment` (fuel, deductions, escrow, advances, signed); they come to `amount`.
+ */
+export type GustoPayment = { idempotency_key: string; worker_id: string; worker_kind: "contractor" | "employee"; amount: string; period_start: string; period_end: string; memo: string; wages?: string; reimbursement?: string; post_tax_adjustment?: string };
 export type GustoBatch = { run_id: string; payments: Array<{ idempotency_key: string; state: "queued" | "rejected"; reason: string | null }> };
 
 /** A run as the company reports it when asked (the status poll, Wave 4 step 5): processing until it clears, then paid on a day; any payment in it can be refused with a reason. */
@@ -40,6 +44,8 @@ export const liveGustoClient: GustoClient = {
   }
 };
 
+const money = (n: number) => new Prisma.Decimal(n).toDecimalPlaces(2).toFixed(2);
+
 /** The desk's statements into the company's payments. A statement for a worker the company does not know (no id) cannot become a payment: it is named, not guessed. */
 export function toGustoPayments(input: Extract<In, { statements: Array<{ total: number }> }>): { payments: GustoPayment[]; unknown: string[] } {
   const unknown: string[] = [];
@@ -56,7 +62,8 @@ export function toGustoPayments(input: Extract<In, { statements: Array<{ total: 
       amount: new Prisma.Decimal(s.total).toDecimalPlaces(2).toFixed(2),
       period_start: s.periodStart,
       period_end: s.periodEnd,
-      memo: `Driver statement ${s.number}`
+      memo: `Driver statement ${s.number}`,
+      ...(s.parts ? { wages: money(s.parts.wages), reimbursement: money(s.parts.reimbursements), post_tax_adjustment: money(s.parts.other) } : {})
     });
   }
   return { payments, unknown };

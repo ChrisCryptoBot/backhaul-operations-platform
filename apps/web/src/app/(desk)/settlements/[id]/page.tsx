@@ -12,7 +12,7 @@ import { paidMethodLabel } from "@/lib/pay-method";
 import { can, whoCan } from "@/lib/roles";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { getSettlement } from "@/server/tl/settlement";
-import { isNetPay, lineKey, payNote } from "@/lib/settlement";
+import { lineKey, payNote, totalLabel } from "@/lib/settlement";
 import { currentTerminal } from "@/server/tl/terminal";
 
 export const dynamic = "force-dynamic";
@@ -69,8 +69,10 @@ export default async function StatementPage({ params }: { params: { id: string }
           initialDeductions={s.deductionChoices}
           escrowHeldCents={s.escrowHeldCents}
           reimbursements={s.reimbursements}
+          fuelRefunds={s.fuelRefunds}
           canEdit={canBill}
           who={whoCan("bill")}
+          version={s.version}
         />
       </>
     );
@@ -123,7 +125,7 @@ export default async function StatementPage({ params }: { params: { id: string }
           kicker="Pay statement"
           number={s.number}
           company={s.company}
-          heroLabel={isNetPay(st) ? "Net pay" : "Gross pay"}
+          heroLabel={totalLabel(st)}
           hero={usd(st.total, 2)}
           sub={`${s.driver.name} · ${s.periodLabel}`}
           stamp={stamp}

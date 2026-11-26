@@ -64,6 +64,10 @@ export const ROW_ACCOUNT: Record<string, string> = {
   // Typed by hand and signed: a bonus adds to driver pay, a negative one takes it down (what it was is the fleet's to say; it has no account of its own).
   adjustment: "driver_pay_1099",
   fuel: "fuel",
+  // A receipt paid back: the fleet's cost the driver paid out of pocket, never driver pay (so never on the 1099).
+  reimbursement: "driver_reimbursements",
+  // A fuel card purchase voided after it came off an earlier statement, paid back: it reverses that fuel credit.
+  fuel_refund: "fuel",
   deduction: "deduction_income",
   escrow: "escrow_liability",
   escrow_release: "escrow_liability",
@@ -72,6 +76,7 @@ export const ROW_ACCOUNT: Record<string, string> = {
 export const ROW_ACCOUNT_DESCRIPTION: Record<string, string> = {
   driver_pay_1099: "Driver pay (loads and adjustments)",
   fuel: "Fuel card, taken off the statement",
+  driver_reimbursements: "Receipts paid back (money back, not pay)",
   deduction_income: "Deductions charged back (lease, insurance, ELD)",
   escrow_liability: "Escrow held for the driver, less any released",
   driver_advances: "Advance repaid"

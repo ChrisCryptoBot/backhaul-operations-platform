@@ -212,7 +212,9 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     ? new Set((await prisma.externalRef.findMany({ where: { workspaceId, provider: "quickbooks", entity: { in: ["invoice", "credit_memo"] }, localId: { in: invs.map((i) => i.id) } }, select: { localId: true } })).map((r) => r.localId))
     : new Set<string>();
   const fuelIds = [...new Set(sts.flatMap((s) => s.lineRows.map((r) => r.fuelTransactionId!)))];
-  const fuelOf = new Map((await prisma.fuelTransaction.findMany({ where: { workspaceId, id: { in: fuelIds } }, select: { id: true, settlementId: true } })).map((f) => [f.id, f.settlementId]));
+  const fuelRows = await prisma.fuelTransaction.findMany({ where: { workspaceId, id: { in: fuelIds } }, select: { id: true, settlementId: true, status: true, refundSettlement: { select: { number: true, status: true } } } });
+  const fuelOf = new Map(fuelRows.map((f) => [f.id, f.settlementId]));
+  const fuelNow = new Map(fuelRows.map((f) => [f.id, { status: f.status, refundedOn: f.refundSettlement?.status === "final" ? f.refundSettlement.number : null }]));
   const label = (l: { id: string; loadNumber: string | null }) => l.loadNumber ?? `Load ${l.id.slice(-6)}`;
 
   const invoices: MoneyInvoice[] = invs.map((i) => ({
@@ -245,7 +247,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     inQbo: refs.has(i.id)
   }));
   const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, loads: s.loads.map(({ load: l }) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
-  const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null })));
+  const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null, ...(fuelNow.get(r.fuelTransactionId!) ?? {}) })));
   return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated });
 }
 

@@ -8,6 +8,7 @@
  * payroll, so taxes and withholding are not counted twice.
  * Wave 4 step 7: a 1099 statement's deductions (lease, insurance, ELD charged back) are Deduction Income; escrow held for a driver is the driver's money, a liability (Driver Escrow), never
  * income, and a release takes it back down; an advance is an asset (Driver Advances) the fleet holds until the driver repays it on statements.
+ * A receipt the driver sent and the fleet paid back on a statement (sync plan Step 5b) is the fleet's own cost (a lumper, a toll), booked to Driver Reimbursements: money back, never driver pay.
  */
 export type AccountGroup = "income" | "expense" | "balance";
 export type AccountKey = {
@@ -32,6 +33,7 @@ export const ACCOUNT_KEYS: readonly AccountKey[] = [
   { key: "deduction_income", group: "income", label: "Driver deductions charged back (lease, insurance, ELD)", fallback: "Driver Deduction Income" },
   { key: "driver_pay_1099", group: "expense", label: "Driver pay (1099 owner-operators)", fallback: "Driver Pay" },
   { key: "fuel", group: "expense", label: "Fuel", fallback: "Fuel" },
+  { key: "driver_reimbursements", group: "expense", label: "Receipts paid back to drivers (money back, not pay)", fallback: "Driver Reimbursements" },
   { key: "factoring_fee", group: "expense", label: "Factoring fees", fallback: "Factoring Fees" },
   { key: "write_off", group: "expense", label: "Short pays written off", fallback: "Bad Debt" },
   { key: "accounts_receivable", group: "balance", label: "What customers owe", fallback: "Accounts Receivable" },

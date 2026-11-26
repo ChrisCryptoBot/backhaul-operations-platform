@@ -7,7 +7,7 @@ import { prisma } from "@/lib/db";
 import type { AuditSnapshot } from "@/lib/audit-diff";
 import { rateConTotal, type PayKind } from "@/lib/pay";
 import { milesGapSummary, type PayMilesBasis } from "@/lib/pay-arrangement";
-import { computeStatement, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type FuelLine, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
+import { computeStatement, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type FuelLine, type FuelRefund, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
 import { DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
 import { emitStatement } from "@/server/webhooks/emit";
@@ -16,6 +16,14 @@ import { openReimbursements, type Reimbursement } from "./receipts";
 import { num, numOrNull } from "./convert";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
+import { allowedFor } from "./scope";
+
+/**
+ * A statement's driver held to the person's terminal limit (null: not limited). Every write below reads its statement or driver through this, so a statement of a driver outside the limit
+ * reads as not there, exactly as its page and PDF do: the id alone does not reach it. A driver with no terminal is outside every limit.
+ */
+const driverIn = (al: Terminals): Prisma.SettlementWhereInput => (al == null ? {} : { driver: { terminal: terminalFilter(al) } });
+const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
 
 /**
  * Driver pay statements. A draft is a driver, a period (two Dallas dates) and whatever the dispatcher has typed so far; the loads on it are
@@ -26,8 +34,17 @@ import { workspaceTimezone } from "./zone";
  */
 /** `fuel` is the ids of the fuel card purchases picked to be deducted on this statement; none picked is the default, and a purchase that is no longer eligible is quietly left out. */
 /** `deductions` is the draft's choices about its recurring deductions: which are skipped this time (with the reason) and an escrow release (with the reason). Wave 4 step 3. */
-export type Draft = { hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices };
-export type SettleResult = { ok: true; id: string } | { ok: false; error?: string; errors?: Record<string, string> };
+/**
+ * `version` is the draft as the editor last read or saved it (its `updatedAt`). A save or a finalize from an older one is refused: someone else saved the draft since, and writing over it
+ * (or finalizing without it) would silently drop what they typed, such as an advance or a chargeback. Left out (scripts, tests) it is not checked.
+ */
+export type Draft = { hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices; version?: string | null };
+export type SettleResult = { ok: true; id: string; version?: string } | { ok: false; error?: string; errors?: Record<string, string>; code?: "stale" };
+/** What the person was looking at when they pressed Finalize: the total, and the statement line by line (lib/settlement.ts statementFingerprint). A bare number is the total alone. */
+export type Confirmed = number | { total: number; lines?: string | null } | null;
+
+const staleDraft = (number: string): SettleResult => ({ ok: false, code: "stale", error: `Someone else saved ${number} since you opened it. Reload: what you typed here is kept, and any line they saved that is not in it is named so you can add it back.` });
+const isStale = (draft: Draft, s: { updatedAt: Date }) => draft.version != null && draft.version !== s.updatedAt.toISOString();
 
 type Db = Prisma.TransactionClient | typeof prisma;
 type LoadWithAssignment = Prisma.LoadGetPayload<{ include: { assignment: true } }>;
@@ -248,12 +265,29 @@ export async function eligibleFuel(driverId: string, start: string, end: string,
   return rows.map(toFuelLine);
 }
 
+/**
+ * Settlements plan 1.3: per driver, the fuel card purchases a final statement of theirs took off that the card has voided since, and that no statement has paid back yet. Each is owed back
+ * once, on their next statement, whatever its period: the statement that took it off stays as it was frozen.
+ */
+export async function fuelRefundsOwed(db: Db, workspaceId: string, driverIds: readonly string[]): Promise<Map<string, FuelRefund[]>> {
+  const out = new Map<string, FuelRefund[]>(driverIds.map((d) => [d, []]));
+  if (driverIds.length === 0) return out;
+  const rows = await db.fuelTransaction.findMany({
+    where: { workspaceId, status: "void", refundSettlementId: null, settlement: { is: { status: "final", driverId: { in: [...driverIds] } } } },
+    include: { settlement: { select: { driverId: true, number: true } } },
+    orderBy: [{ postedAt: "asc" }, { id: "asc" }]
+  });
+  for (const r of rows) out.get(r.settlement!.driverId)?.push({ fuelId: r.id, label: `Fuel card refund, ${r.postedAt.toISOString().slice(0, 10)} (voided after ${r.settlement!.number})`, amount: num(r.amount) });
+  return out;
+}
+
 // ── Start, save, finalize, void, discard ───────────────────────────────────────────────────────
 
-export async function startSettlement(input: { driverId: string; start: string; end: string }, now = new Date(), workspaceId = currentWorkspaceId()): Promise<SettleResult> {
+export async function startSettlement(input: { driverId: string; start: string; end: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
   const period = validatePeriod(input.start, input.end);
   if (!period.ok) return { ok: false, errors: period.errors };
-  const driver = await prisma.driver.findFirst({ where: { id: input.driverId, workspaceId } });
+  const al = await allowedFor(workspaceId, allowed);
+  const driver = await prisma.driver.findFirst({ where: { id: input.driverId, workspaceId, ...terminalIn(al) } });
   if (!driver) return { ok: false, errors: { driverId: "Pick a driver." } };
   const loads = await eligibleLoads(driver.id, period.start, period.end, workspaceId);
   if (loads.length === 0) return { ok: false, error: `No delivered loads for ${driver.name} between ${periodText(period.start, period.end)} that are not already on a statement.` };
@@ -282,7 +316,7 @@ export async function startSettlement(input: { driverId: string; start: string; 
 }
 
 /** What a draft says today: its loads from the database, and the totals those and the typed values come to. */
-type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; statement: Statement };
+type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; fuelRefunds: FuelRefund[]; statement: Statement };
 
 /** A draft's choices kept only for the deductions it is offered: a skip of a rule that is not on offer any more means nothing. */
 function cleanChoices(choices: DeductionChoices, options: readonly DeductionOption[]): DeductionChoices {
@@ -297,25 +331,29 @@ function cleanChoices(choices: DeductionChoices, options: readonly DeductionOpti
 async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = prisma): Promise<DraftParts> {
   const start = ymd(s.periodStart);
   const end = ymd(s.periodEnd);
-  const [loads, fuelOptions, [ded], back] = await Promise.all([
+  const [loads, fuelOptions, [ded], back, refunds] = await Promise.all([
     eligibleLoads(s.driverId, start, end, s.workspaceId, db),
     eligibleFuel(s.driverId, start, end, s.workspaceId, db),
     draftDeductionOptions(db, s.workspaceId, [{ driverId: s.driverId, start, end, workerType: s.driver.payrollWorkerType }]),
-    openReimbursements(db, s.workspaceId, [s.driverId])
+    openReimbursements(db, s.workspaceId, [s.driverId]),
+    fuelRefundsOwed(db, s.workspaceId, [s.driverId])
   ]);
   const reimbursements = back.get(s.driverId)!;
+  const fuelRefunds = refunds.get(s.driverId)!;
   const picked = new Set(draft.fuel ?? []);
   const fuel = fuelOptions.filter((f) => picked.has(f.id));
   const choices = cleanChoices(draft.deductions ?? NO_CHOICES, ded!.options);
   const { lines: deductions, errors: deductionErrors } = deductionLines(ded!.options, choices, ded!.escrowHeldCents);
-  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, statement: computeStatement({ loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions, deductionErrors, reimbursements }) };
+  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, statement: computeStatement({ loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions, deductionErrors, reimbursements, fuelRefunds }) };
 }
 
 /** Keep what has been typed. Hours and lines can be saved unfinished; only what is plainly wrong (a bad number) is refused. */
-export async function saveDraft(id: string, draft: Draft, workspaceId = currentWorkspaceId()): Promise<SettleResult> {
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId }, include: { driver: true } });
+export async function saveDraft(id: string, draft: Draft, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "draft") return { ok: false, error: "A finalized statement cannot be changed." };
+  if (isStale(draft, s)) return staleDraft(s.number);
   const { loads, fuelOptions, statement, choices } = await draftStatement(s, draft);
   if (Object.keys(statement.errors).length > 0) return { ok: false, errors: statement.errors };
   const onStatement = new Set(loads.map((l) => lineKey(l)));
@@ -323,17 +361,21 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
   for (const [k, v] of Object.entries(draft.hours)) if (onStatement.has(k) && v.trim() !== "") hours[k] = v.trim();
   const adjustments = draft.adjustments.filter((r) => r.label.trim() !== "" || r.amount.trim() !== "").map((r) => ({ label: r.label.trim(), amount: r.amount.trim() }));
   // Written only while it is still a draft: a statement finalized or discarded a moment ago (another tab, another person) is not overwritten with what was typed.
-  const allowed = new Set(fuelOptions.map((f) => f.id));
-  const fuelIds = (draft.fuel ?? []).filter((id) => allowed.has(id));
+  const offeredFuel = new Set(fuelOptions.map((f) => f.id));
+  const fuelIds = (draft.fuel ?? []).filter((id) => offeredFuel.has(id));
   const changed = JSON.stringify([typedHours(s.hours), typedAdjustments(s.adjustments), typedFuelIds(s.fuelIds), typedChoices(s.deductionChoices)]) !== JSON.stringify([hours, adjustments, fuelIds, choices]);
   const saved = await prisma.$transaction(async (tx) => {
-    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "draft" }, data: { hours: hours as Prisma.InputJsonObject, adjustments: adjustments as unknown as Prisma.InputJsonArray, fuelIds: fuelIds as unknown as Prisma.InputJsonArray, deductionChoices: choices as unknown as Prisma.InputJsonObject } });
-    if (out.count !== 1) return false;
+    // Written only over the draft as it was read: a save by someone else in between (its updatedAt moved) is not overwritten.
+    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "draft", updatedAt: s.updatedAt }, data: { hours: hours as Prisma.InputJsonObject, adjustments: adjustments as unknown as Prisma.InputJsonArray, fuelIds: fuelIds as unknown as Prisma.InputJsonArray, deductionChoices: choices as unknown as Prisma.InputJsonObject } });
+    if (out.count !== 1) return null;
     if (changed) await recordAudit({ entity: "settlement", action: "statement_saved", summary: `${s.number} saved: ${Object.keys(hours).length} ${Object.keys(hours).length === 1 ? "hours entry" : "hours entries"}, ${adjustments.length} ${adjustments.length === 1 ? "adjustment" : "adjustments"}`, before: null, after: { Statement: s.number, Hours: Object.keys(hours).length, Adjustments: adjustments.length }, at: new Date(), workspaceId }, tx);
-    return true;
+    return (await tx.settlement.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } })).updatedAt.toISOString();
   });
-  if (!saved) return { ok: false, error: "This statement was finalized or discarded while you were editing it. Reload it." };
-  return { ok: true, id };
+  if (saved == null) {
+    const now = await prisma.settlement.findFirst({ where: { id, workspaceId }, select: { status: true } });
+    return now?.status === "draft" ? staleDraft(s.number) : { ok: false, error: "This statement was finalized or discarded while you were editing it. Reload it." };
+  }
+  return { ok: true, id, version: saved };
 }
 
 /**
@@ -344,14 +386,20 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
  * locked, against the ledger as it then stands: if a cap or the escrow goal was reached by another statement a moment ago, it is refused rather than taking more than the rule allows. The ledger
  * rows are written in the same transaction as the statement rows.
  */
-export async function finalizeSettlement(id: string, draft: Draft, now = new Date(), workspaceId = currentWorkspaceId(), confirmedTotal: number | null = null, confirmNegative = false): Promise<SettleResult> {
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId }, include: { driver: true } });
+export async function finalizeSettlement(id: string, draft: Draft, now = new Date(), workspaceId = currentWorkspaceId(), confirmed: Confirmed = null, confirmNegative = false, allowed?: Terminals): Promise<SettleResult> {
+  const confirmedTotal = confirmed == null ? null : typeof confirmed === "number" ? confirmed : confirmed.total;
+  const confirmedLines = confirmed != null && typeof confirmed === "object" ? (confirmed.lines ?? null) : null;
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "draft") return { ok: false, error: s.status === "final" ? "This statement is already finalized." : "A voided statement cannot be finalized. Start a new one." };
+  // Finalized from what this person typed only when nobody else saved the draft since they read it; otherwise what the other person saved would not be on it.
+  if (isStale(draft, s)) return staleDraft(s.number);
   const { statement, choices } = await draftStatement(s, draft);
   if (Object.keys(statement.errors).length > 0) return { ok: false, errors: statement.errors, error: statement.blockers[0] };
   if (statement.blockers.length > 0) return { ok: false, error: statement.blockers[0] };
   if (confirmedTotal != null && !new Prisma.Decimal(statement.total).toDecimalPlaces(2).equals(new Prisma.Decimal(confirmedTotal).toDecimalPlaces(2))) return { ok: false, error: `${s.number} now comes to ${money(statement.total)}, not the ${money(confirmedTotal)} you were looking at: a load or its pay changed. Review it, then finalize again.` };
+  if (confirmedLines != null && statementFingerprint(statement) !== confirmedLines) return { ok: false, error: `${s.number} changed while you were looking at it: a load, a fuel purchase, a receipt or a deduction on it is not the one you saw. Review it, then finalize again.` };
 
   if (statement.needsConfirm && !confirmNegative) return { ok: false, error: `The deductions take ${s.number} below zero, to ${money(statement.total)}. Confirm that ${s.driver.name} ends up owing, or skip a deduction this time.` };
 
@@ -370,7 +418,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
       }
       // Claimed from the state it was read in: a draft finalized or discarded a moment ago is not finalized again.
       const claimed = await tx.settlement.updateMany({
-        where: { id, workspaceId, status: "draft" },
+        where: { id, workspaceId, status: "draft", ...(draft.version != null ? { updatedAt: s.updatedAt } : {}) },
         data: {
           status: "final",
           lines: statement.lines as unknown as Prisma.InputJsonArray,
@@ -433,6 +481,12 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
         const taken = await tx.driverReceipt.updateMany({ where: { id: { in: receiptIds }, workspaceId, driverId: s.driverId, state: "approved", settlementId: null }, data: { settlementId: id } });
         if (taken.count !== receiptIds.length) throw new ReceiptsMoved();
       }
+      // The voided fuel purchases paid back on it: each once. One another statement paid back a moment ago stops this one, as a receipt does.
+      const refundIds = statement.adjustments.flatMap((a) => (a.fuelRefundId ? [a.fuelRefundId] : []));
+      if (refundIds.length > 0) {
+        const taken = await tx.fuelTransaction.updateMany({ where: { id: { in: refundIds }, workspaceId, status: "void", refundSettlementId: null, settlement: { is: { status: "final", driverId: s.driverId } } }, data: { refundSettlementId: id } });
+        if (taken.count !== refundIds.length) throw new ReceiptsMoved();
+      }
       // Each load or relay leg's own history says it was paid, and on what.
       for (const l of statement.lines) {
         await recordAudit({ entity: "settlement", action: "load_settled", loadId: l.loadId, loadNumber: l.loadNumber, summary: `Paid to ${s.driver.name} on ${s.number}: ${money(l.amount ?? 0)}${l.legLabel ? ` (${l.legLabel})` : ""}`, before: null, after: { Statement: s.number, ...(l.legLabel ? { Leg: l.legLabel } : {}), Pay: money(l.amount ?? 0) }, at: now, workspaceId }, tx);
@@ -444,9 +498,12 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
       );
     });
   } catch (e) {
-    if (e instanceof LostDraft) return { ok: false, error: `${s.number} was just finalized or discarded by someone else. Reload it.` };
+    if (e instanceof LostDraft) {
+      const after = await prisma.settlement.findFirst({ where: { id, workspaceId }, select: { status: true } });
+      return after?.status === "draft" ? staleDraft(s.number) : { ok: false, error: `${s.number} was just finalized or discarded by someone else. Reload it.` };
+    }
     if (e instanceof FuelTaken) return { ok: false, error: "A fuel purchase on this statement was just deducted on another statement, or the card voided it. Reload it and pick again." };
-    if (e instanceof ReceiptsMoved) return { ok: false, error: `A receipt on ${s.number} was just changed or paid back on another statement. Reload it and review.` };
+    if (e instanceof ReceiptsMoved) return { ok: false, error: `A receipt or a fuel refund on ${s.number} was just changed or paid back on another statement. Reload it and review.` };
     if (e instanceof DeductionsMoved) return { ok: false, error: `${s.driver.name}'s deductions or escrow balance changed while you were looking (another statement was finalized or voided). Reload ${s.number} and review it.` };
     if (isUniqueViolation(e)) return { ok: false, error: "A load or leg on this statement was just settled on another one. Reload it and try again." };
     throw e;
@@ -491,10 +548,11 @@ class LostDraft extends Error {
 }
 
 /** Take a final statement back: it stays on record as void, and its loads can go on another statement. */
-export async function voidSettlement(id: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<SettleResult> {
+export async function voidSettlement(id: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
   const why = reason.trim();
   if (why.length < 3) return { ok: false, error: "Say why the statement is being voided." };
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId }, include: { driver: true } });
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement can be voided." };
   // Voiding frees its loads to be paid on another statement. Once the statement has been sent to payroll the driver has been paid on it, so that would pay them twice.
@@ -516,6 +574,8 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
       await tx.fuelTransaction.updateMany({ where: { settlementId: id, workspaceId }, data: { settlementId: null } });
       // So do the receipts paid back on it: still approved, for the next statement.
       await tx.driverReceipt.updateMany({ where: { settlementId: id, workspaceId }, data: { settlementId: null } });
+      // And the fuel refunds it paid back: owed again, on the next statement.
+      await tx.fuelTransaction.updateMany({ where: { refundSettlementId: id, workspaceId }, data: { refundSettlementId: null } });
       // The ledger entries this statement made go with it (its statement rows stay, rule J). Escrow it held that a later statement already paid back would leave less than nothing held.
       await tx.$queryRaw`select id from drivers where id = ${s.driverId} for update`;
       const mine = await tx.driverLedgerEntry.findMany({ where: { settlementId: id, workspaceId }, select: { advanceId: true } });
@@ -559,12 +619,13 @@ export const STATEMENT_PAID_METHODS = ["check", "transfer", "cash", "other"] as 
  * Record that the driver was paid on a final statement outside payroll (a check, a transfer, cash), on a Dallas day not in the future. From then on it cannot be voided and cannot be
  * sent to payroll (that would pay the driver twice). Made from the state it was read in; audited.
  */
-export async function markSettlementPaid(id: string, input: { paidOn: string; method: string }, now = new Date(), workspaceId = currentWorkspaceId()): Promise<SettleResult> {
+export async function markSettlementPaid(id: string, input: { paidOn: string; method: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) return { ok: false, errors: { paidOn: "Pick the day the driver was paid." } };
   // A day a little ahead is allowed (the desk's date can be a day behind the person's), no more.
   if (input.paidOn > ymd(new Date(now.getTime() + 24 * 3_600_000))) return { ok: false, errors: { paidOn: "That day has not come yet." } };
   if (!(STATEMENT_PAID_METHODS as readonly string[]).includes(input.method)) return { ok: false, errors: { method: "Pick how the driver was paid." } };
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId }, include: { driver: true } });
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement is paid." };
   if (s.payrollSentAt) return { ok: false, error: `${s.number} was sent to payroll, so the driver is being paid on it there.` };
@@ -585,8 +646,9 @@ class PaidAlready extends Error {
   }
 }
 
-export async function discardSettlement(id: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<SettleResult> {
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId }, include: { driver: true } });
+export async function discardSettlement(id: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "draft") return { ok: false, error: "Only a draft can be discarded. A finalized statement is voided." };
   const gone = await prisma.$transaction(async (tx) => {
@@ -616,6 +678,8 @@ export type SettlementView = {
   periodLabel: string;
   /** Draft only: the loads the statement would pay today. */
   loads: SettlementLoad[];
+  /** Draft only: the version a save or finalize must come from (see Draft.version). */
+  version: string;
   /** Draft only: what has been typed. */
   hours: Record<string, string>;
   adjustmentRows: AdjustmentInput[];
@@ -628,6 +692,8 @@ export type SettlementView = {
   escrowHeldCents: number;
   /** Draft only: the approved receipts it pays back. */
   reimbursements: Reimbursement[];
+  /** Draft only: fuel purchases the card voided after an earlier statement took them off, paid back on this one (plan 1.3). */
+  fuelRefunds: FuelRefund[];
   /** The totals: live for a draft, as frozen for a final or void statement. */
   statement: Statement;
   finalizedAt: string | null;
@@ -657,20 +723,21 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     paidAt: s.paidAt?.toISOString() ?? null,
     paidMethod: s.paidMethod,
     payrollSentAt: s.payrollSentAt?.toISOString() ?? null,
-    payrollReference: s.payrollReference
+    payrollReference: s.payrollReference,
+    version: s.updatedAt.toISOString()
   };
   if (s.status === "draft") {
     const hours = typedHours(s.hours);
     const adjustmentRows = typedAdjustments(s.adjustments);
     const fuelPicked = typedFuelIds(s.fuelIds);
-    const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices) });
-    return { ...base, status: "draft", loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, statement };
+    const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements, fuelRefunds } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices) });
+    return { ...base, status: "draft", loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];
   const adjustments = (Array.isArray(s.adjustments) ? s.adjustments : []) as unknown as Adjustment[];
   const fuel = (Array.isArray(s.fuel) ? s.fuel : []) as unknown as FuelLine[];
   const deductions = (await frozenDeductions([s.id])).get(s.id) ?? [];
-  return { ...base, status: s.status as "final" | "void", loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], statement: statementOf(lines, adjustments, fuel, deductions) };
+  return { ...base, status: s.status as "final" | "void", loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], fuelRefunds: [], statement: statementOf(lines, adjustments, fuel, deductions) };
 }
 
 export type SettlementRow = {
@@ -800,6 +867,7 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
     // The deductions each draft is offered, against the ledger as it stands, read for all of them at once.
     const offered = await draftDeductionOptions(prisma, workspaceId, drafts.map((d) => ({ driverId: d.driverId, start: ymd(d.periodStart), end: ymd(d.periodEnd), workerType: d.driver.payrollWorkerType })));
     const back = await openReimbursements(prisma, workspaceId, driverIds);
+    const refunds = await fuelRefundsOwed(prisma, workspaceId, driverIds);
     for (const [k, s] of drafts.entries()) {
       const b = boundsById.get(s.id);
       const loads = b
@@ -811,7 +879,7 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
       const mine = new Set(typedFuelIds(s.fuelIds));
       const ded = offered[k]!;
       const { lines: deductions, errors: deductionErrors } = deductionLines(ded.options, cleanChoices(typedChoices(s.deductionChoices), ded.options), ded.escrowHeldCents);
-      const statement = computeStatement({ loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: pickedFuel.filter((f) => mine.has(f.id)), deductions, deductionErrors, reimbursements: back.get(s.driverId) ?? [] });
+      const statement = computeStatement({ loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: pickedFuel.filter((f) => mine.has(f.id)), deductions, deductionErrors, reimbursements: back.get(s.driverId) ?? [], fuelRefunds: refunds.get(s.driverId) ?? [] });
       draftMap.set(s.id, { loads, statement });
     }
   }
@@ -865,11 +933,12 @@ export async function listSettlements(workspaceId = currentWorkspaceId(), opts: 
   return resolveSettlementRows(rows, workspaceId);
 }
 
-/** One driver's pay statements, newest first, for their page under Drivers. */
-export async function listDriverSettlements(driverId: string, workspaceId = currentWorkspaceId(), take = 25) {
+/** One driver's pay statements, newest first, for their page under Drivers. Held to the person's terminal limit: a driver outside it has none to show. */
+export async function listDriverSettlements(driverId: string, workspaceId = currentWorkspaceId(), take = 25, allowed?: Terminals) {
+  const al = await allowedFor(workspaceId, allowed);
   const [rows, total] = await Promise.all([
-    listSettlements(workspaceId, { driverId, take }),
-    prisma.settlement.count({ where: { workspaceId, driverId } })
+    listSettlements(workspaceId, { driverId, take, terminal: al }),
+    prisma.settlement.count({ where: { workspaceId, driverId, ...driverIn(al) } })
   ]);
   return { rows, total };
 }

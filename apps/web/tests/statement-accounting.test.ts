@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { ACCOUNT_KEYS, resolveAccounts } from "../src/lib/accounting-map";
 import { advanceCreditKey, buildJournal, ROW_ACCOUNT, statementPostings, type JAdvance, type JSettlement } from "../src/lib/journal";
 import { DEDUCTION_ROW_KINDS } from "../src/lib/deductions";
+import { ROW_SORT } from "../src/lib/settlement";
 
 /**
  * Accounting for the statement's new lines (docs/MONEY_PLAN.md, Wave 4 step 7): every row kind to its account, escrow a liability and never income, an advance repaid out of the asset, the
@@ -33,7 +34,10 @@ describe("the accounts", () => {
   });
 
   test("every statement row kind the desk writes has an account", () => {
-    for (const k of ["load", "adjustment", "fuel", ...DEDUCTION_ROW_KINDS]) expect(ROW_ACCOUNT[k], k).toBeTruthy();
+    // Read from the statement's own list of row kinds, so a kind added there without an account fails here (a receipt paid back once stopped the whole journal this way).
+    for (const k of [...Object.keys(ROW_SORT), ...DEDUCTION_ROW_KINDS]) expect(ROW_ACCOUNT[k], k).toBeTruthy();
+    for (const k of Object.values(ROW_ACCOUNT)) expect(ACCOUNT_KEYS.some((a) => a.key === k), k).toBe(true);
+    expect(ROW_ACCOUNT.reimbursement).toBe("driver_reimbursements");
     expect(ROW_ACCOUNT.escrow).toBe("escrow_liability");
     expect(ROW_ACCOUNT.escrow_release).toBe("escrow_liability");
     expect(ROW_ACCOUNT.advance_repaid).toBe("driver_advances");
@@ -47,6 +51,17 @@ describe("a statement's postings", () => {
     if ("problem" in p) throw new Error(p.problem);
     expect(p.net).toBe(NET);
     expect(Object.fromEntries(p.postings)).toEqual({ driver_pay_1099: 103000, fuel: -30000, deduction_income: -20000, escrow_liability: -6000, driver_advances: -15000, accounts_payable: -NET });
+    expect(p.postings.reduce((s, [, v]) => s + v, 0)).toBe(0);
+  });
+
+  test("a receipt paid back books to Driver Reimbursements, not driver pay, and the statement still balances", () => {
+    const withBack = [...rows, { kind: "reimbursement", amount: 4000 }];
+    const p = statementPostings(statement({ rows: withBack, total: NET + 4000 }));
+    if ("problem" in p) throw new Error(p.problem);
+    const by = Object.fromEntries(p.postings);
+    expect(by.driver_reimbursements).toBe(4000);
+    expect(by.driver_pay_1099).toBe(103000);
+    expect(by.accounts_payable).toBe(-(NET + 4000));
     expect(p.postings.reduce((s, [, v]) => s + v, 0)).toBe(0);
   });
 

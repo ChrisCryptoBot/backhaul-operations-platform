@@ -317,7 +317,7 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
 
   test("a statement that went to payroll cannot be voided; one that did not can", async () => {
     const { voidSettlement } = await import("@/server/tl/settlement");
-    const make = (number: string, extra: object = {}) => prisma.settlement.create({ data: { workspaceId: W, number, driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), total: 500, lines: [], ...extra } });
+    const make = (number: string, extra: object = {}) => prisma.settlement.create({ data: { workspaceId: W, number, driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 500 }] }, total: 500, lines: [], ...extra } });
     const sent = await make("C-ST-1", { payrollSentAt: day(-1), payrollReference: "PAY-9" });
     expect(await voidSettlement(sent.id, "Mistake", new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("sent to payroll") });
     expect((await prisma.settlement.findUniqueOrThrow({ where: { id: sent.id } })).status).toBe("final");
@@ -334,7 +334,7 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
       process.env.GUSTO_CLIENT_ID = "a";
       process.env.GUSTO_CLIENT_SECRET = "b";
       await connectPartner("payroll", "gusto", null, new Date(), W);
-      const s = await prisma.settlement.create({ data: { workspaceId: W, number: "C-ST-3", driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), total: 800, lines: [] } });
+      const s = await prisma.settlement.create({ data: { workspaceId: W, number: "C-ST-3", driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
 
       let calls = 0;
       let fail = true;

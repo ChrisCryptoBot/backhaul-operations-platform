@@ -11,12 +11,13 @@ import { projectToLoads } from "./invoice-records";
  *   load_projection       every invoice (not void) with loads: each load's invoiced and received amounts and its paid state are rule A's projection of the invoice (projectToLoads).
  *   settled_load_voided   every load on a final driver statement or on a paid invoice: the load is not cancelled or deleted since.
  *   fuel_deducted_twice   every fuel purchase taken off a final statement: on one final statement only, and the purchase points back to that statement.
+ *   fuel_voided_after_deduction  every fuel purchase taken off a final statement that the card has voided since: paid back to the driver on a later final statement.
  *   qbo_mismatch          with QuickBooks connected, every invoice and credit memo made before the last finished sync: one not void is in QuickBooks, one voided before it is not.
  *                         What was changed inside QuickBooks is not compared (the desk keeps no copy of QuickBooks' side), nor are payments.
  *   factor_mismatch       every invoice (not void) that has been with a factor: its factoring figures agree with each other, with its own state and with its loads.
  *                         The factor's own figures (its statement or status file) are applied, not kept, so they are not compared.
  */
-export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "qbo_mismatch" | "factor_mismatch";
+export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch";
 
 export type MoneyLoad = {
   loadId: string;
@@ -66,7 +67,18 @@ export type MoneyInvoice = {
 };
 
 export type MoneyStatement = { id: string; number: string; loads: Array<{ loadId: string; label: string; status: string; deleted: boolean }> };
-export type MoneyFuelLine = { fuelId: string; label: string; settlementId: string; settlementNumber: string; /** Where the purchase itself says it was taken off. */ purchaseSettlementId: string | null };
+export type MoneyFuelLine = {
+  fuelId: string;
+  label: string;
+  settlementId: string;
+  settlementNumber: string;
+  /** Where the purchase itself says it was taken off. */
+  purchaseSettlementId: string | null;
+  /** The card's word on the purchase now (settled, void, ...). Left out: not read. */
+  status?: string;
+  /** The number of the final statement that paid it back (settlements plan 1.3), or null. */
+  refundedOn?: string | null;
+};
 
 export type MoneyInput = {
   invoices: readonly MoneyInvoice[];
@@ -106,6 +118,7 @@ export const MONEY_CHECKS: ReadonlyArray<{ key: MoneyCheckKey; label: string; wh
   { key: "load_projection", label: "Each load's money matches its invoice", why: "Loads, aging and the KPI read the load's invoiced and received amounts; rule A says they are the invoice's lines and payments, shared in line order.", limits: null },
   { key: "settled_load_voided", label: "Settled and paid loads still stand", why: "A load paid to the driver or collected from the customer and then cancelled or deleted leaves money with no load behind it.", limits: null },
   { key: "fuel_deducted_twice", label: "Fuel taken off one statement only", why: "A card purchase taken off two final statements charges the driver twice.", limits: null },
+  { key: "fuel_voided_after_deduction", label: "Voided fuel paid back to the driver", why: "A card purchase the card voided after it came off a final statement was never charged: the driver is owed it back, and their next statement pays it.", limits: null },
   { key: "qbo_mismatch", label: "QuickBooks holds what the desk holds", why: "An invoice the sync could not send, or a void it could not carry across, leaves the books and the desk apart.", limits: "Changes made inside QuickBooks, and payments, are not compared: the desk keeps no copy of QuickBooks' side." },
   { key: "factor_mismatch", label: "Factoring figures agree", why: "Advance, reserve, fee, release and chargeback drive the journal, the reconciliation and cash; figures that disagree book the wrong cash.", limits: "The factor's own figures (its statement or status file) are applied, not kept on the desk, so they are not compared." }
 ];
@@ -241,6 +254,14 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     fuel.see(!twice && !stray, () => ({ id, label: rows[0]!.label, detail: twice ? `taken off ${on.map(([, n]) => n).join(" and ")}` : `taken off ${on[0]![1]}, but the purchase ${points ? "points to another statement" : "is on no statement"}`, href: `/settlements/${on[0]![0]}` }));
   }
 
+  // Each purchase once (two statements is the check above): one the card voided since must have been paid back on a final statement.
+  const voided = new Tally();
+  for (const [id, rows] of byFuel) {
+    const r = rows[0]!;
+    if (r.status == null) continue;
+    voided.see(r.status !== "void" || r.refundedOn != null, () => ({ id, label: r.label, detail: `taken off ${r.settlementNumber}, then voided by the card; not paid back yet (the driver's next statement pays it)`, href: `/settlements/${r.settlementId}` }));
+  }
+
   let qbo: MoneyCheck;
   if (!input.qbo.connected) qbo = notChecked("qbo_mismatch", "QuickBooks is not connected.");
   else if (input.qbo.lastSyncAt == null) qbo = notChecked("qbo_mismatch", "No QuickBooks sync has finished yet.");
@@ -261,6 +282,6 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     factor.see(why == null, () => ({ id: i.id, label: i.number, detail: why!, href: invHref(i) }));
   }
 
-  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), qbo, factor.out("factor_mismatch")];
+  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch")];
   return { checks, failed: checks.reduce((s, c) => s + c.failed, 0), notChecked: checks.filter((c) => c.state === "not_checked").length, truncated: input.truncated };
 }

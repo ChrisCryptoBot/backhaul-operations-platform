@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { deductionLines, needsNegativeConfirm, NO_CHOICES, proposeAdvances, proposeDeductions, runsDuring, typedChoices, validateAdvance, validateDeduction, type AdvanceRecord, type DeductionLine, type DeductionRule } from "../src/lib/deductions";
 import { classifyLine, tallyLines, toCents } from "../src/lib/form1099";
-import { computeStatement, isNetPay, payNote, rowsTotalCents, statementRows, type SettlementLoad } from "../src/lib/settlement";
+import { computeStatement, isNetPay, payNote, rowsTotalCents, statementRows, totalLabel, type SettlementLoad } from "../src/lib/settlement";
 
 /**
  * Recurring deductions and escrow (docs/MONEY_PLAN.md, Wave 4 step 3, rule K): what a draft is offered, escrow stopping at its goal, a cap, a skip with its reason, a release no larger than
@@ -161,6 +161,13 @@ describe("advances (step 4)", () => {
     const plain = { label: "Bonus", amount: 50 };
     expect(payNote({ fuel: [], deductions: [], adjustments: [plain] })).toBe("Gross pay for the loads and adjustments above.");
     expect(payNote({ fuel: [], deductions: [], adjustments: [plain, receipt] })).toBe("Pay for the loads, plus the adjustments and receipts paid back (money back, not pay) above.");
+    // The word over the total follows the same rule: money paid back is never "Gross pay".
+    expect(totalLabel({ fuel: [], deductions: [], adjustments: [plain] })).toBe("Gross pay");
+    expect(totalLabel({ fuel: [], deductions: [], adjustments: [plain, receipt] })).toBe("Total");
+    expect(totalLabel({ fuel: [], deductions: [line("escrow", -1)], adjustments: [receipt] })).toBe("Net pay");
+    // Settlements plan 1.3: a fuel card refund is money back too, never "gross pay".
+    expect(payNote({ fuel: [], deductions: [], adjustments: [plain, { label: "Fuel card refund", amount: 212.4, fuelRefundId: "f1" }] })).toBe("Pay for the loads, plus the adjustments and fuel card refunds paid back (money back, not pay) above.");
+    expect(payNote({ fuel: [], deductions: [], adjustments: [receipt, { label: "Fuel card refund", amount: 1, fuelRefundId: "f1" }] })).toBe("Pay for the loads, plus the adjustments and receipts and fuel card refunds paid back (money back, not pay) above.");
     expect(payNote({ fuel: [], deductions: [line("advance_repaid", -1)], adjustments: [receipt] })).toBe("Net pay: pay for the loads, plus the adjustments and receipts paid back (money back, not pay), less the advance repaid above.");
   });
 });

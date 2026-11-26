@@ -125,7 +125,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
-import { discardSettlement, finalizeSettlement, markSettlementPaid, saveDraft, startSettlement, voidSettlement, type Draft, type SettleResult } from "@/server/tl/settlement";
+import { discardSettlement, finalizeSettlement, markSettlementPaid, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
@@ -1648,9 +1648,16 @@ export async function saveSettlementAction(id: string, draft: Draft): Promise<Se
   return out;
 }
 
-export async function finalizeSettlementAction(id: string, draft: Draft, confirmedTotal: number | null = null, confirmNegative = false): Promise<SettleResult> {
+export async function finalizeSettlementAction(id: string, draft: Draft, confirmed: Confirmed = null, confirmNegative = false): Promise<SettleResult> {
   await requireCan("bill");
-  const out = await finalizeSettlement(id, draft, new Date(), undefined, confirmedTotal, confirmNegative === true);
+  // What the person was looking at, as sent from the browser: a total, or a total and the statement line by line. Anything else is taken as nothing seen (the server works it all out again).
+  const seen: Confirmed =
+    typeof confirmed === "number" && Number.isFinite(confirmed)
+      ? confirmed
+      : confirmed && typeof confirmed === "object" && typeof confirmed.total === "number" && Number.isFinite(confirmed.total)
+        ? { total: confirmed.total, lines: typeof confirmed.lines === "string" ? confirmed.lines : null }
+        : null;
+  const out = await finalizeSettlement(id, draft, new Date(), undefined, seen, confirmNegative === true);
   if (out.ok) refreshSettlements(id);
   return out;
 }

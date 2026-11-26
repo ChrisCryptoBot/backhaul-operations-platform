@@ -7,7 +7,7 @@ import { discardSettlementAction, finalizeSettlementAction, markSettlementPaidAc
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
-import { computeStatement, isNetPay, lineKey, MAX_ADJUSTMENTS, payNote, validatePeriod, type AdjustmentInput, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
+import { computeStatement, lineKey, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
 import { DeductionLedger, FuelLedger, NetPay } from "./statement-fuel";
 import { deductionKindLabel, deductionLines, NO_CHOICES, type DeductionChoices, type DeductionOption } from "@/lib/deductions";
 
@@ -185,8 +185,10 @@ export function SettlementEditor({
   initialDeductions = NO_CHOICES,
   escrowHeldCents = 0,
   reimbursements = [],
+  fuelRefunds = [],
   canEdit = true,
-  who = "Accounting or Admin"
+  who = "Accounting or Admin",
+  version: savedVersion
 }: {
   id: string;
   number: string;
@@ -205,10 +207,17 @@ export function SettlementEditor({
   escrowHeldCents?: number;
   /** Approved receipts this statement pays back (server/tl/receipts.ts). */
   reimbursements?: { receiptId: string; label: string; amount: number }[];
+  /** Fuel purchases the card voided after an earlier statement took them off: paid back on this one (settlements plan 1.3). */
+  fuelRefunds?: { fuelId: string; label: string; amount: number }[];
   canEdit?: boolean;
   who?: string;
+  /** The draft as the page read it: a save or finalize from an older one is refused, so a colleague's save in between is never written over. */
+  version?: string;
 }) {
   const router = useRouter();
+  // The version this editor is working from: the page's, and then each save's own (a second save before the page refreshes must not look stale).
+  const [version, setVersion] = React.useState(savedVersion ?? null);
+  React.useEffect(() => setVersion(savedVersion ?? null), [savedVersion]);
   const toast = useToast();
   // The hours and adjustments typed are kept until the draft is saved, finalized or started over.
   const [form, setForm, kept] = useDraft<{ hours: typeof initialHours; rows: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices }>(`settlement:${id}`, { hours: initialHours, fuel: initialFuel, deductions: initialDeductions, rows: initialAdjustments.length > 0 ? initialAdjustments : [{ label: "", amount: "" }] });
@@ -230,9 +239,16 @@ export function SettlementEditor({
   const choices = form.deductions ?? initialDeductions;
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
-  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements });
+  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements, fuelRefunds });
   const errors = { ...(tried ? st.errors : {}), ...serverErrors };
-  const draft = { hours, adjustments: rows, fuel: pickedFuel, deductions: choices };
+  const draft = { hours, adjustments: rows, fuel: pickedFuel, deductions: choices, version };
+  // A copy kept from before someone else saved this draft (plan 1.5): the lines they saved that are not in it are named, so saving never drops them unseen, and can be added back.
+  const same = (a: AdjustmentInput, b: AdjustmentInput) => a.label.trim() === b.label.trim() && a.amount.trim() === b.amount.trim();
+  const savedOnly = canEdit && kept.kept ? initialAdjustments.filter((a) => (a.label.trim() !== "" || a.amount.trim() !== "") && !rows.some((r) => same(r, a))) : [];
+  const amountText = (raw: string) => {
+    const n = Number(raw.replace(/[$,\s]/g, ""));
+    return Number.isFinite(n) && raw.trim() !== "" ? usd(n, 2) : raw;
+  };
   const setRow = (i: number, patch: Partial<AdjustmentInput>) => setRows((r) => r.map((x, k) => (k === i ? { ...x, ...patch } : x)));
 
   async function save(then?: () => void) {
@@ -245,6 +261,7 @@ export function SettlementEditor({
       if (!got.ok) return setMessage(got.message);
       const out = got.value;
       if (out.ok) {
+        if (out.version) setVersion(out.version);
         setServerErrors({});
         setMessage(null);
         kept.saved();
@@ -266,7 +283,7 @@ export function SettlementEditor({
     setConfirm(null);
     setBusy("finalize");
     try {
-      const got = await attempt(() => finalizeSettlementAction(id, draft, st.total, st.needsConfirm && confirmNegative));
+      const got = await attempt(() => finalizeSettlementAction(id, draft, { total: st.total, lines: statementFingerprint(st) }, st.needsConfirm && confirmNegative));
       if (!got.ok) return setMessage(got.message);
       const out = got.value;
       if (out.ok) {
@@ -304,6 +321,14 @@ export function SettlementEditor({
       <div className="no-print">
         <ReadOnlyGate allowed={canEdit} who={who} what="this draft statement" banner>
           {canEdit ? <DraftNote draft={kept} what="this statement" /> : null}
+          {savedOnly.length > 0 ? (
+            <p className="tl-note dn-note" role="status">
+              {`Saved on ${number} and not in your copy: ${savedOnly.map((a) => `${a.label || "a line"} ${amountText(a.amount)}`).join("; ")}. Saving replaces ${savedOnly.length === 1 ? "it" : "them"} with what is below. `}
+              <button type="button" className="tl-btn ghost sm" onClick={() => setRows((all) => [...all.filter((x) => x.label.trim() !== "" || x.amount.trim() !== ""), ...savedOnly])}>
+                Add {savedOnly.length === 1 ? "it" : "them"} back
+              </button>
+            </p>
+          ) : null}
           <section className="tl-card">
             <h2>{`Loads · ${loads.length}`}</h2>
             {loads.length === 0 ? (
@@ -370,6 +395,15 @@ export function SettlementEditor({
                 {reimbursements.map((r) => (
                   <li key={r.receiptId}>
                     <span>{r.label}</span> <b>{usd(r.amount, 2)}</b>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {fuelRefunds.length > 0 ? (
+              <ul className="st-back" aria-label="Fuel card refunds paid back on this statement">
+                {fuelRefunds.map((f) => (
+                  <li key={f.fuelId}>
+                    <span>{f.label}</span> <b>{usd(f.amount, 2)}</b>
                   </li>
                 ))}
               </ul>
@@ -580,7 +614,7 @@ export function SettlementEditor({
       </div>
 
       <article className="rp print-only">
-        <DocHead kicker="Pay statement" number={number} company={company} heroLabel={isNetPay(st) ? "Net pay" : "Gross pay"} hero={usd(st.total, 2)} sub={`${driverName} · ${periodLabel}`} stamp={{ text: "Draft", tone: "plain" }} />
+        <DocHead kicker="Pay statement" number={number} company={company} heroLabel={totalLabel(st)} hero={usd(st.total, 2)} sub={`${driverName} · ${periodLabel}`} stamp={{ text: "Draft", tone: "plain" }} />
         <table style={{ marginTop: 14 }} aria-label="Draft statement details">
           <tbody>
             <tr>

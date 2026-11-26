@@ -139,7 +139,7 @@ describe.skipIf(!run)("the remaining shelves on the sandbox simulator", () => {
 
   test("payroll: a sent batch gets one run reference; the company's cleared-run event marks the statements paid, once; a worker it does not know blocks the batch", async () => {
     const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Paid Driver", payrollEmployeeId: "w-100", payrollWorkerType: "contractor" } });
-    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-VF-1", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), total: 1234.56, finalizedAt: days(-1) } });
+    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-VF-1", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 1234.56 }] }, total: 1234.56, finalizedAt: days(-1) } });
     const sent = await sendToPayroll([st.id], new Date(), W);
     expect(sent).toMatchObject({ ok: true, sent: 1 });
     const reference = sent.ok ? sent.reference : "";
@@ -158,9 +158,16 @@ describe.skipIf(!run)("the remaining shelves on the sandbox simulator", () => {
 
     // A driver who is not set up at the company: the batch is refused and its claim given back.
     const nobody = await prisma.driver.create({ data: { workspaceId: W, name: "Not Set Up" } });
-    const st2 = await prisma.settlement.create({ data: { workspaceId: W, driverId: nobody.id, number: "ST-VF-2", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), total: 500, finalizedAt: days(-1) } });
+    const st2 = await prisma.settlement.create({ data: { workspaceId: W, driverId: nobody.id, number: "ST-VF-2", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 500 }] }, total: 500, finalizedAt: days(-1) } });
     expect(await sendToPayroll([st2.id], new Date(), W)).toMatchObject({ ok: false });
     expect(await prisma.settlement.findUniqueOrThrow({ where: { id: st2.id } })).toMatchObject({ payrollReference: null, payrollSentAt: null });
+
+    // Settlements plan 1.2: payroll is sent the statement in its parts from its frozen rows. Rows that do not come to the total (or none at all) cannot be split: refused, nothing claimed.
+    const split = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-VF-3", status: "final", periodStart: new Date("2026-11-09"), periodEnd: new Date("2026-11-15"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }, { workspaceId: W, sort: 20000, kind: "reimbursement", label: "Lumper", amount: 40 }] }, total: 900, finalizedAt: days(-1) } });
+    expect(await sendToPayroll([split.id], new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("do not come to its total") });
+    expect(await prisma.settlement.findUniqueOrThrow({ where: { id: split.id } })).toMatchObject({ payrollReference: null, payrollSentAt: null });
+    await prisma.settlement.update({ where: { id: split.id }, data: { total: 840 } });
+    expect(await sendToPayroll([split.id], new Date(), W)).toMatchObject({ ok: true, sent: 1 });
   });
 
   test("IFTA: a truck with no ELD miles has its loads routed and kept as routed miles, replaced as a whole, for this fleet only", async () => {

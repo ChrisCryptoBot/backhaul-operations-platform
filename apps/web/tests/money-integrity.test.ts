@@ -31,7 +31,7 @@ const check = (o: Partial<MoneyInput>, key: string) => run(o).checks.find((c) =>
 
 describe("money integrity", () => {
   it("has the seven checks, in order, each with a label and a reason", () => {
-    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "qbo_mismatch", "factor_mismatch"]);
+    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch"]);
     expect(run({}).checks.map((c) => c.key)).toEqual(MONEY_CHECKS.map((c) => c.key));
     expect(run({}).checks.every((c) => c.label && c.why)).toBe(true);
   });
@@ -95,6 +95,24 @@ describe("money integrity", () => {
     );
     expect([c.checked, c.passed, c.failed]).toEqual([3, 1, 2]);
     expect(c.examples.map((e) => e.detail)).toEqual(["taken off ST-1 and ST-2", "taken off ST-2, but the purchase is on no statement"]);
+  });
+
+  it("fuel_voided_after_deduction: a purchase the card voided after a final statement took it off fails until a later final statement pays it back", () => {
+    const c = check(
+      {
+        fuelLines: [
+          { fuelId: "f1", label: "Fuel 11/02", settlementId: "s1", settlementNumber: "ST-1", purchaseSettlementId: "s1", status: "settled", refundedOn: null },
+          { fuelId: "f2", label: "Fuel 11/03", settlementId: "s1", settlementNumber: "ST-1", purchaseSettlementId: "s1", status: "void", refundedOn: null },
+          { fuelId: "f3", label: "Fuel 11/04", settlementId: "s1", settlementNumber: "ST-1", purchaseSettlementId: "s1", status: "void", refundedOn: "ST-2" },
+          // Not read (an older caller): not counted.
+          { fuelId: "f4", label: "Fuel 11/05", settlementId: "s1", settlementNumber: "ST-1", purchaseSettlementId: "s1" }
+        ]
+      },
+      "fuel_voided_after_deduction"
+    );
+    expect([c.checked, c.passed, c.failed]).toEqual([3, 2, 1]);
+    expect(c.examples.map((e) => [e.label, e.href])).toEqual([["Fuel 11/03", "/settlements/s1"]]);
+    expect(c.examples[0]!.detail).toContain("voided by the card");
   });
 
   it("qbo_mismatch: not checked (never passed) with no connection or no finished sync; else missing and stale voids before the last sync", () => {

@@ -5,6 +5,8 @@ import { prisma } from "@/lib/db";
 import { recordAudit } from "@/server/tl/audit";
 import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { allowedFor } from "@/server/tl/scope";
+import { payrollParts } from "@/lib/settlement";
 import { callPartner, partnerState, providerName } from "./call";
 import { applyPayrollPaid, applyPayrollRejected } from "./events";
 import { checkMoneyMoving } from "./gates";
@@ -120,11 +122,21 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
 
 export type SendResult = { ok: true; sent: number; reference: string } | { ok: false; error: string; code?: string };
 
-export async function sendToPayroll(statementIds: string[], now = new Date(), workspaceId = currentWorkspaceId()): Promise<SendResult> {
+export async function sendToPayroll(statementIds: string[], now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SendResult> {
   const ids = [...new Set(statementIds)];
   if (ids.length < 1 || ids.length > PAYROLL_MAX_BATCH) return { ok: false, error: `Pick one to ${PAYROLL_MAX_BATCH} statements.` };
-  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final" }, include: { driver: true } });
+  // Held to the person's terminal limit, as the payroll page is: a statement of a driver outside it reads as not there.
+  const al = await allowedFor(workspaceId, allowed);
+  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
   if (statements.length !== ids.length) return { ok: false, error: "A statement is not final or does not exist." };
+  // Each statement in its parts (wages, receipts paid back, the rest), from its frozen rows: they must come to its total to the cent, or payroll would be told two different things.
+  const partsOf = new Map<string, { wages: number; reimbursements: number; other: number }>();
+  for (const s of statements) {
+    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })));
+    const totalCents = new Prisma.Decimal(num(s.total)).times(100).toDecimalPlaces(0).toNumber();
+    if (s.lineRows.length === 0 || p.wagesCents + p.reimbursementCents + p.otherCents !== totalCents) return { ok: false, error: `${s.number} (${s.driver.name}): its lines do not come to its total, so it cannot be split for payroll. Check it on Data health.` };
+    partsOf.set(s.id, { wages: p.wagesCents / 100, reimbursements: p.reimbursementCents / 100, other: p.otherCents / 100 });
+  }
   for (const s of statements) {
     // A claim that was never finished (the server stopped mid-send) does not count as sent once it is old.
     const unfinished = s.payrollReference?.startsWith(CLAIM) && s.payrollSentAt != null && s.payrollSentAt.getTime() < now.getTime() - CLAIM_MS;
@@ -162,7 +174,8 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
           workerType: s.driver.payrollWorkerType,
           total: num(s.total),
           periodStart: s.periodStart.toISOString().slice(0, 10),
-          periodEnd: s.periodEnd.toISOString().slice(0, 10)
+          periodEnd: s.periodEnd.toISOString().slice(0, 10),
+          parts: partsOf.get(s.id)
         }))
       },
       workspaceId

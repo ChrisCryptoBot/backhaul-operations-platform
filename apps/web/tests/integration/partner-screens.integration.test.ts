@@ -134,7 +134,7 @@ describe.skipIf(!run)("the partner data, kept and shown", () => {
 
     // The statement a tied load is on is named; a voided one is not.
     const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Statement Driver" } });
-    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-SC-1", status: "final", periodStart: new Date("2026-11-01"), periodEnd: new Date("2026-11-30"), total: 1000, finalizedAt: new Date() } });
+    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-SC-1", status: "final", periodStart: new Date("2026-11-01"), periodEnd: new Date("2026-11-30"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 1000 }] }, total: 1000, finalizedAt: new Date() } });
     await prisma.settlementLoad.create({ data: { settlementId: st.id, loadId, amount: 1000 } });
     expect((await listFuel({ days: 30 }, new Date(), W)).rows.find((r) => r.loadId === loadId)).toMatchObject({ statementId: st.id, statementNumber: "ST-SC-1" });
     await prisma.settlement.update({ where: { id: st.id }, data: { status: "void" } });
@@ -163,7 +163,7 @@ describe.skipIf(!run)("the partner data, kept and shown", () => {
 
   test("payroll: a cleared run marks the statement paid by payroll, once, and the list says so", async () => {
     const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Payroll Driver", payrollEmployeeId: "w-77", payrollWorkerType: "contractor" } });
-    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-SC-2", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), total: 640, finalizedAt: days(-1) } });
+    const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-SC-2", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 640 }] }, total: 640, finalizedAt: days(-1) } });
     const sent = await sendToPayroll([st.id], new Date(), W);
     expect(sent).toMatchObject({ ok: true });
     const reference = sent.ok ? sent.reference : "";
