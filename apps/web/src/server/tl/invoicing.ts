@@ -15,7 +15,7 @@ import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
 import { inTerminal } from "./terminal-sql";
-import { balanceOf, isShortCode } from "@/lib/invoice-records";
+import { balanceOf, isShortCode, paymentAuditFields } from "@/lib/invoice-records";
 import { detentionOfLoad, supplementalDetentionByLoad } from "./detention";
 import { customerKey, MAX_LOADS_PER_INVOICE } from "@/lib/customer-key";
 import { addInvoicePayment, closeInvoiceRecord, createInvoiceRecord, openInvoiceOf, projectionOf, removeLastInvoicePayment, voidInvoiceRecord } from "./invoice-records";
@@ -369,6 +369,7 @@ export async function undoPaid(loadId: string, reason: string, now = new Date(),
   const hasPayment = load.paymentStatus === "paid" || (load.paymentStatus === "invoiced" && received > 0);
   if (!hasPayment) return { ok: false, error: "No payment has been recorded on this invoice." };
   const billed = billedOf({ invoicedAmount: numOrNull(load.invoicedAmount), status: load.status, quotedRevenue: num(load.quotedRevenue), fuelSurcharge: numOrNull(load.fuelSurcharge), tonuRevenue: numOrNull(load.tonuRevenue) });
+  const tz = await workspaceTimezone(workspaceId);
   let out: boolean;
   try {
     out = await undoPaidTx(load);
@@ -392,7 +393,10 @@ export async function undoPaid(loadId: string, reason: string, now = new Date(),
     const lastTaken = last ? last.amount.toNumber() : received;
     const lastPaid = last ? await tx.loadPayment.findFirst({ where: { loadId, workspaceId }, orderBy: [{ paidAt: "desc" }, { id: "desc" }] }) : null;
     const record = await openInvoiceOf(tx, workspaceId, loadId);
-    if (record) await removeLastInvoicePayment(tx, record.id, { factoringBackToFunded: load.factoringStatus === "paid", now });
+    const removed = record ? await removeLastInvoicePayment(tx, record.id, { factoringBackToFunded: load.factoringStatus === "paid", now }) : null;
+    // The row is gone, so the audit entry keeps everything it said: the record's row when there is one (it has the reference and payer), else the load's own.
+    const taken = removed ?? last;
+    const kept = taken ? paymentAuditFields(taken, (d) => dayOf(d, tz)) : {};
     await tx.load.update({ where: { id: loadId }, data: { paymentStatus: "invoiced", paidAt: null, paidAmount: left.toNumber() > 0 ? left : null, paidMethod: lastPaid?.method ?? null, writeOffAmount: null, writeOffReason: null, ...(load.factoringStatus === "paid" ? { factoringStatus: "funded", factoringUpdatedAt: now } : {}) } });
     await recordAudit(
       {
@@ -402,7 +406,7 @@ export async function undoPaid(loadId: string, reason: string, now = new Date(),
         loadNumber: load.loadNumber,
         summary: `${load.invoiceNumber ?? "Invoice"} payment of $${lastTaken.toFixed(2)} taken back${left.toNumber() > 0 ? `; $${left.toNumber().toFixed(2)} still counted as received` : ""}`,
         reason: why,
-        before: { Status: load.paymentStatus === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${received.toFixed(2)}` },
+        before: { Status: load.paymentStatus === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${received.toFixed(2)}`, ...kept },
         after: { Status: left.toNumber() > 0 ? "Invoiced, part paid" : "Invoiced", Amount: left.toNumber() > 0 ? `$${left.toNumber().toFixed(2)}` : null, Owed: `$${dec(billed).minus(left).toNumber().toFixed(2)}` },
         at: now, workspaceId
       },
@@ -519,6 +523,7 @@ export async function voidCreditMemo(memoId: string, reason: string, now = new D
   const amount = memo.total.negated().toNumber();
   const loadId = memo.lines[0]?.loadId ?? null;
   const originalId = memo.creditOfId;
+  const tz = await workspaceTimezone(workspaceId);
   return prisma.$transaction(async (tx) => {
     const v = await tx.invoice.updateMany({ where: { id: memoId, status: { not: "void" } }, data: { status: "void", voidedAt: now, voidReason: why } });
     if (v.count !== 1) return { ok: false, error: "That credit memo was just changed. Reload." };
@@ -527,6 +532,8 @@ export async function voidCreditMemo(memoId: string, reason: string, now = new D
     const creditPays = await tx.invoicePayment.findMany({ where: { invoiceId: originalId, source: "credit", externalId: memoId } });
     await tx.invoicePayment.deleteMany({ where: { invoiceId: originalId, source: "credit", externalId: memoId } });
     for (const cp of creditPays) await emitPayment(tx, workspaceId, cp, "reversed", now);
+    // The credit's row carried the reason it was given (its note): the audit entry keeps it, and the rest of the row, now that the row is gone.
+    const kept = creditPays[0] ? paymentAuditFields(creditPays[0], (d) => dayOf(d, tz)) : {};
     const sum = await tx.invoicePayment.aggregate({ where: { invoiceId: originalId }, _sum: { amount: true } });
     const paid = sum._sum.amount ?? new Prisma.Decimal(0);
     await tx.invoice.update({ where: { id: originalId }, data: { paidTotal: paid, status: "open", paidAt: null, writeOffAmount: null, writeOffReason: null, writeOffCode: null } });
@@ -534,7 +541,7 @@ export async function voidCreditMemo(memoId: string, reason: string, now = new D
     if (original && original.loads.length > 1) {
       // A credit on an invoice of several loads: every load shows its share again (rule A).
       await reproject(tx, originalId, () => ({ paidMethod: null }));
-      await recordAudit({ entity: "invoice", action: "credit_memo_voided", loadId: original.loads[0]?.loadId ?? null, loadNumber: null, summary: `${memo.number} for $${amount.toFixed(2)} taken back`, reason: why, before: { "Credit memo": memo.number }, after: { "Credit memo": "Void" }, at: now, workspaceId }, tx);
+      await recordAudit({ entity: "invoice", action: "credit_memo_voided", loadId: original.loads[0]?.loadId ?? null, loadNumber: null, summary: `${memo.number} for $${amount.toFixed(2)} taken back`, reason: why, before: { "Credit memo": memo.number, ...kept }, after: { "Credit memo": "Void" }, at: now, workspaceId }, tx);
       return { ok: true, number: memo.number };
     }
     if (loadId) {
@@ -542,7 +549,7 @@ export async function voidCreditMemo(memoId: string, reason: string, now = new D
       if (lp) await tx.loadPayment.delete({ where: { id: lp.id } });
       await tx.load.update({ where: { id: loadId }, data: { paymentStatus: "invoiced", paidAt: null, paidAmount: paid.gt(0) ? paid : null, writeOffAmount: null, writeOffReason: null } });
     }
-    await recordAudit({ entity: "invoice", action: "credit_memo_voided", loadId, loadNumber: null, summary: `${memo.number} for $${amount.toFixed(2)} taken back`, reason: why, before: { "Credit memo": memo.number }, after: { "Credit memo": "Void" }, at: now, workspaceId }, tx);
+    await recordAudit({ entity: "invoice", action: "credit_memo_voided", loadId, loadNumber: null, summary: `${memo.number} for $${amount.toFixed(2)} taken back`, reason: why, before: { "Credit memo": memo.number, ...kept }, after: { "Credit memo": "Void" }, at: now, workspaceId }, tx);
     return { ok: true, number: memo.number };
   });
 }
@@ -1112,10 +1119,12 @@ async function undoSharedPayment(invoiceId: string, why: string, now: Date, work
   if (!last) return { ok: false, error: "No payment has been recorded on this invoice." };
   if (last.source === "credit") return { ok: false, error: "The last amount on this invoice is a credit memo. Void the credit memo instead." };
   const taken = last.amount.toNumber();
+  const tz = await workspaceTimezone(workspaceId);
   const ok = await prisma.$transaction(async (tx) => {
     const claimed = await tx.invoice.updateMany({ where: { id: invoiceId, status: rec.status, paidTotal: rec.paidTotal }, data: { updatedAt: now } });
     if (claimed.count !== 1) return false;
-    await removeLastInvoicePayment(tx, invoiceId, { factoringBackToFunded: rec.factoringStatus === "paid", now });
+    const removed = await removeLastInvoicePayment(tx, invoiceId, { factoringBackToFunded: rec.factoringStatus === "paid", now });
+    const kept = removed ? paymentAuditFields(removed, (d) => dayOf(d, tz)) : {};
     await reproject(tx, invoiceId, () => ({ paidMethod: null }));
     await recordAudit(
       {
@@ -1125,7 +1134,7 @@ async function undoSharedPayment(invoiceId: string, why: string, now: Date, work
         loadNumber: null,
         summary: `${rec.number} payment of $${taken.toFixed(2)} taken back across ${rec.loads.length} loads`,
         reason: why,
-        before: { Status: rec.status === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${rec.paidTotal.toNumber().toFixed(2)}` },
+        before: { Status: rec.status === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${rec.paidTotal.toNumber().toFixed(2)}`, ...kept },
         after: { Status: "Invoiced" },
         at: now,
         workspaceId
@@ -1260,10 +1269,12 @@ export async function undoSupplementalPayment(invoiceId: string, reason: string,
   const taken = last.amount.toNumber();
   const touchIds = [...new Set([...rec.lines.map((x) => x.loadId).filter((x): x is string => !!x), ...(rec.supplementOf?.loads.map((x) => x.loadId) ?? [])])];
   const firstLoad = rec.supplementOf?.loads[0];
+  const tz = await workspaceTimezone(workspaceId);
   const ok = await prisma.$transaction(async (tx) => {
     const claimed = await tx.invoice.updateMany({ where: { id: invoiceId, status: rec.status, paidTotal: rec.paidTotal }, data: { updatedAt: now } });
     if (claimed.count !== 1) return false;
-    await removeLastInvoicePayment(tx, invoiceId, { factoringBackToFunded: rec.factoringStatus === "paid", now });
+    const removed = await removeLastInvoicePayment(tx, invoiceId, { factoringBackToFunded: rec.factoringStatus === "paid", now });
+    const kept = removed ? paymentAuditFields(removed, (d) => dayOf(d, tz)) : {};
     await bumpLoads(tx, touchIds, now);
     await recordAudit(
       {
@@ -1273,7 +1284,7 @@ export async function undoSupplementalPayment(invoiceId: string, reason: string,
         loadNumber: firstLoad?.load.loadNumber ?? null,
         summary: `${rec.number} payment of $${taken.toFixed(2)} taken back`,
         reason: why,
-        before: { Status: rec.status === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${rec.paidTotal.toNumber().toFixed(2)}` },
+        before: { Status: rec.status === "paid" ? "Paid" : "Invoiced, part paid", Amount: `$${rec.paidTotal.toNumber().toFixed(2)}`, ...kept },
         after: { Status: "Open" },
         at: now,
         workspaceId

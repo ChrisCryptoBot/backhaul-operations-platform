@@ -3,6 +3,7 @@
  * projected invoice fields must be for a given invoice, so the write path and the parity test use one rule. Pure: no database, no React.
  */
 import { Prisma } from "@prisma/client";
+import { paidMethodLabel } from "./pay-method";
 
 export const LINE_KINDS = ["linehaul", "fuel_surcharge", "detention", "lumper", "layover", "tonu", "stop_off", "credit", "other"] as const;
 export type LineKind = (typeof LINE_KINDS)[number];
@@ -126,4 +127,27 @@ export function projectToLoads(i: ProjectionInput): LoadProjection[] {
       payTermsDays: i.termsDays
     };
   });
+}
+
+/** Who recorded a payment, in words, for the audit entry. */
+const SOURCE_LABEL: Record<string, string> = { desk: "Typed on the desk", factor: "Factor's status", accounting: "Accounting system", import: "Imported", credit: "Credit memo", legacy: "Before payments were kept one by one" };
+
+/**
+ * Everything a payment row said, as the fields of an audit entry, for when the row is taken back and its row goes (a bounced check, a payment on the wrong invoice): its amount, the day it
+ * came in, how, the check or ACH reference, who paid, who recorded it, the partner's own id and the note, so it can still be traced afterwards. Blank fields are left out. `day` writes a
+ * date on the desk's calendar. Pure.
+ */
+export function paymentAuditFields(
+  p: { amount: Prisma.Decimal.Value; paidAt: Date; method?: string | null; reference?: string | null; payer?: string | null; source?: string | null; externalId?: string | null; note?: string | null },
+  day: (d: Date) => string
+): Record<string, string> {
+  const out: Record<string, string> = { "Payment taken back": `$${cents(p.amount).toFixed(2)}`, "It came in on": day(p.paidAt) };
+  const method = p.method ? paidMethodLabel(p.method) || (p.method === "credit" ? "Credit" : p.method) : "";
+  if (method) out.Method = method;
+  if (p.reference?.trim()) out.Reference = p.reference.trim();
+  if (p.payer?.trim()) out.Payer = p.payer.trim();
+  if (p.source) out["Recorded from"] = SOURCE_LABEL[p.source] ?? p.source;
+  if (p.externalId?.trim()) out["Partner id"] = p.externalId.trim();
+  if (p.note?.trim()) out.Note = p.note.trim();
+  return out;
 }

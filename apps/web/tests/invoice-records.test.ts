@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { balanceOf, invoiceStateLabel, isShortCode, lineKindOf, projectToLoads } from "../src/lib/invoice-records";
+import { balanceOf, invoiceStateLabel, isShortCode, lineKindOf, paymentAuditFields, projectToLoads } from "../src/lib/invoice-records";
 
 describe("invoice line kinds", () => {
   test("the labels the invoice dialog writes read back as their kinds", () => {
@@ -82,5 +82,17 @@ describe("what each load shows for its invoice (rule A)", () => {
   test("a void invoice clears the loads' invoice fields", () => {
     const [p] = projectToLoads({ number: "INV-4", status: "void", issuedAt, termsDays: 30, paidTotal: 0, paidAt: null, loads: [{ loadId: "a", amount: 1000 }] });
     expect(p).toMatchObject({ invoiceNumber: null, invoicedAmount: null, paidAmount: null, paymentStatus: null });
+  });
+});
+
+describe("a payment taken back keeps its trail", () => {
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  test("every field the row had goes into the audit entry", () => {
+    const f = paymentAuditFields({ amount: "1250.5", paidAt: new Date("2026-11-20T18:00:00Z"), method: "check", reference: " CHK 1042 ", payer: "RTS Financial", source: "factor", externalId: "rts-9", note: "Remit 77" }, day);
+    expect(f).toEqual({ "Payment taken back": "$1250.50", "It came in on": "2026-11-20", Method: "Check", Reference: "CHK 1042", Payer: "RTS Financial", "Recorded from": "Factor's status", "Partner id": "rts-9", Note: "Remit 77" });
+  });
+  test("blank fields are left out, a credit says so", () => {
+    const f = paymentAuditFields({ amount: 50, paidAt: new Date("2026-11-21T12:00:00Z"), method: "credit", reference: "", payer: null, source: "credit" }, day);
+    expect(f).toEqual({ "Payment taken back": "$50.00", "It came in on": "2026-11-21", Method: "Credit", "Recorded from": "Credit memo" });
   });
 });

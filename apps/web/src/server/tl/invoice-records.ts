@@ -112,8 +112,8 @@ export async function closeInvoiceRecord(tx: Tx, invoiceId: string, c: { paidAt:
   });
 }
 
-/** Take the newest payment back: the invoice is open again with what the others add up to, and no write-off. */
-export async function removeLastInvoicePayment(tx: Tx, invoiceId: string, opts: { factoringBackToFunded: boolean; now: Date }): Promise<void> {
+/** Take the newest payment back: the invoice is open again with what the others add up to, and no write-off. Returns the row it took away, so the caller's audit entry keeps it. */
+export async function removeLastInvoicePayment(tx: Tx, invoiceId: string, opts: { factoringBackToFunded: boolean; now: Date }): Promise<Prisma.InvoicePaymentGetPayload<object> | null> {
   const last = await tx.invoicePayment.findFirst({ where: { invoiceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
   if (last) {
     await tx.invoicePayment.delete({ where: { id: last.id } });
@@ -124,6 +124,7 @@ export async function removeLastInvoicePayment(tx: Tx, invoiceId: string, opts: 
     where: { id: invoiceId },
     data: { status: "open", paidAt: null, writeOffAmount: null, writeOffReason: null, writeOffCode: null, ...(opts.factoringBackToFunded ? { factoringStatus: "funded", factoringUpdatedAt: opts.now, factoringReserveReleased: null, factoringReserveReleasedAt: null } : {}) }
   });
+  return last;
 }
 
 /** An invoice taken back keeps its record (its number stays used); it is void, with the reason. */
