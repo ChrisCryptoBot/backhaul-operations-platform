@@ -32,7 +32,12 @@ export type ReadinessLoad = {
   quotedRevenue: number;
   /** What the broker actually paid for the linehaul, when that was entered at delivery. The invoice still bills the agreed rate. */
   paidLinehaul?: number | null;
+  /** Another load of the same customer, already invoiced, with the same rate confirmation or BOL number: perhaps the same freight entered twice. */
+  alreadyBilled?: AlreadyBilled | null;
 };
+
+/** The invoice that already carries this load's rate confirmation or BOL number for the same customer. */
+export type AlreadyBilled = { what: "rate con" | "BOL"; value: string; invoiceNumber: string | null; loadNumber: string | null };
 
 /** What stops an invoice, and what only deserves a second look. A blocker would produce an invoice nobody can pay. */
 export function invoiceReadiness(l: ReadinessLoad): { blockers: string[]; cautions: string[] } {
@@ -47,6 +52,10 @@ export function invoiceReadiness(l: ReadinessLoad): { blockers: string[]; cautio
   if (!tonu && l.paidLinehaul != null && l.paidLinehaul > 0 && Math.abs(l.paidLinehaul - l.quotedRevenue) > 1) {
     const f = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     cautions.push(`The linehaul paid at delivery was ${f(l.paidLinehaul)}, not the agreed ${f(l.quotedRevenue)}. The invoice bills the agreed rate, so what comes in shows as ${l.paidLinehaul < l.quotedRevenue ? "short" : "over"} against it.`);
+  }
+  if (l.alreadyBilled) {
+    const a = l.alreadyBilled;
+    cautions.push(`${a.what === "rate con" ? "Rate con" : "BOL"} ${a.value} is already on ${a.invoiceNumber ?? "an invoice"}${a.loadNumber ? ` (load ${a.loadNumber})` : ""} for this customer. Check this is not the same freight billed twice.`);
   }
   if (!l.brokerEmail?.trim() && !l.brokerPhone?.trim()) cautions.push("No contact for the customer's accounts team. Add an email or phone on the load so the invoice can be chased.");
   // A TONU delivered nothing, so there is no proof of delivery to ask for.
@@ -244,6 +253,9 @@ export function splitOldestFirst(totalCents: number, owingCents: readonly number
   });
   return { shares, left };
 }
+
+/** A factor holds the invoice (asked for, sent, or advanced on): the factor collects it, so the desk does not chase the customer. */
+export const factorCollects = (status: string | null | undefined): boolean => status === "requested" || status === "submitted" || status === "funded";
 
 /** Terms in words: "Net 30", or "Due on receipt" for 0 days. */
 export const termsLabel = (days: number | null | undefined): string => (days === 0 ? "Due on receipt" : `Net ${days ?? 0}`);

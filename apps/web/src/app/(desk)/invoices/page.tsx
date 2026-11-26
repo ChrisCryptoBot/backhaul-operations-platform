@@ -12,7 +12,7 @@ import { ApplyPaymentButton } from "@/components/desk/apply-payment";
 import { WaiveDetentionButton } from "@/components/desk/waive-detention";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { asPage, asSort, nextSortParam } from "@/lib/paging";
-import { reminderText } from "@/lib/invoicing";
+import { factorCollects, reminderText } from "@/lib/invoicing";
 import { checkAccess } from "@/server/tl/access";
 import { can, whoCan } from "@/lib/roles";
 import { Pager } from "@/components/desk/pager";
@@ -259,7 +259,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
         act: canBill ? (
           <>
             <PaidDialog loadId={r.id} invoiceNumber={r.invoiceNumber} billed={r.amount} owing={owing} canWriteOff={canWriteOff} tz={tz} size="sm" />
-            {late && due ? (
+            {late && due && factorCollects(r.factoringStatus) ? (
+              <span className="sub">The factor collects this one</span>
+            ) : late && due ? (
               <ChaseActions
                 loadId={r.id}
                 email={r.brokerEmail}
@@ -311,7 +313,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
         act: canBill ? (
           <>
             <PaidDialog loadId={s.loadId ?? s.id} invoiceId={s.id} invoiceNumber={s.number} billed={s.total} owing={s.balance} canWriteOff={canWriteOff} tz={tz} size="sm" />
-            {late && due ? (
+            {late && due && factorCollects(s.factoringStatus) ? (
+              <span className="sub">The factor collects this one</span>
+            ) : late && due ? (
               <ChaseActions
                 loadId={s.loadId ?? s.id}
                 invoiceId={s.id}

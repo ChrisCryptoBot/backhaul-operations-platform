@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultInvoiceNumber, invoiceReadiness, owedOf, reminderText, splitOldestFirst, typedPayment, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
+import { defaultInvoiceNumber, factorCollects, invoiceReadiness, owedOf, reminderText, splitOldestFirst, typedPayment, validateInvoice, type InvoiceForm, type ReadinessLoad } from "../src/lib/invoicing";
 
 const ready = (over: Partial<ReadinessLoad> = {}): ReadinessLoad => ({ status: "completed", brokerName: "Acme", loadNumber: "AF-1", brokerEmail: "ap@acme.example", brokerPhone: null, closedWithoutPod: false, podNote: "Signed BOL", quotedRevenue: 1000, ...over });
 const form = (over: Partial<InvoiceForm> = {}): InvoiceForm => ({ number: "INV-AF-1", terms: "", detention: false, lumper: "", layover: "", otherLabel: "", other: "", ...over });
@@ -112,5 +112,16 @@ describe("one payment shared oldest due first", () => {
   it("says what no invoice could take", () => {
     expect(splitOldestFirst(200000, [100000, 50000])).toEqual({ shares: [100000, 50000], left: 50000 });
     expect(splitOldestFirst(0, [100000])).toEqual({ shares: [0], left: 0 });
+  });
+});
+
+describe("the same freight billed twice, and who chases a factored invoice", () => {
+  it("cautions, never blocks, naming the invoice that already carries the number", () => {
+    const r = invoiceReadiness(ready({ alreadyBilled: { what: "rate con", value: "RC-778", invoiceNumber: "INV-AF-0", loadNumber: "AF-0" } }));
+    expect(r.blockers).toEqual([]);
+    expect(r.cautions).toEqual(["Rate con RC-778 is already on INV-AF-0 (load AF-0) for this customer. Check this is not the same freight billed twice."]);
+  });
+  it("a factor collects what it was asked for, sent or advanced on", () => {
+    expect(["none", "requested", "submitted", "funded", "rejected", "paid"].map(factorCollects)).toEqual([false, true, true, true, false, false]);
   });
 });

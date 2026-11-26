@@ -14,7 +14,7 @@ import { ConfirmForm } from "@/components/desk/kit/confirm-form";
 import { PaidDialog } from "@/components/desk/load-actions";
 import { undoPaidAction, undoSupplementalPaymentAction } from "@/app/(desk)/actions";
 import { dateTime, dayYear, miles, shortDate, usd } from "@/lib/desk-format";
-import { reminderText, termsLabel } from "@/lib/invoicing";
+import { factorCollects, reminderText, termsLabel } from "@/lib/invoicing";
 import { moneyState } from "@/lib/money-state";
 import { daysPastDue, isOverdue } from "@/lib/overdue";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -159,7 +159,9 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
         {canAdmin && isSupplemental && inv.status === "invoiced" && !(inv.paidAmount && inv.paidAmount > 0) ? (
           <VoidSupplementalButton invoiceId={inv.id} number={inv.invoiceNumber ?? ""} amount={inv.total} />
         ) : null}
-        {overdue ? (
+        {overdue && factorCollects(isSupplemental ? inv.factoringStatus : (factoring?.status ?? inv.factoringStatus)) ? (
+          <span className="tl-note">The factor collects this invoice: a late payment is the factor&apos;s to chase.</span>
+        ) : overdue ? (
           <>
             <CopyText size="md" label="Copy reminder" text={reminder} />
             <ChaseActions

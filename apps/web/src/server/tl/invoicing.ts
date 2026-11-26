@@ -2,7 +2,7 @@ import type { Terminals } from "@/lib/scope";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { billedOf } from "@/lib/billed";
-import { termsLabel, canInvoiceStatus, defaultInvoiceNumber, invoiceBasis, invoiceReadiness, parseBilledExtras, revisedInvoiceNumber, unbilledExtrasOf, validateInvoice, validateSupplementalLines, type BilledExtra, type InvoiceForm, type SupplementalLineInput } from "@/lib/invoicing";
+import { termsLabel, canInvoiceStatus, type AlreadyBilled, defaultInvoiceNumber, invoiceBasis, invoiceReadiness, parseBilledExtras, revisedInvoiceNumber, unbilledExtrasOf, validateInvoice, validateSupplementalLines, type BilledExtra, type InvoiceForm, type SupplementalLineInput } from "@/lib/invoicing";
 import { isPaidMethod, paidMethodLabel } from "@/lib/pay-method";
 import { parseCentralLocal, toCentralLocal } from "@/lib/zoned";
 import { customerTermsMap } from "./customers";
@@ -36,6 +36,40 @@ export async function voidedInvoiceNumbers(loadIds: string[], workspaceId = curr
   for (const e of events) {
     const n = e.before && typeof e.before === "object" && !Array.isArray(e.before) ? (e.before as Record<string, unknown>).Invoice : null;
     if (e.loadId && typeof n === "string") out.set(e.loadId, (out.get(e.loadId) ?? new Set()).add(n));
+  }
+  return out;
+}
+
+/**
+ * Loads that may be the same freight already billed: another load of the same customer (name and MC), not deleted and already invoiced, with the same rate confirmation or BOL number
+ * (compared without case or spaces at the ends). A PO is left out: shippers reuse blanket POs. Only a caution; the person decides. Keyed by the load asked about.
+ */
+export async function alreadyBilledFor(loads: Array<{ id: string; brokerName: string | null; brokerMcNumber: string | null; rateConNumber: string | null; bolNumber: string | null }>, workspaceId = currentWorkspaceId()): Promise<Map<string, AlreadyBilled>> {
+  const out = new Map<string, AlreadyBilled>();
+  const norm = (v: string | null) => (v ?? "").trim().toLowerCase();
+  const rcs = [...new Set(loads.map((l) => (l.rateConNumber ?? "").trim()).filter((v) => v.length >= 3))];
+  const bols = [...new Set(loads.map((l) => (l.bolNumber ?? "").trim()).filter((v) => v.length >= 3))];
+  if (rcs.length === 0 && bols.length === 0) return out;
+  const others = await prisma.load.findMany({
+    where: {
+      workspaceId,
+      deletedAt: null,
+      paymentStatus: { not: null },
+      id: { notIn: loads.map((l) => l.id) },
+      OR: [...rcs.map((v) => ({ rateConNumber: { equals: v, mode: "insensitive" as const } })), ...bols.map((v) => ({ bolNumber: { equals: v, mode: "insensitive" as const } }))]
+    },
+    select: { brokerName: true, brokerMcNumber: true, rateConNumber: true, bolNumber: true, invoiceNumber: true, loadNumber: true },
+    orderBy: [{ invoicedAt: "desc" }, { id: "asc" }],
+    take: 500
+  });
+  for (const l of loads) {
+    const key = customerKey(l);
+    const rc = norm(l.rateConNumber);
+    const bol = norm(l.bolNumber);
+    const hit = others.find((o) => customerKey(o) === key && ((rc.length >= 3 && norm(o.rateConNumber) === rc) || (bol.length >= 3 && norm(o.bolNumber) === bol)));
+    if (!hit) continue;
+    const byRc = rc.length >= 3 && norm(hit.rateConNumber) === rc;
+    out.set(l.id, { what: byRc ? "rate con" : "BOL", value: (byRc ? l.rateConNumber : l.bolNumber)!.trim(), invoiceNumber: hit.invoiceNumber, loadNumber: hit.loadNumber });
   }
   return out;
 }

@@ -39,7 +39,7 @@ import { daysPastDue } from "@/lib/overdue";
 import { canInvoiceStatus, invoiceBasis, invoiceReadiness, owedOf, termsLabel } from "@/lib/invoicing";
 import { toEditValues } from "@/lib/load-edit";
 import { customerTermsMap } from "@/server/tl/customers";
-import { primaryInvoiceOfLoad, suggestedInvoiceNumber, supplementalsByLoad } from "@/server/tl/invoicing";
+import { alreadyBilledFor, primaryInvoiceOfLoad, suggestedInvoiceNumber, supplementalsByLoad } from "@/server/tl/invoicing";
 import { DeleteLoadButton } from "./delete-load";
 import { deriveTimeline } from "@/lib/desk-timeline";
 import { CAN_CANCEL, CAN_RESCHEDULE, CAN_TONU, reasonLabel } from "@/lib/disruptions";
@@ -207,7 +207,7 @@ export async function LoadView({ id }: { id: string }) {
   const actualTotal = num(load.pickupDeadheadMiles) + num(load.loadedMiles) + (load.isBackhaul ? 0 : num(load.returnDeadheadMiles));
   const milesVariance = load.quotedLoadedMiles != null && quotedTotal > 0 && actualTotal > 0 && Math.round(quotedTotal) !== Math.round(actualTotal) ? { quoted: Math.round(quotedTotal), actual: Math.round(actualTotal), pct: (actualTotal - quotedTotal) / quotedTotal, over: Math.abs(actualTotal - quotedTotal) / quotedTotal > 0.08 } : null;
   const suggestedNumber = load.paymentStatus ? "" : await suggestedInvoiceNumber(load);
-  const readiness = invoiceReadiness({ ...load, quotedRevenue: basis.rate, paidLinehaul: numOrNull(load.actualRevenue), podStopsMissing: (await podStopsMissing([load.id])).get(load.id) ?? null });
+  const readiness = invoiceReadiness({ ...load, quotedRevenue: basis.rate, paidLinehaul: numOrNull(load.actualRevenue), podStopsMissing: (await podStopsMissing([load.id])).get(load.id) ?? null, alreadyBilled: load.paymentStatus ? null : ((await alreadyBilledFor([load])).get(load.id) ?? null) });
   const invoiceContext = {
     rate: basis.rate,
     surcharge: basis.surcharge,

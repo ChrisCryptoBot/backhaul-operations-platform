@@ -4,7 +4,7 @@ import { grossOf } from "@/lib/load-gross";
 import { dueAt, isOverdue } from "@/lib/overdue";
 import { customerTermsMap } from "./customers";
 import { prisma } from "@/lib/db";
-import { defaultInvoiceNumber, invoiceBasis, invoiceReadiness, owedOf, parseBilledExtras, revisedInvoiceNumber } from "@/lib/invoicing";
+import { defaultInvoiceNumber, invoiceBasis, invoiceReadiness, owedOf, parseBilledExtras, revisedInvoiceNumber, type AlreadyBilled } from "@/lib/invoicing";
 import { billedOf } from "@/lib/billed";
 import { computeAnalytics, type AnalyticsPeriod } from "@/truelane/lib/analytics";
 import { evaluateTlLoad, resolveLabour } from "./evaluate";
@@ -12,7 +12,7 @@ import { notQuote } from "@/lib/quote-status";
 import { toAnalyticsInput, num, numOrNull } from "./convert";
 import { detentionOfLoad } from "./detention";
 import { podStopsMissing } from "./documents";
-import { openSupplementalBalanceByLoad, voidedInvoiceNumbers } from "./invoicing";
+import { alreadyBilledFor, openSupplementalBalanceByLoad, voidedInvoiceNumbers } from "./invoicing";
 import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
@@ -433,10 +433,10 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
   type FullLoad = Prisma.LoadGetPayload<{ include: { stops: true; vehicle: { include: { costProfile: true } } } }>;
   const loads: FullLoad[] = light ? rawLoads.map((l) => ({ ...l, stops: [], vehicle: null })) : (rawLoads as FullLoad[]);
   // Only a load waiting to be invoiced is offered a number, and one that was invoiced and taken back is offered the next revision of it.
-  const [voidedNumbers, missingPods] =
+  const [voidedNumbers, missingPods, billedTwice] =
     scope === "ready"
-      ? await Promise.all([voidedInvoiceNumbers(loads.map((l) => l.id), workspaceId), podStopsMissing(loads.map((l) => l.id), workspaceId)])
-      : [new Map<string, Set<string>>(), new Map<string, number>()];
+      ? await Promise.all([voidedInvoiceNumbers(loads.map((l) => l.id), workspaceId), podStopsMissing(loads.map((l) => l.id), workspaceId), alreadyBilledFor(loads, workspaceId)])
+      : [new Map<string, Set<string>>(), new Map<string, number>(), new Map<string, AlreadyBilled>()];
   // When each out invoice was last chased, from its history (one read for the page).
   const chased = new Map<string, Date>();
   if (!opts.lean && (scope === "out" || scope === "all") && loads.length > 0) {
@@ -511,7 +511,7 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
         ...(billedExtras.length > 0 ? { billedExtras: billedExtras.map((e) => ({ label: e.label, amount: e.amount })) } : {})
       },
       defaultNumber: revisedInvoiceNumber(defaultInvoiceNumber(l.loadNumber, l.id), voidedNumbers.get(l.id) ?? new Set()),
-      readiness: invoiceReadiness({ ...l, quotedRevenue: rate, paidLinehaul: numOrNull(l.actualRevenue), podStopsMissing: missingPods.get(l.id) ?? null }),
+      readiness: invoiceReadiness({ ...l, quotedRevenue: rate, paidLinehaul: numOrNull(l.actualRevenue), podStopsMissing: missingPods.get(l.id) ?? null, alreadyBilled: billedTwice.get(l.id) ?? null }),
       /** More than one load on this invoice: the row stands for the whole invoice and carries its money. */
       loadsOnInvoice: 1,
       /** The invoice's record id, when the row is an invoice with a record. */

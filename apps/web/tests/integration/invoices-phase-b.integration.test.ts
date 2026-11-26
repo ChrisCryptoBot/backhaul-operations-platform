@@ -1,10 +1,45 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { agingSummary, clearAgingCache } from "@/server/tl/aging";
-import { applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo, voidInvoice } from "@/server/tl/invoicing";
+import { alreadyBilledFor, applyPayment, getInvoice, invoiceLoad, invoiceLoads, issueCreditMemoOnRecord, issueSupplemental, markLoadPaid, primaryInvoiceOfLoad, recordChase, recordInvoiceChase, voidCreditMemo, voidInvoice } from "@/server/tl/invoicing";
 import { invoicePdfData } from "@/server/tl/invoice-pdf";
 import { countInvoices, listInvoiceRows, listOpenSupplementals, payableInvoices, voidedInvoicesMatching } from "@/server/tl/queries";
 import { toCentralLocal } from "@/lib/zoned";
+
+describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B6: the same freight billed twice", () => {
+  const W5 = "ib5-w";
+  const ids: Record<string, string> = {};
+  const clean = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: W5 } });
+    await prisma.workspace.deleteMany({ where: { id: W5 } });
+  };
+  beforeAll(async () => {
+    await clean();
+    await prisma.workspace.create({ data: { id: W5, name: "IB5 Fleet", plan: "enterprise" } as never });
+    const make = async (key: string, over: Record<string, unknown>) => {
+      ids[key] = (await prisma.load.create({ data: { workspaceId: W5, loadNumber: `IB5-${key}`, brokerName: "IB5 Customer", brokerMcNumber: "555", originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", loadedMiles: 200, status: "completed", completedAt: new Date("2026-11-10T18:00:00Z"), quotedRevenue: 500, podNote: "Signed", ...over } as never })).id;
+    };
+    await make("BILLED", { rateConNumber: "RC-778", bolNumber: "BOL-1", paymentStatus: "invoiced", invoiceNumber: "IB5-INV-0", invoicedAt: new Date("2026-11-11T18:00:00Z"), invoicedAmount: 500 });
+    await make("SAME_RC", { rateConNumber: " rc-778 " });
+    await make("SAME_BOL", { bolNumber: "BOL-1" });
+    await make("OTHER_CUSTOMER", { rateConNumber: "RC-778", brokerMcNumber: "999" });
+    await make("SAME_PO", { poNumber: "PO-9" });
+  });
+  afterAll(clean);
+
+  test("same customer and the same rate con or BOL is flagged; another customer or a shared PO is not", async () => {
+    const rows = await prisma.load.findMany({ where: { workspaceId: W5, paymentStatus: null } });
+    const hits = await alreadyBilledFor(rows, W5);
+    expect(hits.get(ids.SAME_RC!)).toEqual({ what: "rate con", value: "rc-778", invoiceNumber: "IB5-INV-0", loadNumber: "IB5-BILLED" });
+    expect(hits.get(ids.SAME_BOL!)).toMatchObject({ what: "BOL", value: "BOL-1" });
+    expect(hits.has(ids.OTHER_CUSTOMER!)).toBe(false);
+    expect(hits.has(ids.SAME_PO!)).toBe(false);
+    // The Ready list carries it as a caution, and the load can still be invoiced.
+    const ready = await listInvoiceRows(W5, { scope: "ready" });
+    expect(ready.find((r) => r.id === ids.SAME_RC)?.readiness.cautions.join(" ")).toContain("Rate con rc-778 is already on IB5-INV-0");
+    expect(ready.find((r) => r.id === ids.SAME_RC)?.readiness.blockers).toEqual([]);
+  });
+});
 
 describe.skipIf(process.env.RUN_DB_INTEGRATION !== "true")("invoices Phase B5: the invoice date", () => {
   const W4 = "ib4-w";
