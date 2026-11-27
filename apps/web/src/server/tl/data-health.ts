@@ -183,7 +183,7 @@ const ms = (d: Date | null | undefined) => (d ? d.getTime() : null);
  */
 async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegrity> {
   const loadSel = { id: true, loadNumber: true, status: true, deletedAt: true, factoringStatus: true, invoicedAmount: true, paidAmount: true, paymentStatus: true } as const;
-  const [invRows, stRows, conn, cursor] = await Promise.all([
+  const [invRows, stRows, conn, cursor, sentRows] = await Promise.all([
     prisma.invoice.findMany({
       where: { workspaceId, issuedAt: { gte: since } },
       select: {
@@ -203,7 +203,9 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
       take: MAX_MONEY_INVOICES + 1
     }),
     prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "accounting", provider: "quickbooks", status: { in: ["connected", "error"] } }, select: { id: true } }),
-    prisma.syncCursor.findUnique({ where: { workspaceId_provider_stream: { workspaceId, provider: "quickbooks", stream: "changes" } }, select: { lastOkAt: true } })
+    prisma.syncCursor.findUnique({ where: { workspaceId_provider_stream: { workspaceId, provider: "quickbooks", stream: "changes" } }, select: { lastOkAt: true } }),
+    // With payroll and not paid, whenever it was sent (Payroll plan Phase 4): a run payroll never answered is the point, so no date window.
+    prisma.settlement.findMany({ where: { workspaceId, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { id: true, number: true, payrollSentAt: true, driver: { select: { name: true } } }, orderBy: [{ payrollSentAt: "asc" }, { id: "asc" }], take: MAX_MONEY_INVOICES })
   ]);
   const truncated = invRows.length > MAX_MONEY_INVOICES || stRows.length > MAX_MONEY_INVOICES;
   const invs = invRows.slice(0, MAX_MONEY_INVOICES);
@@ -248,7 +250,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
   }));
   const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, loads: s.loads.map(({ load: l }) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
   const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null, ...(fuelNow.get(r.fuelTransactionId!) ?? {}) })));
-  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated });
+  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) } });
 }
 
 export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceId = currentWorkspaceId()): Promise<HealthRead> {

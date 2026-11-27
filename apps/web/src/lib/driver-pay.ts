@@ -13,7 +13,8 @@ import { toCentralLocal } from "./zoned";
  * together give the rate away.
  */
 export type PayLine = { kind: string; label: string; detail: string | null; amount_cents: number; load_number: string | null };
-export type PayState = "finalized" | "sent" | "paid" | "void";
+/** "delayed" (Payroll plan Phase 4, Q9): payroll refused the payment and it waits to be sent again; the phone says "Payment delayed — check with accounting", never the reason. */
+export type PayState = "finalized" | "sent" | "paid" | "void" | "delayed";
 export type DriverStatementRow = {
   org_id: string;
   driver_sub: string;
@@ -55,11 +56,22 @@ export function driverSafeStatement<T extends Pick<Statement, "lines">>(st: T): 
   return { ...st, lines: st.lines.map((l) => ({ ...l, basis: driverBasis(l) })) };
 }
 
-export function payState(s: { status: string; paidAt: string | null; payrollSentAt: string | null; payrollReference?: string | null }): PayState {
+export function payState(s: { status: string; paidAt: string | null; payrollSentAt: string | null; payrollReference?: string | null; payrollRejectedAt?: string | null }): PayState {
   if (s.status === "void") return "void";
   const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference ?? null });
   if (state === "paid") return "paid";
-  return state === "sent" ? "sent" : "finalized";
+  if (state === "sent") return "sent";
+  return state === "none" && s.payrollRejectedAt ? "delayed" : "finalized";
+}
+
+/**
+ * The phone copy's revision (Payroll plan Phase 4): only what the phone shows (status, dates, how paid, the state it reads, the total), never the row's updatedAt, so a
+ * payroll status check that only stamps when it asked re-uploads nothing.
+ */
+export function phoneRev(s: { status: string; finalizedAt: Date | null; voidedAt: Date | null; paidAt: Date | null; paidMethod: string | null; payrollSentAt: Date | null; payrollReference: string | null; payrollRejectedAt: Date | null; total: { toString(): string } | null }): string {
+  const iso = (d: Date | null) => (d ? d.toISOString() : "");
+  const state = payState({ status: s.status, paidAt: s.paidAt ? s.paidAt.toISOString() : null, payrollSentAt: s.payrollSentAt ? s.payrollSentAt.toISOString() : null, payrollReference: s.payrollReference, payrollRejectedAt: s.payrollRejectedAt ? s.payrollRejectedAt.toISOString() : null });
+  return [s.status, state, iso(s.finalizedAt), iso(s.voidedAt), iso(s.paidAt), s.paidMethod ?? "", s.total == null ? "" : s.total.toString()].join("|");
 }
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
@@ -100,7 +112,7 @@ export function assertStatementSafe(row: DriverStatementRow, secrets: readonly n
 export function toStatementRow(i: {
   orgId: string;
   driverSub: string;
-  s: { id: string; number: string; status: string; start: string; end: string; finalizedAt: string | null; paidAt: string | null; paidMethod: string | null; payrollSentAt: string | null; payrollReference?: string | null; statement: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions" | "total"> };
+  s: { id: string; number: string; status: string; start: string; end: string; finalizedAt: string | null; paidAt: string | null; paidMethod: string | null; payrollSentAt: string | null; payrollReference?: string | null; payrollRejectedAt?: string | null; statement: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions" | "total"> };
   pdfPath: string | null;
   rev: string;
   tz?: string;

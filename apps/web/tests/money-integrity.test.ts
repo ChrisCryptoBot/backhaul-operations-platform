@@ -25,13 +25,13 @@ const inv = (o: Partial<MoneyInvoice> & { id: string }): MoneyInvoice => ({
   inQbo: true,
   ...o
 });
-const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false };
+const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] } };
 const run = (o: Partial<MoneyInput>) => moneyIntegrity({ ...base, ...o });
 const check = (o: Partial<MoneyInput>, key: string) => run(o).checks.find((c) => c.key === key)!;
 
 describe("money integrity", () => {
-  it("has the seven checks, in order, each with a label and a reason", () => {
-    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch"]);
+  it("has the nine checks, in order, each with a label and a reason", () => {
+    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck"]);
     expect(run({}).checks.map((c) => c.key)).toEqual(MONEY_CHECKS.map((c) => c.key));
     expect(run({}).checks.every((c) => c.label && c.why)).toBe(true);
   });
@@ -159,5 +159,13 @@ describe("money integrity", () => {
     const out = run({ invoices: [inv({ id: "b", totalCents: 1 })], truncated: true });
     expect([out.failed, out.notChecked, out.truncated]).toEqual([out.checks.reduce((s, c) => s + c.failed, 0), 0, true]);
     expect(out.failed).toBeGreaterThan(0);
+  });
+
+  it("payroll_run_stuck: a statement with payroll and no word for over a week fails; not read is not checked", () => {
+    const day = 86_400_000;
+    const c = check({ payroll: { now: T.getTime(), sent: [{ id: "s1", number: "ST-1", driver: "Pat", sentAt: T.getTime() - 3 * day }, { id: "s2", number: "ST-2", driver: "Lee", sentAt: T.getTime() - 9 * day }] } }, "payroll_run_stuck");
+    expect([c.checked, c.passed, c.failed]).toEqual([2, 1, 1]);
+    expect(c.examples[0]).toMatchObject({ label: "ST-2", href: "/settlements/s2", detail: "Lee: with payroll 9 days with no word" });
+    expect(check({ payroll: undefined }, "payroll_run_stuck").state).toBe("not_checked");
   });
 });

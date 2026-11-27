@@ -1,5 +1,6 @@
 import { toCents } from "./form1099";
 import { projectToLoads } from "./invoice-records";
+import { NO_WORD_DAYS } from "./statement-pay";
 
 /**
  * Money integrity (docs/MONEY_PLAN.md, Wave 6 step 2): seven checks that the desk's own money records agree with each other, and with QuickBooks and the factor as far as the desk keeps
@@ -14,10 +15,11 @@ import { projectToLoads } from "./invoice-records";
  *   fuel_voided_after_deduction  every fuel purchase taken off a final statement that the card has voided since: paid back to the driver on a later final statement.
  *   qbo_mismatch          with QuickBooks connected, every invoice and credit memo made before the last finished sync: one not void is in QuickBooks, one voided before it is not.
  *                         What was changed inside QuickBooks is not compared (the desk keeps no copy of QuickBooks' side), nor are payments.
+ *   payroll_run_stuck     every statement sent to payroll and not paid: payroll has said something about it within NO_WORD_DAYS (Payroll plan Phase 4).
  *   factor_mismatch       every invoice (not void) that has been with a factor: its factoring figures agree with each other, with its own state and with its loads.
  *                         The factor's own figures (its statement or status file) are applied, not kept, so they are not compared.
  */
-export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch";
+export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck";
 
 export type MoneyLoad = {
   loadId: string;
@@ -89,6 +91,8 @@ export type MoneyInput = {
   qbo: { connected: boolean; /** The last QuickBooks sync that finished (ms), null when none has. */ lastSyncAt: number | null };
   /** The read stopped at its cap: counts are of what was read. */
   truncated: boolean;
+  /** Statements sent to payroll and not paid (Payroll plan Phase 4), with the desk's clock; absent = not read. */
+  payroll?: { now: number; sent: ReadonlyArray<{ id: string; number: string; driver: string; sentAt: number }> };
 };
 
 export type MoneyExample = { id: string; label: string; detail: string; href: string };
@@ -120,7 +124,8 @@ export const MONEY_CHECKS: ReadonlyArray<{ key: MoneyCheckKey; label: string; wh
   { key: "fuel_deducted_twice", label: "Fuel taken off one statement only", why: "A card purchase taken off two final statements charges the driver twice.", limits: null },
   { key: "fuel_voided_after_deduction", label: "Voided fuel paid back to the driver", why: "A card purchase the card voided after it came off a final statement was never charged: the driver is owed it back, and their next statement pays it.", limits: null },
   { key: "qbo_mismatch", label: "QuickBooks holds what the desk holds", why: "An invoice the sync could not send, or a void it could not carry across, leaves the books and the desk apart.", limits: "Changes made inside QuickBooks, and payments, are not compared: the desk keeps no copy of QuickBooks' side." },
-  { key: "factor_mismatch", label: "Factoring figures agree", why: "Advance, reserve, fee, release and chargeback drive the journal, the reconciliation and cash; figures that disagree book the wrong cash.", limits: "The factor's own figures (its statement or status file) are applied, not kept on the desk, so they are not compared." }
+  { key: "factor_mismatch", label: "Factoring figures agree", why: "Advance, reserve, fee, release and chargeback drive the journal, the reconciliation and cash; figures that disagree book the wrong cash.", limits: "The factor's own figures (its statement or status file) are applied, not kept on the desk, so they are not compared." },
+  { key: "payroll_run_stuck", label: "Payroll answers about every run", why: "A statement with payroll and no word for over a week may be a lost or cancelled run: the driver may be unpaid, and nothing else will say so.", limits: "Payroll's own records are not read; a run it cleared without telling the desk shows here until the status check finds it." },
 ];
 
 const META = new Map(MONEY_CHECKS.map((c) => [c.key, c]));
@@ -282,6 +287,18 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     factor.see(why == null, () => ({ id: i.id, label: i.number, detail: why!, href: invHref(i) }));
   }
 
-  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch")];
+  let payroll: MoneyCheck;
+  if (!input.payroll) payroll = notChecked("payroll_run_stuck", "Payroll runs were not read.");
+  else {
+    const t = new Tally();
+    const limit = NO_WORD_DAYS * 86_400_000;
+    for (const s of input.payroll.sent) {
+      const days = (input.payroll.now - s.sentAt - ((input.payroll.now - s.sentAt) % 86_400_000)) / 86_400_000;
+      t.see(input.payroll.now - s.sentAt <= limit, () => ({ id: s.id, label: s.number, detail: `${s.driver}: with payroll ${days} days with no word`, href: `/settlements/${s.id}` }));
+    }
+    payroll = t.out("payroll_run_stuck");
+  }
+
+  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll];
   return { checks, failed: checks.reduce((s, c) => s + c.failed, 0), notChecked: checks.filter((c) => c.state === "not_checked").length, truncated: input.truncated };
 }

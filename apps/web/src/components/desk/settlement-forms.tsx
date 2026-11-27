@@ -857,7 +857,7 @@ export function AllowWithoutTin({ id, number }: { id: string; number: string }) 
         title="Pay with no TIN on file?"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn dlg-foot-msg" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
               Cancel
             </button>

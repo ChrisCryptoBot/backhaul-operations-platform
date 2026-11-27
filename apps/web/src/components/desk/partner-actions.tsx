@@ -2,10 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import React from "react";
-import { connectPartnerAction, disconnectPartnerAction, factorInvoiceAction, factoringChargebackAction, factoringUpdateAction, importFuelAction, saveFuelCardAction, sendToPayrollAction, syncEldAction, vetCarrierAction } from "@/app/(desk)/actions";
+import { connectPartnerAction, disconnectPartnerAction, factorInvoiceAction, factoringChargebackAction, factoringUpdateAction, importFuelAction, saveFuelCardAction, markPaidBatchAction, sendToPayrollAction, syncEldAction, vetCarrierAction } from "@/app/(desk)/actions";
 import { usd } from "@/lib/desk-format";
 import { PROVIDERS } from "@/truelane/partners/contract";
 import { Modal } from "./kit/modal";
+import { DateInput } from "./date-input";
 import { ReadOnlyBanner } from "./kit/read-only";
 import { useToast } from "./kit/toast";
 import { useDraft } from "./kit/use-draft";
@@ -319,28 +320,46 @@ export function VetButton({ driverId, reason }: { driverId: string; reason: stri
 // ── Payroll ────────────────────────────────────────────────────────────────────────────────────
 
 /** Checkboxes for the ready statements and one button to send the ticked ones. */
-export function PayrollSend({ readyIds, reason, canAct = true, who }: { readyIds: string[]; reason: string | null; canAct?: boolean; who?: string }) {
-  const router = useRouter();
+export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { readyIds: string[]; reason: string | null; canAct?: boolean; who?: string; today: string }) {
   const toast = useToast();
+  // No refresh after an action here: each action revalidates /payroll and its answer carries the new page; a refresh on top races it (the page streams behind
+  // loading.tsx) and the answer is dropped, leaving the old rows on screen.
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [ticked, setTicked] = React.useState<string[]>([]);
+  // Kept across leaving the page and coming back (Payroll plan Phase 4, P-28), pruned to what can still be ticked: the ready ones, and any shown with a box here.
+  const [kept, setKept, draft] = useDraft<string[]>("payroll:ticked", []);
+  const [onPage, setOnPage] = React.useState<string[]>([]);
+  const ticked = React.useMemo(() => {
+    const can = new Set([...readyIds, ...onPage]);
+    return kept.filter((id) => can.has(id));
+  }, [kept, readyIds, onPage]);
+  const offPage = ticked.filter((id) => !onPage.includes(id)).length;
+  const [paying, setPaying] = React.useState(false);
+
+  // Which boxes this page shows, read after each render and stored only when it changed (a new array every time would render again, forever).
+  React.useEffect(() => {
+    const ids = Array.from(document.querySelectorAll<HTMLInputElement>("input[data-payroll]")).map((b) => b.value);
+    setOnPage((prev) => (prev.length === ids.length && prev.every((id, i) => id === ids[i]) ? prev : ids));
+  });
+  // The boxes follow the kept ticks (no state set here), and a box changed by hand changes only its own id.
+  React.useEffect(() => {
+    const set = new Set(ticked);
+    document.querySelectorAll<HTMLInputElement>("input[data-payroll]").forEach((b) => (b.checked = set.has(b.value)));
+  }, [ticked, onPage]);
   React.useEffect(() => {
     const box = (e: Event) => {
       const t = e.target as HTMLInputElement;
       if (!t.matches?.("input[data-payroll]")) return;
-      const onPage = Array.from(document.querySelectorAll<HTMLInputElement>("input[data-payroll]"));
-      const pageIds = new Set(onPage.map((i) => i.value));
-      const checkedOnPage = onPage.filter((i) => i.checked).map((i) => i.value);
-      setTicked((prev) => [...prev.filter((id) => !pageIds.has(id)), ...checkedOnPage]);
+      setKept((prev) => (t.checked ? [...prev.filter((id) => id !== t.value), t.value] : prev.filter((id) => id !== t.value)));
     };
     document.addEventListener("change", box);
     return () => document.removeEventListener("change", box);
-  }, []);
-  const pick = (all: boolean) => {
-    const chosen = new Set(all ? readyIds : []);
-    document.querySelectorAll<HTMLInputElement>("input[data-payroll]").forEach((i) => (i.checked = chosen.has(i.value)));
-    setTicked(all ? readyIds : []);
+  }, [setKept]);
+  const pagePick = () => setKept((prev) => [...new Set([...prev, ...onPage.filter((id) => readyIds.includes(id))])]);
+  const allPick = () => setKept((prev) => [...new Set([...prev, ...readyIds])]);
+  const clear = () => {
+    setKept([]);
+    draft.saved();
   };
 
   if (!canAct) return <ReadOnlyBanner who={who ?? "Accounting or Admin"} what="payroll" />;
@@ -366,38 +385,143 @@ export function PayrollSend({ readyIds, reason, canAct = true, who }: { readyIds
           : `${out.sent} ${out.sent === 1 ? "statement" : "statements"} sent (reference ${out.reference}).`,
         tone: out.refusedNote ? "plain" : "ok"
       });
-      document.querySelectorAll<HTMLInputElement>("input[data-payroll]").forEach((i) => (i.checked = false));
-      setTicked([]);
-      router.refresh();
+      clear();
     } finally {
       setBusy(false);
     }
   }
 
+  const n = ticked.length;
   return (
     <div className="t-bar">
-      <ReasonButton
-        hideReason
-        label={`Send ${ticked.length > 0 ? ticked.length : ""} to payroll`.replace("  ", " ")}
-        busyLabel="Sending…"
-        reason={reason ?? (ticked.length === 0 ? "Tick the statements to send." : null)}
-        busy={busy}
-        primary
-        onClick={() => void send()}
-      />
-      <button type="button" className="tl-btn ghost sm" onClick={() => pick(true)} disabled={busy || readyIds.length === 0}>
-        {readyIds.length >= 200 ? "Tick first 200 ready" : "Tick all ready"}
+      <ReasonButton hideReason label={`Send ${n > 0 ? n : ""} to payroll`.replace("  ", " ")} busyLabel="Sending…" reason={reason ?? (n === 0 ? "Tick the statements to send." : null)} busy={busy} primary onClick={() => void send()} />
+      {n > 0 ? (
+        <a className="tl-btn" href={`/export/payroll-import?ids=${ticked.join(",")}`} download>
+          Download for payroll
+        </a>
+      ) : (
+        <button type="button" className="tl-btn" disabled title="Tick the statements to download.">
+          Download for payroll
+        </button>
+      )}
+      <button type="button" className="tl-btn" disabled={busy || n === 0} onClick={() => setPaying(true)} title={n === 0 ? "Tick the statements you paid." : undefined}>
+        Mark {n > 0 ? `${n} ` : ""}paid
       </button>
-      <button type="button" className="tl-btn ghost sm" onClick={() => pick(false)} disabled={busy || ticked.length === 0}>
+      <button type="button" className="tl-btn ghost sm" onClick={pagePick} disabled={busy || !onPage.some((id) => readyIds.includes(id))}>
+        Tick page
+      </button>
+      <button type="button" className="tl-btn ghost sm" onClick={allPick} disabled={busy || readyIds.length === 0}>
+        Tick all ready ({readyIds.length}
+        {readyIds.length >= 200 ? ", first 200" : ""})
+      </button>
+      <button type="button" className="tl-btn ghost sm" onClick={clear} disabled={busy || n === 0}>
         Clear
       </button>
-      {reason || ticked.length === 0 ? <span className="tl-note">{reason ?? "Tick the statements to send."}</span> : null}
+      {n > 0 ? (
+        <span className="tl-note" data-ticked>
+          {n} ticked{offPage > 0 ? `, ${offPage} on other pages` : ""}
+        </span>
+      ) : reason ? (
+        <span className="tl-note">{reason}</span>
+      ) : (
+        <span className="tl-note">Tick the statements to send, download or mark paid.</span>
+      )}
       {error ? (
         <p className="tl-note warn" role="alert">
           {error}
         </p>
       ) : null}
+      <BatchPaid
+        open={paying}
+        ids={ticked}
+        today={today}
+        onClose={() => setPaying(false)}
+        onDone={(paid) => {
+          setPaying(false);
+          clear();
+          toast({ text: `${paid} ${paid === 1 ? "statement" : "statements"} marked paid.`, tone: "ok" });
+        }}
+      />
     </div>
+  );
+}
+
+const BATCH_METHODS = [
+  { key: "payroll_outside", label: "Through our payroll (outside the desk)" },
+  { key: "transfer", label: "Bank transfer / ACH" },
+  { key: "check", label: "Check" },
+  { key: "cash", label: "Cash" },
+  { key: "other", label: "Other" }
+] as const;
+
+/** Mark the ticked statements paid in one go (Payroll plan Phase 4): one day, one method, one reference. The server checks each statement and marks all or none. */
+function BatchPaid({ open, ids, today, onClose, onDone }: { open: boolean; ids: string[]; today: string; onClose: () => void; onDone: (paid: number) => void }) {
+  const [form, setForm, draft] = useDraft("payroll:batch-paid", { paidOn: today, method: "payroll_outside", reference: "" });
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const [message, setMessage] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  async function submit() {
+    if (busy) return;
+    setErrors({});
+    setMessage(null);
+    setBusy(true);
+    try {
+      const got = await tried(() => markPaidBatchAction(ids, form.paidOn, form.method, form.reference));
+      if (!got.ok) return setMessage(got.message);
+      if (!got.value.ok) {
+        setErrors(got.value.errors ?? {});
+        return setMessage(got.value.error ?? "That could not be recorded.");
+      }
+      draft.saved();
+      onDone(got.value.paid);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      open={open}
+      onClose={() => !busy && onClose()}
+      eyebrow="Payroll"
+      title={`Mark ${ids.length} ${ids.length === 1 ? "statement" : "statements"} paid?`}
+      footer={
+        <>
+          {message ? <span className="tl-note warn dlg-foot-msg" role="alert">{message}</span> : null}
+          <button type="button" className="tl-btn" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form="batch-paid-form" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined}>
+            {busy ? "Saving…" : "Record payout"}
+          </button>
+        </>
+      }>
+      <form id="batch-paid-form" className="dlg-form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <p className="tl-note">Record the run you paid outside the desk. Every statement is checked first; if one cannot be marked, none are. Company drivers (W-2) can only be marked paid through your payroll.</p>
+        <div className="dlg-two">
+          <label className="tl-field">
+            Paid on
+            <DateInput type="date" value={form.paidOn} onChange={(e) => setForm((f) => ({ ...f, paidOn: e.target.value }))} />
+            {errors.paidOn ? <span className="th-hint warn">{errors.paidOn}</span> : null}
+          </label>
+          <label className="tl-field">
+            Payment method
+            <select value={form.method} onChange={(e) => setForm((f) => ({ ...f, method: e.target.value }))}>
+              {BATCH_METHODS.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            {errors.method ? <span className="th-hint warn">{errors.method}</span> : null}
+          </label>
+        </div>
+        <label className="tl-field">
+          {form.method === "payroll_outside" ? "Payroll run or check number" : "Reference (optional)"}
+          <input value={form.reference} onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))} autoComplete="off" maxLength={80} />
+          {errors.reference ? <span className="th-hint warn">{errors.reference}</span> : null}
+        </label>
+      </form>
+    </Modal>
   );
 }
 

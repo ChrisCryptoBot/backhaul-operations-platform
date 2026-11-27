@@ -669,6 +669,63 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   return { ok: true, id };
 }
 
+export type BatchPaidResult = { ok: true; paid: number } | { ok: false; error?: string; errors?: Record<string, string> };
+/** At most this many statements are marked paid in one go (the payroll page's batch). */
+export const PAID_BATCH_MAX = 200;
+
+/**
+ * Mark a batch of statements paid at once (Payroll plan Phase 4, P-9): the weekly run paid outside the desk, recorded with one check date, method and run reference.
+ * The same rules as one at a time (rule E for company drivers, the no-TIN hold, nothing sent or paid already), checked for every statement first; then all of them
+ * are marked in one step that only succeeds if none was paid or sent by someone else meanwhile, so the batch is all or nothing. One audit event per statement (found
+ * on its history) and one for the batch.
+ */
+export async function markPaidBatch(statementIds: string[], input: { paidOn: string; method: string; reference?: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, who = ""): Promise<BatchPaidResult> {
+  const ids = [...new Set(statementIds.filter((i) => typeof i === "string"))];
+  if (ids.length < 1 || ids.length > PAID_BATCH_MAX) return { ok: false, error: `Pick one to ${PAID_BATCH_MAX} statements.` };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) return { ok: false, errors: { paidOn: "Pick the day the drivers were paid." } };
+  if (input.paidOn > ymd(new Date(now.getTime() + 24 * 3_600_000))) return { ok: false, errors: { paidOn: "That day has not come yet." } };
+  if (!(STATEMENT_PAID_METHODS as readonly string[]).includes(input.method)) return { ok: false, errors: { method: "Pick how the drivers were paid." } };
+  const reference = (input.reference ?? "").trim();
+  const outside = input.method === PAID_OUTSIDE_PAYROLL;
+  if (outside && reference === "") return { ok: false, errors: { reference: "The payroll run or check number, so the books can find it." } };
+  if (reference.length > 80) return { ok: false, errors: { reference: "That reference is too long (80 characters at most)." } };
+  const al = await allowedFor(workspaceId, allowed);
+  const rows = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, ...driverIn(al) }, include: { driver: true } });
+  if (rows.length !== ids.length) return { ok: false, error: "A statement in the batch does not exist." };
+  const types = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
+  const paidDay = new Date(`${input.paidOn}T17:00:00Z`);
+  const held = await tinBlocks(workspaceId, rows, paidDay);
+  for (const s of rows) {
+    const name = `${s.number} (${s.driver.name})`;
+    if (s.status !== "final") return { ok: false, error: `${name} is not finalized.` };
+    const st = payrollStateOf(s, now);
+    if (st === "paid") return { ok: false, error: `${name} was already marked paid.` };
+    if (st !== "none") return { ok: false, error: `${name} is with payroll, so the driver is being paid on it there.` };
+    if ((s.workerType ?? types.get(s.driverId)) === "employee" && !outside) return { ok: false, errors: { method: `${name} is a company driver (W-2): their pay goes only through payroll. Mark the batch paid through your payroll, or leave them out.` } };
+    const h = held.get(s.id);
+    if (h) return { ok: false, error: `${name}: ${tinBlockText(h)}` };
+  }
+  const total = rows.reduce((sum, s) => sum.plus(new Prisma.Decimal(numOrNull(s.total) ?? 0)), new Prisma.Decimal(0)).toNumber();
+  const how = outside ? `through payroll (run ${reference})` : `by ${input.method}${reference ? ` (${reference})` : ""}`;
+  const done = await prisma.$transaction(async (tx) => {
+    const out = await tx.settlement.updateMany({
+      where: { id: { in: ids }, workspaceId, status: "final", payrollSentAt: null, paidAt: null },
+      data: { paidAt: paidDay, paidMethod: input.method, ...(outside ? { payrollReference: reference } : {}) }
+    });
+    if (out.count !== ids.length) throw new PaidAlready();
+    for (const s of rows) {
+      await recordAudit({ entity: "settlement", entityId: s.id, action: "statement_paid", summary: `${s.number} paid to ${s.driver.name} ${how} on ${input.paidOn}: ${money(numOrNull(s.total) ?? 0)} (batch of ${ids.length})`, before: { Paid: null }, after: { Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(numOrNull(s.total) ?? 0) }, at: now, workspaceId }, tx);
+    }
+    await recordAudit({ entity: "settlement", action: "statement_paid", summary: `${ids.length} ${ids.length === 1 ? "statement" : "statements"} (${money(total)}) marked paid ${how} on ${input.paidOn}${who ? ` by ${who}` : ""}: ${rows.map((s) => s.number).join(", ")}`, before: null, after: { Statements: String(ids.length), Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(total) }, at: now, workspaceId }, tx);
+    return true;
+  }).catch((e) => {
+    if (e instanceof PaidAlready) return false;
+    throw e;
+  });
+  if (!done) return { ok: false, error: "A statement in the batch was just paid or sent to payroll by someone else. Reload the page." };
+  return { ok: true, paid: ids.length };
+}
+
 class PaidAlready extends Error {
   constructor() {
     super("statement already sent to payroll");
@@ -732,6 +789,8 @@ export type SettlementView = {
   paidMethod: string | null;
   payrollSentAt: string | null;
   payrollReference: string | null;
+  /** When payroll last refused it (the phone then says "Payment delayed"); cleared when it is sent again. */
+  payrollRejectedAt: string | null;
   /** W-2 or 1099: frozen on a finalized statement; a draft (or a statement from before that column) shows the driver's resolved pay arrangement. */
   workerType: "employee" | "contractor";
   /** An admin allowed paying it with no TIN on file (Payroll plan Phase 3): when, who and why. */
@@ -757,6 +816,7 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     paidMethod: s.paidMethod,
     payrollSentAt: s.payrollSentAt?.toISOString() ?? null,
     payrollReference: s.payrollReference,
+    payrollRejectedAt: s.payrollRejectedAt?.toISOString() ?? null,
     workerType: (s.workerType === "employee" || s.workerType === "contractor" ? s.workerType : ((await resolvedWorkerType(workspaceId, s.driverId)) ?? "employee")) as "employee" | "contractor",
     tinOverride: s.tinOverrideAt ? { at: s.tinOverrideAt.toISOString(), by: s.tinOverrideBy, reason: s.tinOverrideReason } : null,
     version: s.updatedAt.toISOString()

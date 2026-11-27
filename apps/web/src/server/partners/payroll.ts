@@ -2,6 +2,7 @@ import { terminalFilter, type Terminals } from "@/lib/scope";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { toCsv } from "@/lib/csv";
 import { recordAudit } from "@/server/tl/audit";
 import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
@@ -9,7 +10,7 @@ import { allowedFor } from "@/server/tl/scope";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { payrollParts } from "@/lib/settlement";
-import { PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, isPayrollInternalRef, payrollStateOf, type PayrollState } from "@/lib/statement-pay";
+import { LATE_DAYS, NO_WORD_DAYS, PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, daysWithPayroll, isPayrollInternalRef, payrollStateOf, unpaidAge, type AgeTone, type PayrollState } from "@/lib/statement-pay";
 import { callPartner, partnerState, providerName } from "./call";
 import { applyPayrollPaid, applyPayrollRejected } from "./events";
 import { checkMoneyMoving } from "./gates";
@@ -46,7 +47,15 @@ export type PayrollRow = {
   rejectReason: string | null;
   /** What keeps it from being sent now, in words, or null when it is ready. */
   notReady: string | null;
+  /** Payroll plan Phase 4 (Q6): whole days unpaid since finalized, and whether that is late (W-2 at 7, contractor amber at 10 and late at 14); null once sent or paid. */
+  age: { days: number; tone: AgeTone } | null;
+  /** Whole days with payroll and no word (sent, or sent with no answer), and whether that is past NO_WORD_DAYS. */
+  withPayrollDays: number | null;
+  noWord: boolean;
 };
+
+export type PayrollFilter = "ready" | "sent" | "paid" | "all";
+export type PayrollQuery = { page?: number; filter?: PayrollFilter; terminal?: Terminals; now?: Date; q?: string; worker?: "employee" | "contractor" | null; from?: string | null; to?: string | null };
 
 export const PAYROLL_PAGE = 50;
 export const PAYROLL_MAX_BATCH = 200;
@@ -73,39 +82,63 @@ const readiness = (
 };
 
 /** Final statements, newest first, a page at a time, with whether each is ready to go. */
-export async function listPayroll(opts: { page?: number; filter?: "ready" | "sent" | "all"; terminal?: Terminals; now?: Date } = {}, workspaceId = currentWorkspaceId()) {
+export async function listPayroll(opts: PayrollQuery = {}, workspaceId = currentWorkspaceId()) {
   const page = Math.max(1, opts.page ?? 1);
   const now = opts.now ?? new Date();
   const terminalDriver = opts.terminal != null ? { terminal: terminalFilter(opts.terminal) } : {};
   const baseFinal = { workspaceId, status: "final" as const, ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}) };
-  // Unconfirmed and stale claims stay in Sent (never Ready) until lookup or an admin resolves them.
-  const unsentWhere = { payrollSentAt: null };
+  // Unconfirmed and stale claims stay in Sent (never Ready) until lookup or an admin resolves them. Not sent leaves out what was paid outside payroll (Phase 4, P-11):
+  // those have their own tab, so a real "driver not set up" is never buried under every check ever written.
+  const unsentWhere = { payrollSentAt: null, paidAt: null };
+  const paidOutsideWhere = { payrollSentAt: null, paidAt: { not: null } };
   const sentWhere = { payrollSentAt: { not: null } };
-  const where = { ...baseFinal, ...(opts.filter === "sent" ? sentWhere : opts.filter === "ready" ? unsentWhere : {}) };
+  // The table's own search and filters (Phase 4, P-32), on the server so a statement on page 3 is found: number or driver, worker type frozen on it, period.
+  const q = (opts.q ?? "").trim().slice(0, 80);
+  const day = (v: string | null | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00Z`) : null);
+  const from = day(opts.from);
+  const to = day(opts.to);
+  const narrow: Prisma.SettlementWhereInput[] = [
+    ...(q ? [{ OR: [{ number: { contains: q, mode: "insensitive" as const } }, { driver: { name: { contains: q, mode: "insensitive" as const } } }] }] : []),
+    ...(opts.worker ? [{ workerType: opts.worker }] : []),
+    ...(from ? [{ periodEnd: { gte: from } }] : []),
+    ...(to ? [{ periodStart: { lte: to } }] : [])
+  ];
+  const tab = opts.filter === "sent" ? sentWhere : opts.filter === "ready" ? unsentWhere : opts.filter === "paid" ? paidOutsideWhere : {};
+  const where: Prisma.SettlementWhereInput = { ...baseFinal, ...tab, ...(narrow.length > 0 ? { AND: narrow } : {}) };
   // Ready candidates from DB; lines with wagesCents < 0 are filtered below.
   const readyWhere = {
     workspaceId,
     status: "final" as const,
-    paidAt: null,
     total: { gt: 0 },
     ...unsentWhere,
     driver: { payrollEmployeeId: { not: null }, ...terminalDriver }
   };
 
-  const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state] = await Promise.all([
+  const lateCut = (days: number) => new Date(now.getTime() - days * 86_400_000);
+  const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state, paidOutside, lateEmployees, lateContractors, oldestUnpaid, stuck, conn] = await Promise.all([
     prisma.settlement.findMany({ where, include: { driver: true, lineRows: { select: { kind: true, amount: true } } }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
     prisma.settlement.count({ where }),
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere } }),
     prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere } }),
-    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, driverId: true, workerType: true, tinOverrideAt: true, lineRows: { select: { kind: true, amount: true } } } }),
+    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, driverId: true, workerType: true, tinOverrideAt: true, payrollRejectedAt: true, driver: { select: { updatedAt: true } }, lineRows: { select: { kind: true, amount: true } } } }),
     opts.terminal ? prisma.settlement.count({ where: { workspaceId, status: "final" } }) : Promise.resolve(0),
-    partnerState("payroll", null, workspaceId)
+    partnerState("payroll", null, workspaceId),
+    prisma.settlement.count({ where: { ...baseFinal, ...paidOutsideWhere } }),
+    // Late (Phase 4, Q6): a company driver's statement at 7 days, a contractor's at 14, counted from when it was finalized.
+    prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere, workerType: "employee", finalizedAt: { lt: lateCut(LATE_DAYS.employee) } } }),
+    prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere, OR: [{ workerType: "contractor" }, { workerType: null }], finalizedAt: { lt: lateCut(LATE_DAYS.contractor) } } }),
+    prisma.settlement.findFirst({ where: { ...baseFinal, ...unsentWhere, finalizedAt: { not: null } }, orderBy: [{ finalizedAt: "asc" }, { id: "asc" }], select: { finalizedAt: true } }),
+    // With payroll and no word for longer than NO_WORD_DAYS (Phase 4, P-13): the run may be lost.
+    prisma.settlement.count({ where: { ...baseFinal, ...sentWhere, paidAt: null, payrollSentAt: { lt: lateCut(NO_WORD_DAYS) } } }),
+    prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "payroll", status: "connected" }, select: { failures: true, lastError: true } })
   ]);
   // Held for a missing TIN at the 1099 threshold (Payroll plan Phase 3): not ready, and said why on its row.
   const held = await tinBlocks(workspaceId, [...candidateReadyRows, ...rows.filter((s) => !s.paidAt && !s.payrollSentAt)], now);
   const readyIds = candidateReadyRows
     .filter((r) => r.lineRows.length === 0 || payrollParts(r.lineRows.map((l) => ({ kind: l.kind, amount: num(l.amount) }))).wagesCents >= 0)
     .filter((r) => !held.has(r.id))
+    // Refused by payroll and nothing changed on the driver since (Phase 4, P-21): not in "Tick all ready". It can still be ticked on its own.
+    .filter((r) => !r.payrollRejectedAt || r.driver.updatedAt.getTime() > r.payrollRejectedAt.getTime())
     .map((r) => r.id);
   const blockedReadyCount = candidateReadyRows.length - readyIds.length;
   const ready = Math.max(0, candidateReadyRows.length < PAYROLL_MAX_BATCH ? readyIds.length : (await prisma.settlement.count({ where: readyWhere })) - blockedReadyCount);
@@ -140,11 +173,31 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
       paidMethod: s.paidMethod,
       rejectedAt: s.payrollRejectedAt,
       rejectReason: s.payrollRejectReason,
+      age: pState === "none" ? unpaidAge(s.finalizedAt, now, s.workerType ?? workerTypes.get(s.driverId) ?? null) : null,
+      withPayrollDays: pState === "sent" || pState === "unconfirmed" ? daysWithPayroll(s.payrollSentAt, now) : null,
+      noWord: (pState === "sent" || pState === "unconfirmed") && (daysWithPayroll(s.payrollSentAt, now) ?? 0) > NO_WORD_DAYS,
       notReady: readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents, tinHeld: held.has(s.id) ? tinBlockText(held.get(s.id)!) : null }, now)
     };
   });
-  const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent)) : 0;
-  return { rows: list, readyIds, hiddenByTerminal, total, page, pageSize: PAYROLL_PAGE, sent, unsent, ready, state, notSetUp: { count: notSetUpCount, drivers: notSetUp } };
+  const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent + paidOutside)) : 0;
+  return {
+    rows: list,
+    readyIds,
+    hiddenByTerminal,
+    total,
+    page,
+    pageSize: PAYROLL_PAGE,
+    sent,
+    unsent,
+    paidOutside,
+    ready,
+    state,
+    notSetUp: { count: notSetUpCount, drivers: notSetUp },
+    late: lateEmployees + lateContractors,
+    oldestUnpaidDays: oldestUnpaid?.finalizedAt ? unpaidAge(oldestUnpaid.finalizedAt, now, null)!.days : null,
+    stuck,
+    pollFailures: conn?.failures ?? 0
+  };
 }
 
 export type SendResult = { ok: true; sent: number; reference: string; refused?: number; refusedNote?: string } | { ok: false; error: string; code?: string };
@@ -589,3 +642,45 @@ export async function resolvePayrollStatus(
 }
 
 export { partnerState };
+
+// ── Pay outside the desk (Payroll plan Phase 4, P-9) ───────────────────────────────────────────
+
+export const PAYROLL_IMPORT_HEADER = ["Statement", "Driver", "Legal name", "Worker type", "Payroll id", "Period start", "Period end", "Wages", "Money back", "Other", "Total", "Hours (hourly loads)", "Finalized"];
+
+/**
+ * The ticked statements as one standard payroll file (Q2: one clean CSV until a carrier sends its own system's layout): who, the payroll id and worker type, the period,
+ * and the total in its parts (wages, money back, everything else), with the hours typed on hourly loads (Q5: the only hours the desk has). Held to the person's terminals.
+ */
+export async function payrollImportCsv(statementIds: string[], workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<string | null> {
+  const ids = [...new Set(statementIds)].slice(0, PAYROLL_MAX_BATCH);
+  if (ids.length === 0) return null;
+  const al = await allowedFor(workspaceId, allowed);
+  const rows = await prisma.settlement.findMany({
+    where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) },
+    include: { driver: { select: { name: true, legalName: true, payrollEmployeeId: true } }, lineRows: { select: { kind: true, amount: true, payKind: true, hours: true } } },
+    orderBy: [{ driver: { name: "asc" } }, { number: "asc" }]
+  });
+  const types = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
+  const two = (c: number) => new Prisma.Decimal(c).div(100).toDecimalPlaces(2).toNumber();
+  const out = rows.map((s) => {
+    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })));
+    const hours = s.lineRows.filter((r) => r.payKind === "hourly" && r.hours != null).reduce((sum, r) => sum.plus(new Prisma.Decimal(r.hours!)), new Prisma.Decimal(0));
+    const wt = s.workerType ?? types.get(s.driverId) ?? null;
+    return [
+      s.number,
+      s.driver.name,
+      s.driver.legalName?.trim() || null,
+      wt === "employee" ? "Employee (W-2)" : wt === "contractor" ? "Contractor (1099)" : null,
+      s.driver.payrollEmployeeId,
+      ymd(s.periodStart),
+      ymd(s.periodEnd),
+      two(p.wagesCents),
+      two(p.reimbursementCents),
+      two(p.otherCents),
+      num(s.total),
+      hours.isZero() ? null : hours.toDecimalPlaces(2).toNumber(),
+      s.finalizedAt ? ymd(s.finalizedAt) : null
+    ];
+  });
+  return toCsv(PAYROLL_IMPORT_HEADER, out);
+}

@@ -127,7 +127,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
-import { discardSettlement, finalizeSettlement, markSettlementPaid, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
+import { discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
@@ -1871,6 +1871,17 @@ export async function vetCarrierAction(driverId: string): Promise<VetResult> {
   await requireCan("dispatch");
   const out = await vetDriverCarrier(driverId);
   if (out.ok) refreshFleet();
+  return out;
+}
+
+/** Mark the ticked statements paid at once (Payroll plan Phase 4): the run paid outside the desk, with one date, method and reference. All or nothing; audited. */
+export async function markPaidBatchAction(statementIds: string[], paidOn: string, method: string, reference?: string): Promise<BatchPaidResult> {
+  const me = await requireCan("payout");
+  const out = await markPaidBatch(Array.isArray(statementIds) ? statementIds : [], { paidOn: String(paidOn ?? ""), method: String(method ?? ""), reference: typeof reference === "string" ? reference : undefined }, new Date(), currentWorkspaceId(), undefined, me.name || me.email || "");
+  if (out.ok) {
+    refreshSettlements();
+    revalidatePath("/payroll", "layout");
+  }
   return out;
 }
 

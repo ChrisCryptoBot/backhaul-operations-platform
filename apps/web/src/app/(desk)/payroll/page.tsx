@@ -14,6 +14,12 @@ import { periodText } from "@/lib/settlement";
 import { payrollStateOf } from "@/lib/statement-pay";
 import { listPayroll, PAYROLL_PAGE, WORKER_TYPES } from "@/server/partners/payroll";
 import { checkAccess, requirePage } from "@/server/tl/access";
+import { LiveForm } from "@/components/desk/live-form";
+import { DateInput } from "@/components/desk/date-input";
+import { toCentralLocal } from "@/lib/zoned";
+import { workspaceTimezone } from "@/server/tl/zone";
+import { currentWorkspaceId } from "@/server/tl/workspace";
+import { NO_WORD_DAYS } from "@/lib/statement-pay";
 import { currentTerminal } from "@/server/tl/terminal";
 
 export const metadata = { title: "Payroll · TrueLane" };
@@ -30,28 +36,40 @@ const BASE_COLUMNS: Column[] = [
   { key: "state", label: "Payroll", max: 380 }
 ];
 
-type Params = { page?: string; show?: string };
+type Params = { page?: string; show?: string; q?: string; worker?: string; from?: string; to?: string };
 
 /** Driver pay going to the payroll company: the finalized statements, who is set up there, and one button to send what is ready. Gross pay only. */
 export default async function PayrollPage({ searchParams }: { searchParams?: Params }) {
   await requirePage("billing_details");
-  const show = searchParams?.show === "sent" ? "sent" : searchParams?.show === "all" ? "all" : "ready";
+  const show = searchParams?.show === "sent" ? "sent" : searchParams?.show === "all" ? "all" : searchParams?.show === "paid" ? "paid" : "ready";
   const terminal = await currentTerminal();
-  const [data, access] = await Promise.all([
-    listPayroll({ page: asPage(searchParams?.page), filter: show, terminal }),
-    checkAccess("read")
+  // The table's own search and filters (Phase 4), on the server.
+  const q = (searchParams?.q ?? "").trim();
+  const worker = searchParams?.worker === "employee" || searchParams?.worker === "contractor" ? searchParams.worker : null;
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(searchParams?.from ?? "") ? searchParams!.from! : "";
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(searchParams?.to ?? "") ? searchParams!.to! : "";
+  const filtered = !!(q || worker || from || to);
+  const [data, access, zone] = await Promise.all([
+    listPayroll({ page: asPage(searchParams?.page), filter: show, terminal, q, worker, from, to }),
+    checkAccess("read"),
+    workspaceTimezone(currentWorkspaceId())
   ]);
+  const today = toCentralLocal(Date.now(), zone).slice(0, 10);
   const me = access.ok ? access.identity : null;
   const canPayout = !!me && can(me.role, me.grants, "payout");
   const columns = canPayout ? [PICK_COLUMN, ...BASE_COLUMNS] : BASE_COLUMNS;
 
-  const href = (p: { show?: string; page?: number }) => {
+  const href = (h: { show?: string; page?: number }) => {
     const u = new URLSearchParams();
-    const s = p.show ?? show;
+    const s = h.show ?? show;
     if (s !== "ready") u.set("show", s);
-    if (p.page && p.page > 1) u.set("page", String(p.page));
-    const q = u.toString();
-    return q ? `/payroll?${q}` : "/payroll";
+    if (q) u.set("q", q);
+    if (worker) u.set("worker", worker);
+    if (from) u.set("from", from);
+    if (to) u.set("to", to);
+    if (h.page && h.page > 1) u.set("page", String(h.page));
+    const qs = u.toString();
+    return qs ? `/payroll?${qs}` : "/payroll";
   };
 
   // Dates on a statement are calendar days, kept as midnight UTC: read as that, not shifted back a day into the evening before.
@@ -106,8 +124,8 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
             Sent, no answer yet · {dayYear(r.sentAt)}
           </span>
         ) : r.payrollState === "sent" && r.sentAt ? (
-          <span className="t-st say" data-tone="warn" title="Sent to the payroll company; its run has not cleared yet">
-            With payroll, sent {dayYear(r.sentAt)}
+          <span className="t-st say" data-tone={r.noWord ? "bad" : "warn"} title={r.noWord ? `No word from payroll in ${r.withPayrollDays} days: check the run with them, or an admin can resolve it on the statement.` : "Sent to the payroll company; its run has not cleared yet"}>
+            {r.noWord ? `No word from payroll in ${r.withPayrollDays} days` : `With payroll, sent ${dayYear(r.sentAt)}`}
             {r.reference ? ` · ${r.reference}` : ""}
           </span>
         ) : r.rejectedAt && !r.sentAt ? (
@@ -119,8 +137,8 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
             {r.notReady}
           </span>
         ) : (
-          <span className="t-st say" data-tone="info">
-            Ready
+          <span className="t-st say" data-tone={r.age?.tone === "late" ? "bad" : r.age?.tone === "amber" ? "warn" : "info"} title={r.age ? `Finalized ${r.age.days} ${r.age.days === 1 ? "day" : "days"} ago` : undefined}>
+            Ready{r.age && r.age.days > 0 ? ` · unpaid ${r.age.days} ${r.age.days === 1 ? "day" : "days"}${r.age.tone === "late" ? ", late" : ""}` : ""}
           </span>
         )
     }
@@ -135,7 +153,7 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
           </Link>
         </CanGate>
         <a className="tl-btn" href="/export/settlements?status=final">
-          Export CSV
+          All statements CSV
         </a>
       </PageHead>
       {terminal && data.hiddenByTerminal > 0 ? (
@@ -155,18 +173,66 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
           {data.notSetUp.count > data.notSetUp.drivers.length ? `, and ${data.notSetUp.count - data.notSetUp.drivers.length} more` : ""}. Set it on their Payroll and tax card.
         </p>
       ) : null}
+      {data.stuck > 0 || data.pollFailures > 1 ? (
+        <p className="tl-note warn t-lede" role="note" data-payroll-stuck>
+          {data.stuck > 0 ? `${data.stuck} ${data.stuck === 1 ? "statement has" : "statements have"} had no word from payroll in over ${NO_WORD_DAYS} days: check those runs with the payroll company. ` : ""}
+          {data.pollFailures > 1 ? `The payroll status check has failed ${data.pollFailures} times in a row.` : ""}
+        </p>
+      ) : null}
       <div className="tl-grid cols-4">
         <Stat label="Ready to send" value={String(data.ready)} sub="set up with payroll, not sent" />
         <Stat
           label="Waiting on something"
-          value={String(data.unsent - data.ready)}
-          sub="driver not set up, paid by hand, or nothing owed"
+          value={String(Math.max(0, data.unsent - data.ready))}
+          sub="not set up, no TIN, nothing owed, or refused"
           tone={data.unsent - data.ready > 0 ? "warn" : undefined}
         />
-        <Stat label="Sent" value={String(data.sent)} />
+        <Stat
+          label="Unpaid, oldest"
+          value={data.oldestUnpaidDays == null ? "—" : `${data.oldestUnpaidDays} ${data.oldestUnpaidDays === 1 ? "day" : "days"}`}
+          sub={data.late > 0 ? `${data.late} late (W-2 at 7 days, contractors at 14)` : "none late"}
+          tone={data.late > 0 ? "bad" : undefined}
+        />
+        <Stat label="Sent" value={String(data.sent)} sub={`${data.paidOutside} paid outside payroll`} />
       </div>
-      <Tabs active={show} label="Which statements" hrefFor={(k) => href({ show: k, page: 1 })} items={[{ key: "ready", label: "Not sent" }, { key: "sent", label: "Sent" }, { key: "all", label: "All" }]} />
-      <PayrollSend readyIds={data.readyIds} reason={data.state.reason} canAct={canPayout} who={whoCan("payout")} />
+      <Tabs
+        active={show}
+        label="Which statements"
+        hrefFor={(k) => href({ show: k, page: 1 })}
+        items={[
+          { key: "ready", label: "Not sent" },
+          { key: "sent", label: "Sent" },
+          { key: "paid", label: "Paid outside payroll" },
+          { key: "all", label: "All" }
+        ]}
+      />
+      <div className="dt-toolbar">
+        <LiveForm path="/payroll" label="Filter the statements" className="audit-filters">
+          {show !== "ready" ? <input type="hidden" name="show" value={show} /> : null}
+          <input type="search" name="q" defaultValue={q} placeholder="Statement or driver…" aria-label="Search statements" autoComplete="off" className="audit-q" />
+          <select name="worker" defaultValue={worker ?? ""} aria-label="Worker type">
+            <option value="">Every worker type</option>
+            <option value="employee">Employees (W-2)</option>
+            <option value="contractor">Contractors (1099)</option>
+          </select>
+          <label className="audit-day">
+            <span>From</span>
+            <DateInput type="date" name="from" defaultValue={from} aria-label="Period from" />
+          </label>
+          <label className="audit-day">
+            <span>To</span>
+            <DateInput type="date" name="to" defaultValue={to} aria-label="Period to" />
+          </label>
+          {filtered ? (
+            <Link href={show !== "ready" ? `/payroll?show=${show}` : "/payroll"} className="tl-btn ghost sm" replace>
+              Clear
+            </Link>
+          ) : null}
+        </LiveForm>
+        <span className="dt-spacer" />
+        <span className="dt-count">{data.total} {data.total === 1 ? "statement" : "statements"}</span>
+      </div>
+      <PayrollSend readyIds={data.readyIds} reason={data.state.reason} canAct={canPayout} who={whoCan("payout")} today={today} />
       <div>
         <DataTable
           id="payroll-table"

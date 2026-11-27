@@ -23,6 +23,11 @@ export async function GET(req: Request, { params }: { params: { kind: string } }
     const noTax = await guardRoute("billing_details");
     if (noTax) return noTax;
   }
+  // The payroll file names who is paid what and their payroll ids: someone who can pay drivers (Payroll plan Phase 4).
+  if (params.kind === "payroll-import") {
+    const noPay = await guardRoute("payout");
+    if (noPay) return noPay;
+  }
   const out = await buildExport(params.kind, Object.fromEntries(new URL(req.url).searchParams.entries()));
   if (!out) return new Response("There is no export by that name.", { status: 404 });
   return new Response(out.csv, {

@@ -56,3 +56,33 @@ export function statementPayBadge(s: { paidAt: Date | string | null; paidMethod:
   if (state === "sent" && s.payrollSentAt) return { label: "With payroll", tone: "warn", detail: `sent ${day(s.payrollSentAt)}${externalRef ? `, run ${externalRef}` : ""}, not cleared yet` };
   return null;
 }
+
+/**
+ * How long a finalized statement has gone unpaid, and whether that is late (Payroll plan Phase 4, Q6): a company driver (W-2) is late at 7 days; a contractor is
+ * amber from day 10 and late at day 14, before the 15 days a lessor has under 49 CFR 376.12(f). Whole days since it was finalized.
+ */
+export const LATE_DAYS = { employee: 7, contractor: 14 } as const;
+export const AMBER_DAYS_CONTRACTOR = 10;
+/** A run payroll has said nothing about for longer than this reads as stuck. */
+export const NO_WORD_DAYS = 7;
+
+export type AgeTone = "late" | "amber" | null;
+
+const DAY_MS = 86_400_000;
+/** Whole days from one moment to the next, never below zero (whole by remainder, as clockBucket does: no Math rounding in money code). */
+const wholeDays = (fromMs: number, toMs: number): number => {
+  const diff = toMs > fromMs ? toMs - fromMs : 0;
+  return (diff - (diff % DAY_MS)) / DAY_MS;
+};
+
+export function unpaidAge(finalizedAt: Date | string | null, now: Date | number, workerType: string | null): { days: number; tone: AgeTone } | null {
+  if (!finalizedAt) return null;
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  const days = wholeDays(new Date(finalizedAt).getTime(), nowMs);
+  if (workerType === "employee") return { days, tone: days >= LATE_DAYS.employee ? "late" : null };
+  return { days, tone: days >= LATE_DAYS.contractor ? "late" : days >= AMBER_DAYS_CONTRACTOR ? "amber" : null };
+}
+
+/** Whole days since a statement went to payroll, when payroll has said nothing (still sent, or sent with no answer). */
+export const daysWithPayroll = (sentAt: Date | string | null, now: Date | number): number | null =>
+  sentAt ? wholeDays(new Date(sentAt).getTime(), typeof now === "number" ? now : now.getTime()) : null;

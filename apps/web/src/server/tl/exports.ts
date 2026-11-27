@@ -39,6 +39,7 @@ import { notQuote } from "@/lib/quote-status";
 import { listSettlements } from "./settlement";
 import { DEDUCTION_ROW_LABEL } from "@/lib/deductions";
 import { contractor1099, form1099Csv } from "./form1099";
+import { payrollImportCsv } from "@/server/partners/payroll";
 import { currentTerminal } from "./terminal";
 import { checkAccess } from "./access";
 import { currentAllowed } from "./scope";
@@ -53,7 +54,7 @@ export const MAX_EXPORT_ROWS = 25_000;
  * The CSV files the desk offers. Each is built from the same functions the screen uses (the Loads filter, the KPI engine),
  * so a file always matches what was on screen when it was asked for. Dates are the Central calendar date.
  */
-export const EXPORT_KINDS = ["loads", "invoices", "settlements", "settlement-lines", "audit", "trailers", "kpi-drivers", "kpi-lanes", "kpi-brokers", "kpi-weeks", "kpi-trucks", "kpi-cash", "leaks", "leaks-weeks", "leaks-items", "data-health", "data-health-checks", "quote-decisions", "fuel", "ifta", "ifta-audit", "contractor-1099"] as const;
+export const EXPORT_KINDS = ["loads", "invoices", "settlements", "settlement-lines", "audit", "trailers", "kpi-drivers", "kpi-lanes", "kpi-brokers", "kpi-weeks", "kpi-trucks", "kpi-cash", "leaks", "leaks-weeks", "leaks-items", "data-health", "data-health-checks", "quote-decisions", "fuel", "ifta", "ifta-audit", "contractor-1099", "payroll-import"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 type Query = Record<string, string | string[] | undefined>;
@@ -76,6 +77,13 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
   const ymd = (d: Date | null | undefined) => ymdIn(d, tz);
   const day = ymd(now)!;
   const name = (part: string) => `truelane-desk-${part}-${day}.csv`;
+
+  if (kind === "payroll-import") {
+    // The ticked statements as one payroll file (Payroll plan Phase 4). The route lets only someone who can pay drivers ask.
+    const ids = (first(query.ids) ?? "").split(",").map((i) => i.trim()).filter(Boolean);
+    const csv = await payrollImportCsv(ids);
+    return csv == null ? null : { filename: name("payroll"), csv };
+  }
 
   if (kind === "quote-decisions") {
     const scope = await reportScope();

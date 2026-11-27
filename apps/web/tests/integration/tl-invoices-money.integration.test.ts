@@ -168,7 +168,8 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
     await mk("paid", { paidAt: NOW, paidMethod: "check" }, { payArrangement: "contractor", payrollEmployeeId: "E2" });
     await mk("zero", { total: 0 }, { payArrangement: "contractor", payrollEmployeeId: "E3" });
     const p = await listPayroll({ filter: "all" }, W);
-    expect([p.unsent, p.ready]).toEqual([4, 1]);
+    // Payroll plan Phase 4 (P-11): a statement paid by hand is not "waiting" for payroll; it is counted apart, as paid outside payroll.
+    expect([p.unsent, p.ready, p.paidOutside]).toEqual([3, 1, 1]);
     const dates = p.rows.find((r) => r.number === "ST-IM-ok")!;
     expect(dates.periodStart.toISOString().slice(0, 10)).toBe("2026-10-12");
   });

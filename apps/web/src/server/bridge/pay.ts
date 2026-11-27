@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { advanceLabel } from "@/lib/deductions";
-import { assertStatementSafe, driverSafeStatement, payPlan, toBalanceRow, toStatementRow, type DriverBalanceRow } from "@/lib/driver-pay";
+import { assertStatementSafe, driverSafeStatement, payPlan, phoneRev, toBalanceRow, toStatementRow, type DriverBalanceRow } from "@/lib/driver-pay";
 import { deskFileFolder } from "@/lib/load-documents";
 import { loadSecrets } from "@/lib/secret-text";
 import { linePay } from "@/lib/settlement";
@@ -23,7 +23,8 @@ export const STATEMENT_DAYS = 400;
 /** Loads delivered this long ago or less count as earned and not settled. */
 const UNSETTLED_DAYS = 180;
 /** Bumped when what is sent changes shape, so every row is written again once. */
-const SHAPE = 1;
+/** Bumped to 2 when the revision stopped following updatedAt (Payroll plan Phase 4): every statement is re-sent once, then only what the phone shows moves it. */
+const SHAPE = 2;
 
 /**
  * A driver's pay, mirrored to their own phone (sync plan Step 5a) the way the HOS clocks and the load documents are: worked out from the desk as it stands, compared, and only the
@@ -40,10 +41,10 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
   const drivers = await prisma.driver.findMany({ where: { workspaceId, phoneUserId: { not: null } }, select: { id: true, phoneUserId: true } });
   const subOf = new Map(drivers.map((d) => [d.id, d.phoneUserId!]));
   const since = new Date(now.getTime() - STATEMENT_DAYS * 86_400_000);
-  const settled = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: drivers.map((d) => d.id) }, status: { in: ["final", "void"] }, finalizedAt: { gte: since } }, select: { id: true, driverId: true, updatedAt: true } });
+  const settled = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: drivers.map((d) => d.id) }, status: { in: ["final", "void"] }, finalizedAt: { gte: since } }, select: { id: true, driverId: true, status: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, payrollSentAt: true, payrollReference: true, payrollRejectedAt: true, total: true } });
 
   const plan = payPlan({
-    statements: settled.map((s) => ({ driverSub: subOf.get(s.driverId)!, id: s.id, rev: `${SHAPE}:${s.updatedAt.toISOString()}` })),
+    statements: settled.map((s) => ({ driverSub: subOf.get(s.driverId)!, id: s.id, rev: `${SHAPE}:${createHash("sha256").update(phoneRev(s)).digest("hex").slice(0, 24)}` })),
     thereStatements: await transport.driverStatementRows(orgId),
     balances: await balanceRows(orgId, workspaceId, drivers, now),
     thereBalances: await transport.driverBalanceRows(orgId)
