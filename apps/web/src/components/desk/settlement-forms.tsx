@@ -696,18 +696,26 @@ const PAID_METHODS = [
   { key: "check", label: "Check" },
   { key: "transfer", label: "Bank transfer / ACH / Zelle" },
   { key: "cash", label: "Cash" },
-  { key: "other", label: "Other" }
+  { key: "other", label: "Other" },
+  { key: "payroll_outside", label: "Through our payroll (outside the desk)" }
 ] as const;
 
-export function MarkSettlementPaid({ id, number, driverName, total }: { id: string; number: string; driverName: string; total: number }) {
+/** A company driver's (W-2) statement is recorded paid only as paid through the fleet's own payroll run, with its reference (rule E); the server refuses anything else. */
+export function MarkSettlementPaid({ id, number, driverName, total, workerType = "contractor" }: { id: string; number: string; driverName: string; total: number; workerType?: "employee" | "contractor" }) {
+  const employee = workerType === "employee";
+  const methods = employee ? PAID_METHODS.filter((m) => m.key === "payroll_outside") : PAID_METHODS;
   const router = useRouter();
   const toast = useToast();
   const today = () => new Date().toLocaleDateString("en-CA", { timeZone: activeTz() });
   const [open, setOpen] = React.useState(false);
   // Kept until the payout is recorded.
-  const [{ paidOn, method }, setPayout, draft] = useDraft(`settlement-paid:${id}`, { paidOn: today(), method: "check" });
+  const [payout, setPayout, draft] = useDraft(`settlement-paid:${id}`, { paidOn: today(), method: employee ? "payroll_outside" : "check", reference: "" });
+  const { paidOn, reference } = payout;
+  // An employee's statement has one way; a kept draft from before cannot pick another.
+  const method = employee ? "payroll_outside" : payout.method;
   const setPaidOn = (v: string) => setPayout((p) => ({ ...p, paidOn: v }));
   const setMethod = (v: string) => setPayout((p) => ({ ...p, method: v }));
+  const setReference = (v: string) => setPayout((p) => ({ ...p, reference: v }));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -718,7 +726,7 @@ export function MarkSettlementPaid({ id, number, driverName, total }: { id: stri
     setMessage(null);
     setBusy(true);
     try {
-      const got = await attempt(() => markSettlementPaidAction(id, paidOn, method));
+      const got = await attempt(() => markSettlementPaidAction(id, paidOn, method, method === "payroll_outside" ? reference : undefined));
       if (!got.ok) {
         setMessage(got.message);
         return;
@@ -727,7 +735,7 @@ export function MarkSettlementPaid({ id, number, driverName, total }: { id: stri
       if (out.ok) {
         draft.saved();
         setOpen(false);
-        toast({ text: `${number} marked paid by ${paidMethodLabel(method).toLowerCase()}.`, tone: "ok" });
+        toast({ text: method === "payroll_outside" ? `${number} marked paid through your payroll.` : `${number} marked paid by ${paidMethodLabel(method).toLowerCase()}.`, tone: "ok" });
         router.refresh();
       } else {
         setErrors(out.errors ?? {});
@@ -774,15 +782,23 @@ export function MarkSettlementPaid({ id, number, driverName, total }: { id: stri
             void submit();
           }}>
           <p className="tl-note">
-            Record that {driverName} was paid <b>{usd(total, 2)}</b> directly (check, transfer or cash) rather than through payroll. Once marked paid, this statement cannot be sent to payroll or voided.
+            {employee ? (
+              <>
+                {driverName} is a company driver (W-2), so their pay goes only through payroll. Record that <b>{usd(total, 2)}</b> was paid in your own payroll run, with its reference. Once marked paid, this statement cannot be sent to payroll or voided.
+              </>
+            ) : (
+              <>
+                Record that {driverName} was paid <b>{usd(total, 2)}</b> outside the desk (a check, a transfer, cash, or your own payroll run). Once marked paid, this statement cannot be sent to payroll or voided.
+              </>
+            )}
           </p>
           <div className="dlg-two">
             <Fld label="Paid on" error={errors.paidOn}>
               <DateInput type="date" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} />
             </Fld>
             <Fld label="Payment method" error={errors.method}>
-              <select value={method} onChange={(e) => setMethod(e.target.value)}>
-                {PAID_METHODS.map((m) => (
+              <select value={method} onChange={(e) => setMethod(e.target.value)} disabled={employee}>
+                {methods.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.label}
                   </option>
@@ -790,6 +806,11 @@ export function MarkSettlementPaid({ id, number, driverName, total }: { id: stri
               </select>
             </Fld>
           </div>
+          {method === "payroll_outside" ? (
+            <Fld label="Payroll run or check number" error={errors.reference}>
+              <input value={reference} onChange={(e) => setReference(e.target.value)} autoComplete="off" maxLength={80} />
+            </Fld>
+          ) : null}
         </form>
       </Modal>
     </>

@@ -542,9 +542,12 @@ model Driver {
   defaultPayRate     Decimal?  @map("default_pay_rate") @db.Decimal(12, 4)
   /// Which terminal (yard, branch, region) this driver works out of; the same free-text values as a truck's. Blank = unassigned.
   terminal           String?
-  /// Payroll: the id the payroll company knows them by, whether they are an employee or a contractor, and whether they have been set up there (none | ready | sent | failed).
+  /// Payroll: the id the payroll company knows them by (one per worker in a workspace: a partial unique index, migration 20270118000000; the billing office's to
+  /// set) and how their last send went (none | ready | sent | failed).
   payrollEmployeeId  String?   @map("payroll_employee_id")
   payrollStatus      String    @default("none") @map("payroll_status")
+  /// RETIRED (Payroll plan Phase 2): the old second classification. The pay arrangement is the only one now; migration 20270118000000 copied this into it where it
+  /// was blank. Never written or read; kept so the audit history still reads.
   payrollWorkerType  String?   @map("payroll_worker_type")
   /// The 1099 tax profile: the legal name, ssn | ein, its last four digits only (the full number lives with the payroll company and is never stored here; a database check refuses more than four digits), none | collected | verified, and the mailing address.
   legalName          String?   @map("legal_name")
@@ -835,6 +838,10 @@ model Settlement {
   fuelRefunds         FuelTransaction[]   @relation("FuelRefunded")
   payrollSentAt       DateTime?           @map("payroll_sent_at")
   payrollReference    String?             @map("payroll_reference")
+  /// Payroll plan Phase 2: the worker type it was paid as (employee | contractor), frozen at finalize from the driver's resolved pay arrangement, and the payroll id
+  /// (the driver's at finalize, then the one it was actually sent under). The 1099, the journal, QuickBooks and payroll read these, never the driver's current setting.
+  workerType          String?             @map("worker_type")
+  payrollEmployeeId   String?             @map("payroll_employee_id")
   /// When the driver was paid, and how, when it was not through payroll (a check, a transfer). A statement paid either way cannot be voided.
   paidAt              DateTime?           @map("paid_at")
   paidMethod          String?             @map("paid_method")
@@ -853,6 +860,7 @@ model Settlement {
   @@index([workspaceId, finalizedAt])
   @@index([driverId])
   @@index([status, payrollSentAt])
+  @@index([workspaceId, workerType])
   @@map("settlements")
 }
 

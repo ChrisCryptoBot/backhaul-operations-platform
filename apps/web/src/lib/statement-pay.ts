@@ -40,7 +40,7 @@ export function payrollStateOf(s: PayrollRefInput, now: Date | number = Date.now
   return "none";
 }
 
-const METHOD: Record<string, string> = { check: "Check", transfer: "Transfer", cash: "Cash", other: "Other", payroll: "Payroll" };
+const METHOD: Record<string, string> = { check: "Check", transfer: "Transfer", cash: "Cash", other: "Other", payroll: "Payroll", payroll_outside: "Our payroll" };
 
 const day = (d: Date | string) => new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 

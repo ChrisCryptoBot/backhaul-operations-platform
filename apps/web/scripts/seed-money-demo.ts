@@ -59,7 +59,7 @@ async function clearMoney() {
   await prisma.driverDeduction.deleteMany({ where: { workspaceId: W } });
   await prisma.driver.updateMany({
     where: { workspaceId: W },
-    data: { payrollWorkerType: null, payrollEmployeeId: null, payrollStatus: "none", legalName: null, tinType: null, tinLast4: null, tinStatus: "none", taxAddressLine1: null, taxAddressLine2: null, taxCity: null, taxState: null, taxZip: null }
+    data: { payArrangement: null, payrollEmployeeId: null, payrollStatus: "none", legalName: null, tinType: null, tinLast4: null, tinStatus: "none", taxAddressLine1: null, taxAddressLine2: null, taxCity: null, taxState: null, taxZip: null }
   });
 }
 
@@ -101,10 +101,10 @@ async function seedPay() {
   const sam = by("Sam Okafor");
 
   // Who is paid how: three 1099 owner-operators and one W-2 company driver.
-  await prisma.driver.update({ where: { id: alex.id }, data: { payrollWorkerType: "contractor", payrollEmployeeId: "GUS-W-1042" } });
-  await prisma.driver.update({ where: { id: casey.id }, data: { payrollWorkerType: "contractor", payrollEmployeeId: "GUS-W-1077" } });
-  await prisma.driver.update({ where: { id: sam.id }, data: { payrollWorkerType: "contractor", payrollEmployeeId: "GUS-W-1103" } });
-  await prisma.driver.update({ where: { id: jordan.id }, data: { payrollWorkerType: "employee", payrollEmployeeId: "GUS-E-2210" } });
+  await prisma.driver.update({ where: { id: alex.id }, data: { payArrangement: "contractor", payrollEmployeeId: "GUS-W-1042" } });
+  await prisma.driver.update({ where: { id: casey.id }, data: { payArrangement: "contractor", payrollEmployeeId: "GUS-W-1077" } });
+  await prisma.driver.update({ where: { id: sam.id }, data: { payArrangement: "contractor", payrollEmployeeId: "GUS-W-1103" } });
+  await prisma.driver.update({ where: { id: jordan.id }, data: { payArrangement: "company", payrollEmployeeId: "GUS-E-2210" } });
 
   // Tax profiles: Alex complete (an LLC, EIN verified), Sam complete (SSN collected), Casey missing the mailing address (flagged on the 1099 page). Last four digits only.
   must("tax alex", await saveDriverTax({ legalName: "Rivera Hauling LLC", tinType: "ein", tinLast4: "4417", tinStatus: "verified", taxAddressLine1: "2200 Commerce St", taxAddressLine2: "Suite 140", taxCity: "Dallas", taxState: "TX", taxZip: "75201" }, alex.id, NOW, W));

@@ -14,6 +14,11 @@ import { profileMathInput } from "./evaluate";
 import { currentWorkspace, currentWorkspaceId } from "./workspace";
 import { allocateDriverCode } from "./driver-codes";
 import { canonicalTerminals, cleanTerminalName } from "./terminal-list";
+import { allowedFor } from "./scope";
+import { terminalFilter, type Terminals } from "@/lib/scope";
+
+/** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so it cannot be changed by id alone. */
+const driverInScope = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
 
 /**
  * Who drives and what they drive: adding, changing, deactivating and archiving drivers and trucks, and a truck's cost profile.
@@ -42,10 +47,15 @@ function payText(kind: string, rate: string): string | null {
 }
 
 function driverSnapshot(v: DriverValues, truckName: string | null): AuditSnapshot {
-  return { Name: v.name, Phone: v.phone || null, Email: v.email || null, "CDL class": v.cdlClass || null, "CDL good through": v.cdlExpiry || null, "Medical card good through": v.medicalCardExpiry || null, Truck: truckName, "Pay arrangement": v.payArrangement || null, "Usual pay": payText(v.payKind, v.payRate), Terminal: v.terminal || null, "Carrier MC": v.carrierMc || null, "Carrier DOT": v.carrierDot || null, "Worker type": v.payrollWorkerType || null, "Payroll id": v.payrollEmployeeId || null, "Phone account": v.phoneUserId || null };
+  return { Name: v.name, Phone: v.phone || null, Email: v.email || null, "CDL class": v.cdlClass || null, "CDL good through": v.cdlExpiry || null, "Medical card good through": v.medicalCardExpiry || null, Truck: truckName, "Pay arrangement": v.payArrangement || null, "Usual pay": payText(v.payKind, v.payRate), Terminal: v.terminal || null, "Carrier MC": v.carrierMc || null, "Carrier DOT": v.carrierDot || null, "Phone account": v.phoneUserId || null };
 }
 
-export async function saveDriver(raw: Record<string, unknown>, id: string | null, now = new Date()): Promise<SaveResult<keyof DriverValues>> {
+/**
+ * `canPayout`: whether the person may also change how a driver is paid once money has gone to them (Payroll plan Phase 2, Q10): a dispatcher picks company or
+ * contractor when adding a driver; after the driver's first finalized statement only the billing office (payout) changes it. `allowed` stands in for the request's
+ * terminal limit in tests.
+ */
+export async function saveDriver(raw: Record<string, unknown>, id: string | null, now = new Date(), opts: { canPayout?: boolean; allowed?: Terminals } = {}): Promise<SaveResult<keyof DriverValues>> {
   const check = validateDriver(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
   const ws = await currentWorkspace();
@@ -53,7 +63,7 @@ export async function saveDriver(raw: Record<string, unknown>, id: string | null
   v.terminal = (await canonicalTerminals(prisma, ws.id, [v.terminal])).get(cleanTerminalName(v.terminal).toLowerCase()) ?? "";
   const truck = v.assignedVehicleId ? await prisma.vehicle.findFirst({ where: { id: v.assignedVehicleId, workspaceId: ws.id, archivedAt: null } }) : null;
   if (v.assignedVehicleId && !truck) return { ok: false, errors: { assignedVehicleId: "That truck is not available." } };
-  const data = { name: v.name, phone: v.phone || null, email: v.email || null, cdlClass: v.cdlClass || null, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, assignedVehicleId: truck?.id ?? null, payArrangement: v.payArrangement || null, defaultPayKind: v.payKind || null, defaultPayRate: check.payRate, terminal: v.terminal || null, carrierMcNumber: v.carrierMc || null, carrierDotNumber: v.carrierDot || null, payrollWorkerType: v.payrollWorkerType || null, payrollEmployeeId: v.payrollEmployeeId || null, phoneUserId: v.phoneUserId || null };
+  const data = { name: v.name, phone: v.phone || null, email: v.email || null, cdlClass: v.cdlClass || null, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, assignedVehicleId: truck?.id ?? null, payArrangement: v.payArrangement || null, defaultPayKind: v.payKind || null, defaultPayRate: check.payRate, terminal: v.terminal || null, carrierMcNumber: v.carrierMc || null, carrierDotNumber: v.carrierDot || null, phoneUserId: v.phoneUserId || null };
   const after = driverSnapshot(v, truck?.name ?? null);
   // One phone account is one driver on a desk: a second driver with the same id would get the first one's loads.
   if (v.phoneUserId) {
@@ -75,10 +85,15 @@ export async function saveDriver(raw: Record<string, unknown>, id: string | null
     return { ok: true, id: created.id, changed: true };
   }
 
-  const prev = await prisma.driver.findFirst({ where: { id, workspaceId: ws.id }, include: { assignedVehicle: true } });
+  const prev = await prisma.driver.findFirst({ where: { id, workspaceId: ws.id, ...driverInScope(await allowedFor(ws.id, opts.allowed)) }, include: { assignedVehicle: true } });
   if (!prev) return { ok: false, error: "That driver does not exist." };
+  // How a driver is paid decides W-2 or 1099. Once a statement has been finalized for them it is the billing office's to change (it moves payroll and the 1099
+  // from then on; statements already finalized keep the worker type frozen on them).
+  if ((prev.payArrangement ?? "") !== v.payArrangement && !opts.canPayout && (await prisma.settlement.count({ where: { workspaceId: ws.id, driverId: id, status: { in: ["final", "void"] } } })) > 0) {
+    return { ok: false, errors: { payArrangement: `${prev.name} has been paid on a statement, so how they are paid is the billing office's to change (Accounting or Admin).` } };
+  }
   const before = driverSnapshot(
-    { name: prev.name, phone: prev.phone ?? "", email: prev.email ?? "", cdlClass: prev.cdlClass ?? "", cdlExpiry: ymdOf(prev.cdlExpiry), medicalCardExpiry: ymdOf(prev.medicalCardExpiry), assignedVehicleId: prev.assignedVehicleId ?? "", payArrangement: prev.payArrangement ?? "", payKind: prev.defaultPayKind ?? "", payRate: prev.defaultPayRate == null ? "" : String(num(prev.defaultPayRate)), terminal: prev.terminal ?? "", carrierMc: prev.carrierMcNumber ?? "", carrierDot: prev.carrierDotNumber ?? "", payrollWorkerType: prev.payrollWorkerType ?? "", payrollEmployeeId: prev.payrollEmployeeId ?? "", phoneUserId: prev.phoneUserId ?? "" },
+    { name: prev.name, phone: prev.phone ?? "", email: prev.email ?? "", cdlClass: prev.cdlClass ?? "", cdlExpiry: ymdOf(prev.cdlExpiry), medicalCardExpiry: ymdOf(prev.medicalCardExpiry), assignedVehicleId: prev.assignedVehicleId ?? "", payArrangement: prev.payArrangement ?? "", payKind: prev.defaultPayKind ?? "", payRate: prev.defaultPayRate == null ? "" : String(num(prev.defaultPayRate)), terminal: prev.terminal ?? "", carrierMc: prev.carrierMcNumber ?? "", carrierDot: prev.carrierDotNumber ?? "", phoneUserId: prev.phoneUserId ?? "" },
     prev.assignedVehicle?.name ?? null
   );
   const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
@@ -93,32 +108,48 @@ export async function saveDriver(raw: Record<string, unknown>, id: string | null
 /** The tax profile in the audit log: the last four digits at most, never more (there is nothing more on the desk to write). */
 function driverTaxSnapshot(v: DriverTaxValues): AuditSnapshot {
   const tin = v.tinLast4 ? `${tinTypeLabel(v.tinType) ?? "TIN"} ending ${v.tinLast4}` : null;
-  return { "Legal name": v.legalName || null, TIN: tin, "TIN status": tinStatusLabel(v.tinStatus), "1099 address": addressText({ taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null }) };
+  return { "Payroll id": v.payrollEmployeeId || null, "Legal name": v.legalName || null, TIN: tin, "TIN status": tinStatusLabel(v.tinStatus), "1099 address": addressText({ taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null }) };
 }
 
-export function driverTaxValuesOf(d: { legalName: string | null; tinType: string | null; tinLast4: string | null; tinStatus: string; taxAddressLine1: string | null; taxAddressLine2: string | null; taxCity: string | null; taxState: string | null; taxZip: string | null }): DriverTaxValues {
-  return { legalName: d.legalName ?? "", tinType: d.tinType ?? "", tinLast4: d.tinLast4 ?? "", tinStatus: d.tinStatus, taxAddressLine1: d.taxAddressLine1 ?? "", taxAddressLine2: d.taxAddressLine2 ?? "", taxCity: d.taxCity ?? "", taxState: d.taxState ?? "", taxZip: d.taxZip ?? "" };
+export function driverTaxValuesOf(d: { payrollEmployeeId: string | null; legalName: string | null; tinType: string | null; tinLast4: string | null; tinStatus: string; taxAddressLine1: string | null; taxAddressLine2: string | null; taxCity: string | null; taxState: string | null; taxZip: string | null }): DriverTaxValues {
+  return { payrollEmployeeId: d.payrollEmployeeId ?? "", legalName: d.legalName ?? "", tinType: d.tinType ?? "", tinLast4: d.tinLast4 ?? "", tinStatus: d.tinStatus, taxAddressLine1: d.taxAddressLine1 ?? "", taxAddressLine2: d.taxAddressLine2 ?? "", taxCity: d.taxCity ?? "", taxState: d.taxState ?? "", taxZip: d.taxZip ?? "" };
 }
 
 /**
  * A driver's 1099 tax profile: the billing office's (the caller checks `payout`). Kept apart from the driver form, which is the dispatcher's, so neither office changes the other's fields.
  * The full SSN or EIN is refused by validateDriverTax and again by the database's check; only the last four are kept.
  */
-export async function saveDriverTax(raw: Record<string, unknown>, id: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<SaveResult<keyof DriverTaxValues>> {
+export async function saveDriverTax(raw: Record<string, unknown>, id: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SaveResult<keyof DriverTaxValues>> {
   const check = validateDriverTax(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
   const v = check.value;
-  const prev = await prisma.driver.findFirst({ where: { id, workspaceId } });
+  const prev = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) } });
   if (!prev) return { ok: false, error: "That driver does not exist." };
+  if ((prev.payrollEmployeeId ?? "") !== v.payrollEmployeeId) {
+    // One payroll id is one worker: a second driver under it would have both statements paid to one person.
+    if (v.payrollEmployeeId) {
+      const taken = await prisma.driver.findFirst({ where: { workspaceId, payrollEmployeeId: v.payrollEmployeeId, id: { not: id } }, select: { name: true } });
+      if (taken) return { ok: false, errors: { payrollEmployeeId: `That payroll id is already ${taken.name}'s.` } };
+    }
+    // A statement that is with payroll (or was sent without an answer yet) was sent under the old id: changing it now would confuse what was paid to whom.
+    const inFlight = await prisma.settlement.findFirst({ where: { workspaceId, driverId: id, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { number: true } });
+    if (inFlight) return { ok: false, errors: { payrollEmployeeId: `${inFlight.number} is with payroll under the current id. Change it once payroll has paid or refused it.` } };
+  }
   const before = driverTaxSnapshot(driverTaxValuesOf(prev));
   const after = driverTaxSnapshot(v);
   const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
   if (moved.length === 0) return { ok: true, id, changed: false };
-  const data = { legalName: v.legalName || null, tinType: v.tinType || null, tinLast4: v.tinLast4 || null, tinStatus: v.tinStatus, taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null };
-  await prisma.$transaction(async (tx) => {
-    await tx.driver.update({ where: { id }, data });
-    await recordAudit({ entity: "fleet", action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k)).join(", ")} on the tax profile`, before, after, at: now, workspaceId }, tx);
-  });
+  const data = { payrollEmployeeId: v.payrollEmployeeId || null, legalName: v.legalName || null, tinType: v.tinType || null, tinLast4: v.tinLast4 || null, tinStatus: v.tinStatus, taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null };
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.driver.update({ where: { id }, data });
+      await recordAudit({ entity: "fleet", action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k === "Payroll id" ? "payroll id" : k)).join(", ")} on the payroll and tax profile`, before, after, at: now, workspaceId }, tx);
+    });
+  } catch (e) {
+    // Two saves at once giving two drivers one id: the database's unique index refuses the second.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, errors: { payrollEmployeeId: "That payroll id was just given to another driver. Reload to see who." } };
+    throw e;
+  }
   return { ok: true, id, changed: true };
 }
 

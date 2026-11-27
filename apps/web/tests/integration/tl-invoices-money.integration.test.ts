@@ -163,10 +163,10 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
       const dr = await prisma.driver.create({ data: { workspaceId: W, name: `IM PR ${n}`, ...(d ?? {}) } as never });
       await prisma.settlement.create({ data: { workspaceId: W, driverId: dr.id, number: `ST-IM-${n}`, status: "final", periodStart: new Date("2026-10-12T00:00:00Z"), periodEnd: new Date("2026-10-18T00:00:00Z"), total: 500, finalizedAt: NOW, ...over } as never });
     };
-    await mk("ok", {}, { payrollWorkerType: "contractor", payrollEmployeeId: "E1" });
+    await mk("ok", {}, { payArrangement: "contractor", payrollEmployeeId: "E1" });
     await mk("unset", {});
-    await mk("paid", { paidAt: NOW, paidMethod: "check" }, { payrollWorkerType: "contractor", payrollEmployeeId: "E2" });
-    await mk("zero", { total: 0 }, { payrollWorkerType: "contractor", payrollEmployeeId: "E3" });
+    await mk("paid", { paidAt: NOW, paidMethod: "check" }, { payArrangement: "contractor", payrollEmployeeId: "E2" });
+    await mk("zero", { total: 0 }, { payArrangement: "contractor", payrollEmployeeId: "E3" });
     const p = await listPayroll({ filter: "all" }, W);
     expect([p.unsent, p.ready]).toEqual([4, 1]);
     const dates = p.rows.find((r) => r.number === "ST-IM-ok")!;

@@ -92,7 +92,8 @@ $migrations = @(
   "20270114000000_ops_freight_claims_customer",
   "20270115000000_recall_driver_no_show",
   "20270116000000_decision_actor_id",
-  "20270117000000_fuel_refund"
+  "20270117000000_fuel_refund",
+  "20270118000000_payroll_classification"
 )
 foreach ($m in $migrations) {
   npx prisma migrate resolve --applied $m --schema=./prisma/schema.prisma

@@ -99,7 +99,7 @@ export default async function StatementPage({ params }: { params: { id: string }
                 : undefined;
   const payoutText =
     pState === "paid" && s.paidAt
-      ? `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && externalRef ? ` (run ${externalRef})` : ""}`
+      ? `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
       : pState === "sending"
         ? "Sending to payroll now — waiting for an answer"
         : pState === "unconfirmed" && s.payrollSentAt
@@ -128,7 +128,7 @@ export default async function StatementPage({ params }: { params: { id: string }
         </a>
         {s.status === "final" && !paidOut ? (
           <>
-            {canPayout ? <MarkSettlementPaid id={s.id} number={s.number} driverName={s.driver.name} total={st.total} /> : null}
+            {canPayout ? <MarkSettlementPaid id={s.id} number={s.number} driverName={s.driver.name} total={st.total} workerType={s.workerType} /> : null}
             {canVoid ? <VoidStatement id={s.id} number={s.number} /> : canPayout ? <span className="tl-sub">Only an admin can void a finalized statement.</span> : null}
           </>
         ) : null}

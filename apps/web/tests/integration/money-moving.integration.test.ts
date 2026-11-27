@@ -34,7 +34,7 @@ describe.skipIf(!run)("Wave 7 step 1: plan gating and the money-moving switch", 
     await clean();
     await prisma.workspace.create({ data: { id: W, name: "W7 money", plan: "pro" } });
     await prisma.workspace.create({ data: { id: STARTER, name: "W7 starter" } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "W7 Driver", cdlExpiry: day(900), medicalCardExpiry: day(900), payrollWorkerType: "employee", payrollEmployeeId: "emp-w7" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "W7 Driver", cdlExpiry: day(900), medicalCardExpiry: day(900), payArrangement: "company", payrollEmployeeId: "emp-w7" } })).id;
     for (const cap of ["payroll", "factoring"] as const) {
       (partnerAdapters as Record<string, unknown>)[cap] = async (call: { input: unknown }) => {
         calls.push({ cap, input: call.input });

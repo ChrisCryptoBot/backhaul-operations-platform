@@ -22,7 +22,7 @@ describe.skipIf(!run)("contractor money in the driver summary", () => {
     });
 
   beforeAll(async () => {
-    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Contractor Test", payrollWorkerType: "contractor" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Contractor Test" } })).id;
     const { id: _i, createdAt: _c, updatedAt: _u, ...rest } = await prisma.load.findFirstOrThrow({ where: { workspaceId: ws, loadNumber: "DM-40006" } });
     void _i; void _c; void _u;
     loadId = (await prisma.load.create({ data: { ...(rest as object), loadNumber: "CTR-1", status: "assigned", quotedRevenue: 2000, fuelSurcharge: 150, loadedMiles: 400, assignment: { create: { driverId, payKind: "percent", payRate: 75, status: "draft" } } } as never })).id;

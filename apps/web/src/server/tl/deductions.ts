@@ -8,6 +8,7 @@ import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
 import { terminalFilter, type Terminals } from "@/lib/scope";
+import { resolvedWorkerType } from "./worker-type";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so a rule or an advance cannot be set or changed by id alone. */
 const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
@@ -73,11 +74,11 @@ export async function driverDeductions(driverId: string, workspaceId = currentWo
     prisma.driverAdvance.findMany({ where: { workspaceId, driverId }, orderBy: [{ givenOn: "desc" }, { createdAt: "desc" }] }),
     ledgerBalances(prisma, workspaceId, [driverId]),
     prisma.driverLedgerEntry.findMany({ where: { workspaceId, driverId }, include: { settlement: { select: { id: true, number: true } } }, orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 15 }),
-    prisma.driver.findFirst({ where: { id: driverId, workspaceId }, select: { payrollWorkerType: true } })
+    resolvedWorkerType(workspaceId, driverId)
   ]);
   const b = balances.get(driverId)!;
   return {
-    employee: driver?.payrollWorkerType === "employee",
+    employee: driver === "employee",
     escrowHeldCents: b.escrowHeldCents,
     rules: rules.map((r): DeductionSummary => ({ rule: toRule(r), soFarCents: r.kind === "escrow" ? b.escrowHeldCents : (b.takenByRule[r.id] ?? 0) })),
     advances: advances.map((a): AdvanceSummary => ({ advance: toAdvance(a), owedCents: b.owedByAdvance[a.id] ?? 0 })),
@@ -98,7 +99,7 @@ export async function saveDeduction(raw: Record<string, unknown>, driverId: stri
   if (!check.ok) return { ok: false, errors: check.errors };
   const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIn(await allowedFor(workspaceId, allowed)) } });
   if (!driver) return { ok: false, error: "That driver does not exist." };
-  if (driver.payrollWorkerType === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: deductions for an employee run through payroll, not the driver statement.` };
+  if ((await resolvedWorkerType(workspaceId, driver.id)) === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: deductions for an employee run through payroll, not the driver statement.` };
   const v = check.value;
   const data = { kind: v.kind, label: v.label, amount: new Prisma.Decimal(check.amountCents).div(100), goal: check.goalCents == null ? null : new Prisma.Decimal(check.goalCents).div(100), startsOn: day(v.startsOn), endsOn: day(v.endsOn) };
   const snap = (x: { kind: string; label: string; amountCents: number; goalCents: number | null; startsOn: string | null; endsOn: string | null }) => ({
@@ -133,10 +134,10 @@ export async function saveDeduction(raw: Record<string, unknown>, driverId: stri
 
 /** Stop a rule (it is no longer offered) or start it again. Never deleted: the ledger names it. */
 export async function setDeductionActive(id: string, active: boolean, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await prisma.driverDeduction.findFirst({ where: { id, workspaceId, driver: terminalIn(await allowedFor(workspaceId, allowed)) }, include: { driver: { select: { name: true, payrollWorkerType: true } } } });
+  const r = await prisma.driverDeduction.findFirst({ where: { id, workspaceId, driver: terminalIn(await allowedFor(workspaceId, allowed)) }, include: { driver: { select: { id: true, name: true } } } });
   if (!r) return { ok: false, error: "That deduction does not exist." };
   if (r.active === active) return { ok: true };
-  if (active && r.driver.payrollWorkerType === "employee") return { ok: false, error: `${r.driver.name} is a W-2 employee: deductions run through payroll.` };
+  if (active && (await resolvedWorkerType(workspaceId, r.driver.id)) === "employee") return { ok: false, error: `${r.driver.name} is a W-2 employee: deductions run through payroll.` };
   await prisma.$transaction(async (tx) => {
     await tx.driverDeduction.update({ where: { id }, data: { active } });
     await recordAudit({ entity: "fleet", action: active ? "deduction_started" : "deduction_stopped", summary: `${r.driver.name}: deduction "${r.label}" ${active ? "started again" : "stopped"}`, before: { Active: r.active ? "Yes" : "No" }, after: { Active: active ? "Yes" : "No" }, at: now, workspaceId }, tx);
@@ -158,7 +159,7 @@ export async function recordAdvance(raw: Record<string, unknown>, driverId: stri
   if (!check.ok) return { ok: false, errors: check.errors };
   const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIn(await allowedFor(workspaceId, allowed)) } });
   if (!driver) return { ok: false, error: "That driver does not exist." };
-  if (driver.payrollWorkerType === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: an advance for an employee runs through payroll, not the driver statement.` };
+  if ((await resolvedWorkerType(workspaceId, driver.id)) === "employee") return { ok: false, error: `${driver.name} is a W-2 employee: an advance for an employee runs through payroll, not the driver statement.` };
   const v = check.value;
   const label = advanceLabel({ amountCents: check.amountCents, givenOn: v.givenOn, method: v.method });
   const made = await prisma.$transaction(async (tx) => {

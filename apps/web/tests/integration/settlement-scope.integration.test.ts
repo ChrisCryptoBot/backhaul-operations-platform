@@ -38,9 +38,9 @@ describe.skipIf(!run)("settlement writes are held to the person's terminals", ()
   beforeAll(async () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "SS desk", plan: "enterprise" } });
-    dallasDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "Dallas Driver", terminal: DALLAS, payrollWorkerType: "contractor", payrollEmployeeId: "D-1" } })).id;
-    memphisDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "Memphis Driver", terminal: "Memphis", payrollWorkerType: "contractor", payrollEmployeeId: "M-1" } })).id;
-    homelessDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "No Terminal", payrollWorkerType: "contractor" } })).id;
+    dallasDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "Dallas Driver", terminal: DALLAS, payArrangement: "contractor", payrollEmployeeId: "D-1" } })).id;
+    memphisDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "Memphis Driver", terminal: "Memphis", payArrangement: "contractor", payrollEmployeeId: "M-1" } })).id;
+    homelessDriver = (await prisma.driver.create({ data: { workspaceId: W, name: "No Terminal", payArrangement: "contractor" } })).id;
     for (const d of [dallasDriver, memphisDriver, homelessDriver]) {
       await load(d, "2026-11-03");
       await load(d, "2026-11-10");
@@ -76,6 +76,8 @@ describe.skipIf(!run)("settlement writes are held to the person's terminals", ()
   test("mark paid, void and send to payroll a final statement outside the limit: refused", async () => {
     const memphis = await prisma.settlement.findFirstOrThrow({ where: { workspaceId: W, driverId: memphisDriver, status: "draft" } });
     expect(await finalizeSettlement(memphis.id, { hours: {}, adjustments: [{ label: "Bonus", amount: "50" }] }, now, W, null, false, null)).toMatchObject({ ok: true });
+    // Payroll plan Phase 2: finalize freezes the worker type (from the pay arrangement) and the payroll id on the statement.
+    expect(await prisma.settlement.findUniqueOrThrow({ where: { id: memphis.id } })).toMatchObject({ workerType: "contractor", payrollEmployeeId: "M-1" });
     expect(await markSettlementPaid(memphis.id, { paidOn: "2026-11-20", method: "check" }, now, W, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
     expect(await voidSettlement(memphis.id, "Wrong period", now, W, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
     expect(await sendToPayroll([memphis.id], now, W, DALLAS)).toMatchObject({ ok: false, error: "A statement is not final or does not exist." });

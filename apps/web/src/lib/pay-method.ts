@@ -10,5 +10,5 @@ export const PAID_METHODS: Array<{ key: string; label: string }> = [
 
 export const isPaidMethod = (key: string) => PAID_METHODS.some((m) => m.key === key);
 // Settlement payout methods ("payroll", "transfer", "cash") live outside PAID_METHODS so invoice payment pickers do not offer them.
-const SETTLEMENT_METHODS: Record<string, string> = { payroll: "Payroll", transfer: "Transfer", cash: "Cash" };
+const SETTLEMENT_METHODS: Record<string, string> = { payroll: "Payroll", payroll_outside: "Our payroll", transfer: "Transfer", cash: "Cash" };
 export const paidMethodLabel = (key: string | null | undefined) => PAID_METHODS.find((m) => m.key === key)?.label ?? (key ? SETTLEMENT_METHODS[key] ?? "" : "");

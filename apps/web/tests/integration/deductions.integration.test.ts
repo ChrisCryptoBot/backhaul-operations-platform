@@ -33,8 +33,8 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "Deductions desk", plan: "enterprise" } });
     const truck = await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 7", type: "heavy_duty" } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Owner Op", payrollWorkerType: "contractor", assignedVehicleId: truck.id } })).id;
-    employeeId = (await prisma.driver.create({ data: { workspaceId: W, name: "Company Driver", payrollWorkerType: "employee" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Owner Op", payArrangement: "contractor", assignedVehicleId: truck.id } })).id;
+    employeeId = (await prisma.driver.create({ data: { workspaceId: W, name: "Company Driver", payArrangement: "company" } })).id;
     // One load a week: $800, $400, $400 at $0.50 a mile.
     for (const [n, day, miles] of [["D-1", "2026-10-06", 1600], ["D-2", "2026-10-13", 800], ["D-3", "2026-10-20", 800]] as const)
       await prisma.load.create({ data: { workspaceId: W, vehicleId: truck.id, loadNumber: n, status: "completed", completedAt: noon(day), quotedRevenue: 2000, loadedMiles: miles, originAddress: "Dallas, TX", destinationAddress: "Austin, TX", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } });

@@ -75,7 +75,7 @@ const TRUCK_COLUMNS: Array<Column<keyof TruckValues>> = [
 ];
 
 /** "Truck" in a driver file is the truck they drive, by name; every other column is a driver form field of the same name. */
-type DriverColumnKey = Exclude<keyof DriverValues, "assignedVehicleId"> | "truck";
+type DriverColumnKey = Exclude<keyof DriverValues, "assignedVehicleId"> | "truck" | "payrollId";
 const DRIVER_COLUMNS: Array<Column<DriverColumnKey>> = [
   { key: "name", label: "Name", aliases: ["name", "driver", "drivername", "fullname"], example: "Alex Rivera" },
   { key: "phone", label: "Phone", aliases: ["phone", "mobile", "cell", "phonenumber"], example: "555-0142" },
@@ -86,8 +86,21 @@ const DRIVER_COLUMNS: Array<Column<DriverColumnKey>> = [
   { key: "truck", label: "Truck", aliases: ["truck", "assignedtruck", "drives", "unit", "unitnumber"], example: "Unit 104" },
   { key: "payKind", label: "Usual pay", aliases: ["usualpay", "paykind", "paytype", "pay"], example: "cpm" },
   { key: "payRate", label: "Rate", aliases: ["rate", "payrate"], example: "0.55" },
-  { key: "terminal", label: "Terminal", aliases: ["terminal", "yard", "branch", "region", "domicile"], example: "Dallas" }
+  { key: "terminal", label: "Terminal", aliases: ["terminal", "yard", "branch", "region", "domicile"], example: "Dallas" },
+  // How they are paid decides W-2 or 1099 (Payroll plan Phase 2). Read loosely: employee / W-2 is a company driver, 1099 / owner-operator a contractor.
+  { key: "payArrangement", label: "Pay arrangement", aliases: ["payarrangement", "arrangement", "workertype", "classification", "employment", "w2or1099"], example: "company" },
+  // The payroll company's id for them: the billing office's to set, so a row with one is taken only from someone who can pay drivers. Blank in the template.
+  { key: "payrollId", label: "Payroll id", aliases: ["payrollid", "payrollemployeeid", "employeeid", "workerid", "payrollnumber"], example: "" }
 ];
+
+/** "employee", "W-2", "1099", "owner operator" and the like, as the form's company | contractor; anything else is kept so the form's rule names it. */
+export function asPayArrangement(cell: string): string {
+  const k = cell.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (k === "") return "";
+  if (["company", "companydriver", "employee", "w2", "w-2"].includes(k)) return "company";
+  if (["contractor", "independentcontractor", "1099", "ownerop", "owneroperator", "leased", "leasedon"].includes(k)) return "contractor";
+  return cell.trim();
+}
 
 const TRAILER_COLUMNS: Array<Column<keyof TrailerValues>> = [
   { key: "number", label: "Number", aliases: ["number", "trailer", "trailernumber", "unit", "unitnumber", "trailerid", "name"], example: "T-2041" },
@@ -178,7 +191,7 @@ export type ImportCheck<T> = {
 };
 
 export type TruckImport = { values: TruckValues; mpg: number | null; specs: TruckSpecs };
-export type DriverImport = { values: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null };
+export type DriverImport = { values: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null; payrollEmployeeId: string };
 
 const cellAt = (cells: string[], header: HeaderReading, key: string) => {
   const i = header.index[key];
@@ -242,8 +255,9 @@ export function checkTruckRows(table: string[][], existingNames: ReadonlySet<str
 export const driverKey = (name: string, phone: string) => `${name.trim().replace(/\s+/g, " ").toLowerCase()}|${digits(phone)}`;
 
 /** `knownTerminals` (lower case), when given, are the terminals on the fleet's list: a driver named at one that is not on it is reported, never silently added (an admin adds terminals in Settings). */
-export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<string, string>, existingKeys: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null): ImportCheck<DriverImport & { truckId: string }> {
+export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<string, string>, existingKeys: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null, payroll: { existingIds?: ReadonlySet<string>; canSet?: boolean } = {}): ImportCheck<DriverImport & { truckId: string }> {
   const seen = new Map<string, number>();
+  const seenIds = new Map<string, number>();
   return walk<DriverImport & { truckId: string }>("drivers", table, (cells, header, line) => {
     const raw: Record<string, string> = {};
     for (const c of DRIVER_COLUMNS) raw[c.key] = cellAt(cells, header, c.key);
@@ -251,9 +265,18 @@ export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<st
     raw.medicalCardExpiry = asYmd(raw.medicalCardExpiry!);
     const truckName = raw.truck!;
     delete raw.truck;
+    const payrollId = (raw.payrollId ?? "").trim();
+    delete raw.payrollId;
+    raw.payArrangement = asPayArrangement(raw.payArrangement ?? "");
     const truckId = truckName ? (truckIdByName.get(truckName.toLowerCase()) ?? null) : "";
     const check = validateDriver({ ...raw, assignedVehicleId: truckId ?? "" });
     const errors = check.ok ? [] : messages(check.errors, labelOf("drivers"));
+    if (payrollId) {
+      if (!payroll.canSet) errors.push("Payroll id: only Accounting or Admin can set payroll ids. Leave the column blank, or ask them to import the file.");
+      else if (payrollId.length > 60 || /\s/.test(payrollId)) errors.push("Payroll id: paste it exactly as the payroll company shows it, with no spaces (60 characters at most).");
+      else if (payroll.existingIds?.has(payrollId)) errors.push(`Payroll id: ${payrollId} is already another driver's.`);
+      else if (seenIds.has(payrollId)) errors.push(`Payroll id: ${payrollId} is also on line ${seenIds.get(payrollId)} of this file.`);
+    }
     if (truckName && truckId === null) errors.push(`Truck: No truck named ${truckName} is in service. Import the trucks first.`);
     if (check.ok && knownTerminals && check.value.terminal.trim() && !knownTerminals.has(check.value.terminal.replace(/\s+/g, " ").trim().toLowerCase())) errors.push(`Terminal: ${check.value.terminal.trim()} is not on the terminal list. An admin adds it in Settings, Terminals, then load the file again.`);
     if (!check.ok || errors.length > 0) return { errors };
@@ -262,7 +285,8 @@ export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<st
     const first = seen.get(key);
     if (first !== undefined) return { errors: [`Name: ${check.value.name} is also on line ${first} of this file.`] };
     seen.set(key, line);
-    return { item: { values: check.value, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, payRate: check.payRate, truckId: truckId ?? "" } };
+    if (payrollId) seenIds.set(payrollId, line);
+    return { item: { values: check.value, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, payRate: check.payRate, truckId: truckId ?? "", payrollEmployeeId: payrollId } };
   });
 }
 

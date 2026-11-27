@@ -44,7 +44,7 @@ describe.skipIf(!run)("Wave 7 step 2: the partner read API", () => {
     await prisma.workspace.create({ data: { id: A, name: "W7 API A", plan: "pro", timezone: "America/New_York" } });
     await prisma.workspace.create({ data: { id: B, name: "W7 API B", plan: "enterprise" } });
     await prisma.workspace.create({ data: { id: S, name: "W7 API starter" } });
-    driverA = (await prisma.driver.create({ data: { workspaceId: A, name: "Private Person", phone: "555-0100", email: "private@example.com", cdlExpiry: at(900_000), medicalCardExpiry: at(900_000), payrollEmployeeId: "emp-secret", payrollWorkerType: "employee" } })).id;
+    driverA = (await prisma.driver.create({ data: { workspaceId: A, name: "Private Person", phone: "555-0100", email: "private@example.com", cdlExpiry: at(900_000), medicalCardExpiry: at(900_000), payrollEmployeeId: "emp-secret", payArrangement: "company" } })).id;
     // Five invoices in A, two sharing one creation time (the id breaks the tie), and one in B.
     const made = [at(0), at(1), at(1), at(2), at(3)];
     for (const [i, t] of made.entries()) {

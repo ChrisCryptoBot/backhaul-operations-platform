@@ -136,7 +136,7 @@ export async function resetShowcase(now = new Date()): Promise<ShowcaseResult> {
       const roomD = await roomFor("driver", 1, W, tx);
       if (!roomD.ok) throw new Error(roomD.message);
       const driver = await tx.driver.create({
-        data: { workspaceId: W, name: "Sam Showcase", assignedVehicleId: truck.id, cdlExpiry: new Date(now.getTime() + 600 * 86_400_000), medicalCardExpiry: new Date(now.getTime() + 300 * 86_400_000), carrierMcNumber: "1234565", carrierDotNumber: "3456785", payrollWorkerType: "contractor", payrollEmployeeId: "gus-show-0001" }
+        data: { workspaceId: W, name: "Sam Showcase", assignedVehicleId: truck.id, cdlExpiry: new Date(now.getTime() + 600 * 86_400_000), medicalCardExpiry: new Date(now.getTime() + 300 * 86_400_000), carrierMcNumber: "1234565", carrierDotNumber: "3456785", payArrangement: "contractor", payrollEmployeeId: "gus-show-0001" }
       });
       return { truck, driver };
     });

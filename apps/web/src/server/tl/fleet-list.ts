@@ -150,8 +150,6 @@ export async function listDriversPage(query: DriverPageQuery = {}, workspaceId =
       terminal: d.terminal,
       carrierMc: d.carrierMcNumber,
       carrierDot: d.carrierDotNumber,
-      payrollWorkerType: d.payrollWorkerType,
-      payrollEmployeeId: d.payrollEmployeeId,
       phoneUserId: d.phoneUserId,
       vetStatus: d.vetStatus,
       coiExpiresAt: d.coiExpiresAt,

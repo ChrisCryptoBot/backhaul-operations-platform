@@ -59,7 +59,7 @@ import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
 import { saveLoadDetails, type EditResult } from "@/server/tl/edit";
 import { assignFromQueue, assignOptions, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
-import { canAny } from "@/lib/roles";
+import { can, canAny } from "@/lib/roles";
 import type { Identity } from "@/server/tl/identity";
 
 /** Whether this person may see and set driver pay: the billing office's capability (a dispatcher has it only with the "Can also bill" grant). */
@@ -637,8 +637,9 @@ export async function saveRateConAction(dto: DraftDto, confirmed: boolean, vehic
 const refreshFleet = () => revalidatePath("/", "layout");
 
 export async function saveDriverAction(values: Record<string, string>, id: string | null): Promise<SaveResult<keyof DriverValues>> {
-  await requireCan("dispatch");
-  const out = await saveDriver(values, id);
+  const me = await requireCan("dispatch");
+  // How a driver is paid is locked to the billing office once they have a finalized statement (Payroll plan Phase 2); the server checks, the form only explains.
+  const out = await saveDriver(values, id, new Date(), { canPayout: can(me.role, me.grants, "payout") });
   if (out.ok) refreshFleet();
   return out;
 }
@@ -1701,9 +1702,9 @@ export async function setAdvanceActiveAction(id: string, active: boolean): Promi
   return out;
 }
 
-export async function markSettlementPaidAction(id: string, paidOn: string, method: string): Promise<SettleResult> {
+export async function markSettlementPaidAction(id: string, paidOn: string, method: string, reference?: string): Promise<SettleResult> {
   await requireCan("payout");
-  const out = await markSettlementPaid(id, { paidOn, method });
+  const out = await markSettlementPaid(id, { paidOn, method, reference: typeof reference === "string" ? reference : undefined });
   if (out.ok) refreshSettlements(id);
   return out;
 }
@@ -1728,18 +1729,19 @@ const asKind = (k: unknown): ImportKind | null => (k === "trucks" || k === "driv
 
 /** Reads a CSV and says what would be imported and what would not. Writes nothing. */
 export async function previewImportAction(kind: ImportKind, text: string): Promise<ImportPreview> {
-  await requireCan("read");
+  const me = await requireCan("read");
   const k = asKind(kind);
   if (!k || typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
-  return previewImport(k, text);
+  return previewImport(k, text, undefined, { canSetPayrollId: can(me.role, me.grants, "payout") });
 }
 
 /** Imports the rows that pass, 500 at a time, with one entry in the audit log. */
 export async function commitImportAction(kind: ImportKind, text: string, fileName: string): Promise<ImportResult> {
-  await requireCan("dispatch");
+  const me = await requireCan("dispatch");
   const k = asKind(kind);
   if (!k || typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
-  const out = await commitImport(k, text, typeof fileName === "string" ? fileName : "");
+  // Payroll ids in the file are taken only from someone who can pay drivers (Payroll plan Phase 2).
+  const out = await commitImport(k, text, typeof fileName === "string" ? fileName : "", new Date(), undefined, { canSetPayrollId: can(me.role, me.grants, "payout") });
   if (out.ok) revalidatePath("/", "layout");
   return out;
 }

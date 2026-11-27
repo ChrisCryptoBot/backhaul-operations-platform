@@ -20,7 +20,10 @@ const UNIT_OF = { trucks: "truck", drivers: "driver", trailers: "trailer" } as c
 
 type Read = { ok: false; error: string } | { ok: true; table: string[][]; trucks?: ImportCheck<TruckImport>; drivers?: ImportCheck<DriverImport & { truckId: string }>; trailers?: ImportCheck<TrailerImport> };
 
-async function read(kind: ImportKind, text: string, workspaceId: string): Promise<Read> {
+/** `canSetPayrollId`: whether the person importing may set payroll ids (payout, Payroll plan Phase 2); a row carrying one from anyone else is refused, not silently dropped. */
+export type ImportOpts = { canSetPayrollId?: boolean };
+
+async function read(kind: ImportKind, text: string, workspaceId: string, opts: ImportOpts = {}): Promise<Read> {
   const table = parseCsv(text);
   if (table.length === 0 || (table[0] ?? []).every((c) => c.trim() === "")) return { ok: false, error: "That file is empty. It needs a header row and one row per line." };
   if (kind === "trucks") {
@@ -33,11 +36,11 @@ async function read(kind: ImportKind, text: string, workspaceId: string): Promis
   }
   const [trucks, drivers, listed] = await Promise.all([
     prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true } }),
-    prisma.driver.findMany({ where: { workspaceId }, select: { name: true, phone: true } }),
+    prisma.driver.findMany({ where: { workspaceId }, select: { name: true, phone: true, payrollEmployeeId: true } }),
     terminalNames(workspaceId)
   ]);
   const byName = new Map(trucks.filter((t) => t.name).map((t) => [t.name!.toLowerCase(), t.id]));
-  return { ok: true, table, drivers: checkDriverRows(table, byName, new Set(drivers.map((d) => driverKey(d.name, d.phone ?? ""))), new Set(listed.map((n) => n.toLowerCase()))) };
+  return { ok: true, table, drivers: checkDriverRows(table, byName, new Set(drivers.map((d) => driverKey(d.name, d.phone ?? ""))), new Set(listed.map((n) => n.toLowerCase())), { canSet: opts.canSetPayrollId === true, existingIds: new Set(drivers.flatMap((d) => (d.payrollEmployeeId ? [d.payrollEmployeeId] : []))) }) };
 }
 
 export type ImportPreview =
@@ -62,8 +65,8 @@ export type ImportPreview =
 const NOT_USABLE = (check: ImportCheck<unknown>): string | null =>
   check.tooMany ? `That file has more than ${IMPORT_MAX_ROWS.toLocaleString("en-US")} rows. Split it and load the parts one at a time.` : check.header.missing.length > 0 ? `The file needs a ${check.header.missing.join(" and ")} column.` : null;
 
-export async function previewImport(kind: ImportKind, text: string, workspaceId = currentWorkspaceId()): Promise<ImportPreview> {
-  const r = await read(kind, text, workspaceId);
+export async function previewImport(kind: ImportKind, text: string, workspaceId = currentWorkspaceId(), opts: ImportOpts = {}): Promise<ImportPreview> {
+  const r = await read(kind, text, workspaceId, opts);
   if (!r.ok) return r;
   const check = (r.trucks ?? r.drivers ?? r.trailers)!;
   const refused = NOT_USABLE(check);
@@ -74,8 +77,8 @@ export async function previewImport(kind: ImportKind, text: string, workspaceId 
 
 export type ImportResult = { ok: true; created: number; skipped: number; kind: ImportKind } | { ok: false; error: string };
 
-export async function commitImport(kind: ImportKind, text: string, fileName: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<ImportResult> {
-  const r = await read(kind, text, workspaceId);
+export async function commitImport(kind: ImportKind, text: string, fileName: string, now = new Date(), workspaceId = currentWorkspaceId(), opts: ImportOpts = {}): Promise<ImportResult> {
+  const r = await read(kind, text, workspaceId, opts);
   if (!r.ok) return r;
   const check = (r.trucks ?? r.drivers ?? r.trailers)!;
   const refused = NOT_USABLE(check);
@@ -153,7 +156,9 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
           assignedVehicleId: d.truckId || null,
           defaultPayKind: d.values.payKind || null,
           defaultPayRate: d.payRate,
-          terminal: termOf(d.values.terminal)
+          terminal: termOf(d.values.terminal),
+          payArrangement: d.values.payArrangement || null,
+          payrollEmployeeId: d.payrollEmployeeId || null
         }));
         for (let i = 0; i < rows.length; i += IMPORT_CHUNK) await tx.driver.createMany({ data: rows.slice(i, i + IMPORT_CHUNK) });
       }

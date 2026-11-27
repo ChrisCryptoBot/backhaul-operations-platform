@@ -64,12 +64,12 @@ describe.skipIf(!run)("invoices, settlements and payroll readiness on the demo d
     houstonTruckId = houstonTruck.id;
     dallasDriverId = (
       await prisma.driver.create({
-        data: { workspaceId: W, name: "IR Dallas Driver", terminal: "Dallas", payrollWorkerType: "contractor", payrollEmployeeId: "D-101" } as never
+        data: { workspaceId: W, name: "IR Dallas Driver", terminal: "Dallas", payArrangement: "contractor", payrollEmployeeId: "D-101" } as never
       })
     ).id;
     houstonDriverId = (
       await prisma.driver.create({
-        data: { workspaceId: W, name: "IR Houston Driver", terminal: "Houston", payrollWorkerType: "employee", payrollEmployeeId: "H-202" } as never
+        data: { workspaceId: W, name: "IR Houston Driver", terminal: "Houston", payArrangement: "company", payrollEmployeeId: "H-202" } as never
       })
     ).id;
   });

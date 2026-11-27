@@ -58,7 +58,7 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
     // The payroll and factoring races below stand in a LIVE adapter: a fleet with counsel's sign-off on the server and money moving switched on (Gap 14).
     await prisma.workspace.create({ data: { id: W, name: "Part C desk", plan: "enterprise", moneyMovingLive: true } });
     const ok = { cdlExpiry: day(900), medicalCardExpiry: day(900) };
-    driver1 = (await prisma.driver.create({ data: { workspaceId: W, name: "C Driver One", ...ok, payrollWorkerType: "employee", payrollEmployeeId: "emp-1" } })).id;
+    driver1 = (await prisma.driver.create({ data: { workspaceId: W, name: "C Driver One", ...ok, payArrangement: "company", payrollEmployeeId: "emp-1" } })).id;
     driver2 = (await prisma.driver.create({ data: { workspaceId: W, name: "C Driver Two", ...ok } })).id;
   });
   beforeEach(() => {
@@ -325,10 +325,10 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
     expect(await voidSettlement(free.id, "Mistake", new Date(), W)).toMatchObject({ ok: true });
   });
 
-  test("a statement goes to payroll once even when two sends race, and a failed send gives its claim back", async () => {
+  test("a statement goes to payroll once even when two sends race; a refusal gives its claim back, no answer holds it", async () => {
     const { partnerAdapters } = await import("@/server/partners/call");
     const { connectPartner } = await import("@/server/partners/connections");
-    const { sendToPayroll } = await import("@/server/partners/payroll");
+    const { resolvePayrollStatus, sendToPayroll } = await import("@/server/partners/payroll");
     const originals = { ...partnerAdapters };
     try {
       process.env.GUSTO_CLIENT_ID = "a";
@@ -337,17 +337,23 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
       const s = await prisma.settlement.create({ data: { workspaceId: W, number: "C-ST-3", driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
 
       let calls = 0;
-      let fail = true;
+      let fail: string | null = "bad_request";
       (partnerAdapters as Record<string, unknown>).payroll = async () => {
         calls += 1;
         await new Promise((r) => setTimeout(r, 60));
-        return fail ? { ok: false, code: "upstream_error", message: "down" } : { ok: true, data: { reference: "PAY-C" } };
+        return fail ? { ok: false, code: fail, message: "refused" } : { ok: true, data: { reference: "PAY-C" } };
       };
-      // the first attempt fails: nothing is left claimed, so it can be sent again
+      // A refusal: payroll did not take it, so nothing is left claimed and it can be sent again.
       expect(await sendToPayroll([s.id], new Date(), W)).toMatchObject({ ok: false });
       expect(await prisma.settlement.findUniqueOrThrow({ where: { id: s.id } })).toMatchObject({ payrollSentAt: null, payrollReference: null });
+      // No answer (Payroll plan 1.2): payroll may have taken it, so it is held "Sent, no answer yet" and cannot be sent again until it is resolved.
+      fail = "upstream_error";
+      expect(await sendToPayroll([s.id], new Date(), W)).toMatchObject({ ok: false, code: "upstream_error" });
+      expect((await prisma.settlement.findUniqueOrThrow({ where: { id: s.id } })).payrollReference).toMatch(/^unconfirmed:/);
+      expect(await sendToPayroll([s.id], new Date(), W)).toMatchObject({ ok: false });
+      expect(await resolvePayrollStatus(s.id, { resolution: "released", reason: "Checked with payroll: never received" }, new Date(), W)).toMatchObject({ ok: true });
 
-      fail = false;
+      fail = null;
       calls = 0;
       const both = await Promise.all([sendToPayroll([s.id], new Date(), W), sendToPayroll([s.id], new Date(), W)]);
       expect(both.filter((r) => r.ok)).toHaveLength(1);

@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { ACCOUNT_KEYS, checkAccountsForm, resolveAccounts, unmappedOf, unmappedSentence, type AccountMap, type AccountsForm } from "@/lib/accounting-map";
 import { buildJournal, journalCsv, type JAdvance, type JInvoice, type JSettlement } from "@/lib/journal";
 import { advanceLabel } from "@/lib/deductions";
@@ -85,10 +86,10 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
       where: { workspaceId, status: { not: "void" }, kind: { in: ["invoice", "credit_memo"] } },
       include: { lines: { select: { kind: true, amount: true } }, payments: { select: { id: true, amount: true, paidAt: true, source: true } } }
     }),
-    prisma.settlement.findMany({ where: { workspaceId, status: "final", voidedAt: null, finalizedAt: { not: null } }, include: { driver: { select: { name: true, payrollWorkerType: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } }),
+    prisma.settlement.findMany({ where: { workspaceId, status: "final", voidedAt: null, finalizedAt: { not: null } }, include: { driver: { select: { name: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } }),
     // Only a settled purchase is an expense: a pending, declined or voided one never reaches the books.
     prisma.fuelTransaction.findMany({ where: { workspaceId, status: "settled" }, select: { id: true, postedAt: true, amount: true, location: true } }),
-    prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true, payrollWorkerType: true } } } })
+    prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true } } } })
   ]);
 
   const jInvoices: JInvoice[] = invoices.map((i) => ({
@@ -105,18 +106,20 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
     payments: i.payments.map((p) => ({ id: p.id, amount: cents(p.amount)!, paidAt: p.paidAt, source: p.source })),
     factoring: { fundedAt: i.factoringFundedAt, advance: cents(i.factoringAdvance), fee: cents(i.factoringFee), reserveReleased: cents(i.factoringReserveReleased), chargeback: cents(i.factoringChargeback), reserveReleasedAt: i.factoringReserveReleasedAt, chargedBackAt: i.factoringChargedBackAt, updatedAt: i.factoringUpdatedAt }
   }));
+  // The one classification (Payroll plan Phase 2): a statement is booked as the worker type frozen on it; an advance (no statement) as the driver is classified now.
+  const workerTypes = await resolvedWorkerTypes(workspaceId, [...settlements.filter((s) => !s.workerType).map((s) => s.driverId), ...advances.map((a) => a.driverId)]);
   const jSettlements: JSettlement[] = settlements.map((s) => ({
     id: s.id,
     number: s.number,
     driver: s.driver.name,
-    workerType: s.driver.payrollWorkerType,
+    workerType: s.workerType ?? workerTypes.get(s.driverId) ?? null,
     finalizedAt: s.finalizedAt!,
     total: cents(s.total) ?? 0,
     // The frozen rows (Wave 4 step 1), never the statement's JSON: every kind of line the statement carries is booked.
     rows: s.lineRows.map((r) => ({ kind: r.kind, amount: cents(r.amount)! })),
     paidAt: s.paidAt
   }));
-  const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: a.driver.payrollWorkerType, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method }) }));
+  const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method }) }));
 
   const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location })) }, { zone, from, to });
   if (out.problems.length > 0) return { ok: false, error: `${out.problems.length} ${out.problems.length === 1 ? "record cannot" : "records cannot"} be booked as they stand.`, problems: out.problems, unmapped: [] };

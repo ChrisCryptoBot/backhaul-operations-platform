@@ -143,6 +143,18 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
           {data.hiddenByTerminal} finalized {data.hiddenByTerminal === 1 ? "statement" : "statements"} hidden by the <b>{terminal}</b> terminal filter.
         </p>
       ) : null}
+      {data.notSetUp.count > 0 ? (
+        <p className="tl-note warn t-lede" role="note" data-not-set-up>
+          {data.notSetUp.count} {data.notSetUp.count === 1 ? "driver has" : "drivers have"} a statement waiting and no payroll id:{" "}
+          {data.notSetUp.drivers.map((d, i) => (
+            <React.Fragment key={d.id}>
+              {i > 0 ? ", " : ""}
+              <Link href={`/drivers/${d.id}`}>{d.name}</Link>
+            </React.Fragment>
+          ))}
+          {data.notSetUp.count > data.notSetUp.drivers.length ? `, and ${data.notSetUp.count - data.notSetUp.drivers.length} more` : ""}. Set it on their Payroll and tax card.
+        </p>
+      ) : null}
       <div className="tl-grid cols-4">
         <Stat label="Ready to send" value={String(data.ready)} sub="set up with payroll, not sent" />
         <Stat

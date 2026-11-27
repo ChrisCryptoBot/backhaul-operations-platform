@@ -40,9 +40,6 @@ export type DriverValues = {
   /** The carrier authority the driver (or their company) runs under: digits, for the insurance check. Blank when they drive under yours. */
   carrierMc: string;
   carrierDot: string;
-  /** Payroll: "employee" or "contractor", and the id the payroll company knows them by. */
-  payrollWorkerType: string;
-  payrollEmployeeId: string;
   /** The driver's own phone account (the id their TrueLane app signs in with). Blank: you record their answers on the desk. */
   phoneUserId: string;
 };
@@ -93,16 +90,12 @@ export function validateDriver(input: Raw): DriverCheck {
     terminal: str(input.terminal).replace(/\s+/g, " "),
     carrierMc: str(input.carrierMc).replace(/^mc[\s-]*/i, ""),
     carrierDot: str(input.carrierDot).replace(/^dot[\s-]*/i, ""),
-    payrollWorkerType: str(input.payrollWorkerType),
-    payrollEmployeeId: str(input.payrollEmployeeId),
     phoneUserId: str(input.phoneUserId)
   };
   const errors: Partial<Record<keyof DriverValues, string>> = {};
   if (v.carrierMc && !/^\d{3,8}$/.test(v.carrierMc)) errors.carrierMc = "Digits only, for example 123456.";
   if (v.carrierDot && !/^\d{3,8}$/.test(v.carrierDot)) errors.carrierDot = "Digits only, for example 1234567.";
   if (v.payArrangement && !isPayArrangement(v.payArrangement)) errors.payArrangement = `Pick ${PAY_ARRANGEMENTS.join(" or ")}.`;
-  if (v.payrollWorkerType && v.payrollWorkerType !== "employee" && v.payrollWorkerType !== "contractor") errors.payrollWorkerType = "Employee or contractor.";
-  if (v.payrollEmployeeId.length > 60) errors.payrollEmployeeId = "That id is too long.";
   if (v.phoneUserId && !/^[A-Za-z0-9_.:@-]{3,200}$/.test(v.phoneUserId)) errors.phoneUserId = "Paste the id exactly as the driver's app shows it: letters, digits and _ . : @ - only.";
   if (v.terminal.length > TERMINAL_MAX_LENGTH) errors.terminal = "That terminal name is too long.";
   if (v.name.length < 2) errors.name = "Type the driver's name.";
@@ -136,6 +129,8 @@ export function validateDriver(input: Raw): DriverCheck {
  * lives with the payroll company. A box with more than four digits is refused, not cut down, so a full number is never quietly kept in part.
  */
 export type DriverTaxValues = {
+  /** The id the payroll company knows them by (Payroll plan Phase 2: the billing office's, never the driver form's). One per worker in a workspace. */
+  payrollEmployeeId: string;
   legalName: string;
   tinType: string;
   tinLast4: string;
@@ -146,12 +141,13 @@ export type DriverTaxValues = {
   taxState: string;
   taxZip: string;
 };
-export const BLANK_DRIVER_TAX: DriverTaxValues = { legalName: "", tinType: "", tinLast4: "", tinStatus: "none", taxAddressLine1: "", taxAddressLine2: "", taxCity: "", taxState: "", taxZip: "" };
+export const BLANK_DRIVER_TAX: DriverTaxValues = { payrollEmployeeId: "", legalName: "", tinType: "", tinLast4: "", tinStatus: "none", taxAddressLine1: "", taxAddressLine2: "", taxCity: "", taxState: "", taxZip: "" };
 
 export type DriverTaxCheck = { ok: true; value: DriverTaxValues } | { ok: false; errors: Partial<Record<keyof DriverTaxValues, string>> };
 
 export function validateDriverTax(input: Raw): DriverTaxCheck {
   const v: DriverTaxValues = {
+    payrollEmployeeId: str(input.payrollEmployeeId),
     legalName: str(input.legalName).replace(/\s+/g, " "),
     tinType: str(input.tinType).toLowerCase(),
     tinLast4: str(input.tinLast4),
@@ -163,6 +159,8 @@ export function validateDriverTax(input: Raw): DriverTaxCheck {
     taxZip: str(input.taxZip)
   };
   const errors: Partial<Record<keyof DriverTaxValues, string>> = {};
+  if (v.payrollEmployeeId.length > 60) errors.payrollEmployeeId = "That id is too long.";
+  else if (/\s/.test(v.payrollEmployeeId)) errors.payrollEmployeeId = "Paste the id exactly as the payroll company shows it, with no spaces.";
   if (v.legalName.length > 120) errors.legalName = "That name is too long.";
   if (v.tinType && !TIN_TYPES.some((t) => t.key === v.tinType)) errors.tinType = "SSN or EIN.";
   // Count every digit typed, whatever separates them: "123-45-6789" is nine digits and is refused whole.

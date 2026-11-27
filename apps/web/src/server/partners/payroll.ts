@@ -6,6 +6,7 @@ import { recordAudit } from "@/server/tl/audit";
 import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { allowedFor } from "@/server/tl/scope";
+import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { payrollParts } from "@/lib/settlement";
 import { PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, isPayrollInternalRef, payrollStateOf, type PayrollState } from "@/lib/statement-pay";
 import { callPartner, partnerState, providerName } from "./call";
@@ -48,11 +49,13 @@ export type PayrollRow = {
 
 export const PAYROLL_PAGE = 50;
 export const PAYROLL_MAX_BATCH = 200;
+/** How many drivers without a payroll id the page names; the rest are counted. */
+export const NOT_SET_UP_SHOWN = 8;
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 const readiness = (
-  d: { payrollWorkerType: string | null; payrollEmployeeId: string | null },
+  d: { payrollEmployeeId: string | null },
   s: { paidAt?: Date | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number },
   now: Date
 ): string | null => {
@@ -63,7 +66,6 @@ const readiness = (
   if (state === "paid") return "Already marked paid (by check or transfer), so sending it to payroll would pay the driver twice.";
   if (s.total != null && s.total <= 0) return "It comes to nothing or less: the driver owes money. Carry it as an adjustment on the next statement.";
   if (s.wagesCents != null && s.wagesCents < 0) return "Wages after adjustments are below zero. Move non-wage deductions out of wage adjustments before sending to payroll.";
-  if (!d.payrollWorkerType) return "Set the driver's worker type.";
   if (!d.payrollEmployeeId) return "Add the driver's payroll id.";
   return null;
 };
@@ -85,7 +87,7 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
     paidAt: null,
     total: { gt: 0 },
     ...unsentWhere,
-    driver: { payrollWorkerType: { not: null }, payrollEmployeeId: { not: null }, ...terminalDriver }
+    driver: { payrollEmployeeId: { not: null }, ...terminalDriver }
   };
 
   const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state] = await Promise.all([
@@ -102,6 +104,14 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
     .map((r) => r.id);
   const blockedReadyCount = candidateReadyRows.length - readyIds.length;
   const ready = Math.max(0, candidateReadyRows.length < PAYROLL_MAX_BATCH ? readyIds.length : (await prisma.settlement.count({ where: readyWhere })) - blockedReadyCount);
+  // Drivers with a finalized statement waiting (not sent, not paid) and no payroll id: found here, before anyone tries to send (Payroll plan Phase 2).
+  const notSetUpWhere = { workspaceId, payrollEmployeeId: null, ...terminalDriver, settlements: { some: { status: "final", paidAt: null, payrollSentAt: null } } };
+  const [notSetUp, notSetUpCount] = await Promise.all([
+    prisma.driver.findMany({ where: notSetUpWhere, select: { id: true, name: true }, orderBy: [{ name: "asc" }, { id: "asc" }], take: NOT_SET_UP_SHOWN }),
+    prisma.driver.count({ where: notSetUpWhere })
+  ]);
+  // The worker type each statement was frozen as at finalize (Payroll plan Phase 2); only a statement from before that column falls back to the driver's now.
+  const workerTypes = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
   const list: PayrollRow[] = rows.map((s) => {
     const pState = payrollStateOf(s, now);
     const hasRows = s.lineRows.length > 0;
@@ -115,7 +125,7 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
       periodEnd: s.periodEnd,
       total: num(s.total),
       finalizedAt: s.finalizedAt,
-      workerType: s.driver.payrollWorkerType,
+      workerType: s.workerType ?? workerTypes.get(s.driverId) ?? null,
       employeeId: s.driver.payrollEmployeeId,
       sentAt: s.payrollSentAt,
       reference: isPayrollInternalRef(s.payrollReference) ? null : s.payrollReference,
@@ -129,7 +139,7 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
     };
   });
   const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent)) : 0;
-  return { rows: list, readyIds, hiddenByTerminal, total, page, pageSize: PAYROLL_PAGE, sent, unsent, ready, state };
+  return { rows: list, readyIds, hiddenByTerminal, total, page, pageSize: PAYROLL_PAGE, sent, unsent, ready, state, notSetUp: { count: notSetUpCount, drivers: notSetUp } };
 }
 
 export type SendResult = { ok: true; sent: number; reference: string; refused?: number; refusedNote?: string } | { ok: false; error: string; code?: string };
@@ -191,6 +201,7 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
       }
     });
   };
+  const sendTypes = await resolvedWorkerTypes(workspaceId, statements.filter((s) => !s.workerType).map((s) => s.driverId));
   let called;
   try {
     called = await callPartner(
@@ -202,7 +213,7 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
           idempotencyKey: `statement:${s.id}`,
           number: s.number,
           employeeId: s.driver.payrollEmployeeId,
-          workerType: s.driver.payrollWorkerType,
+          workerType: s.workerType ?? sendTypes.get(s.driverId) ?? null,
           total: num(s.total),
           periodStart: s.periodStart.toISOString().slice(0, 10),
           periodEnd: s.periodEnd.toISOString().slice(0, 10),
@@ -234,6 +245,10 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
     if (accepted.length > 0) {
       // Sent again after a refusal: the refusal is history now (it stays in the audit log).
       await tx.settlement.updateMany({ where: { id: { in: accepted.map((s) => s.id) }, workspaceId, payrollReference: claimRef }, data: { payrollReference: reference, payrollCheckedAt: null, payrollRejectedAt: null, payrollRejectReason: null } });
+      // Each statement keeps the payroll id it was actually sent under (Payroll plan Phase 2), whatever the driver's id becomes later.
+      const byPayrollId = new Map<string, string[]>();
+      for (const s of accepted) if (s.driver.payrollEmployeeId) byPayrollId.set(s.driver.payrollEmployeeId, [...(byPayrollId.get(s.driver.payrollEmployeeId) ?? []), s.id]);
+      for (const [payrollEmployeeId, sids] of byPayrollId) await tx.settlement.updateMany({ where: { id: { in: sids }, workspaceId }, data: { payrollEmployeeId } });
       await tx.driver.updateMany({ where: { id: { in: [...new Set(accepted.map((s) => s.driverId))] }, workspaceId }, data: { payrollStatus: "sent" } });
       const total = accepted.reduce((sum, s) => sum.plus(new Prisma.Decimal(num(s.total))), new Prisma.Decimal(0)).toDecimalPlaces(2).toNumber();
       await recordAudit(

@@ -47,7 +47,7 @@ describe.skipIf(!run)("driver receipts over the bridge", () => {
   beforeAll(async () => {
     savedOrg = (await prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { bridgeOrgId: true } })).bridgeOrgId;
     await prisma.workspace.update({ where: { id: ws }, data: { bridgeOrgId: ORG } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Receipt Test", phoneUserId: PHONE, payrollWorkerType: "contractor" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Receipt Test", phoneUserId: PHONE, payArrangement: "contractor" } })).id;
     const { id: _i, createdAt: _c, updatedAt: _u, ...rest } = await prisma.load.findFirstOrThrow({ where: { workspaceId: ws, loadNumber: "DM-40006" } });
     void _i; void _c; void _u;
     loadId = (await prisma.load.create({ data: { ...(rest as object), loadNumber: "RCPT-1", status: "completed", completedAt: new Date(now.getTime() - 2 * DAY), loadedMiles: 400, assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } as never })).id;

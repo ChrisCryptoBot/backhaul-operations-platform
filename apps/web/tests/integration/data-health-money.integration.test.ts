@@ -75,7 +75,7 @@ describe.skipIf(!run)("Data health: money records agree", () => {
   beforeAll(async () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: W, plan: "enterprise", timezone: "America/Chicago" } as never });
-    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Sam Owner", payrollWorkerType: "contractor" } as never });
+    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Sam Owner", payArrangement: "contractor" } as never });
 
     // Invoices: one clean, and one failure for each invoice-side check.
     await mkLoad("L-OK", { paymentStatus: "invoiced", invoicedAmount: D("1000") });

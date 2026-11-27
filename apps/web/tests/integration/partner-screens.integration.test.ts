@@ -162,7 +162,7 @@ describe.skipIf(!run)("the partner data, kept and shown", () => {
   });
 
   test("payroll: a cleared run marks the statement paid by payroll, once, and the list says so", async () => {
-    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Payroll Driver", payrollEmployeeId: "w-77", payrollWorkerType: "contractor" } });
+    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Payroll Driver", payrollEmployeeId: "w-77", payArrangement: "contractor" } });
     const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-SC-2", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 640 }] }, total: 640, finalizedAt: days(-1) } });
     const sent = await sendToPayroll([st.id], new Date(), W);
     expect(sent).toMatchObject({ ok: true });

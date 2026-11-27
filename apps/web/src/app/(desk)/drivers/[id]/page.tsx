@@ -16,7 +16,7 @@ import { listAudit } from "@/server/tl/audit";
 import { numOrNull } from "@/server/tl/convert";
 import { getDriverDetail } from "@/server/tl/driver-detail";
 import { workspacePaySettings } from "@/server/tl/dispatch";
-import { PAY_ARRANGEMENT_LABEL, resolvePayArrangement } from "@/lib/pay-arrangement";
+import { PAY_ARRANGEMENT_LABEL, WORKER_TYPE_LABEL, resolvePayArrangement, workerTypeOf } from "@/lib/pay-arrangement";
 import { listDriverSettlements } from "@/server/tl/settlement";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { DriverCodeEdit } from "@/components/desk/driver-code-edit";
@@ -74,13 +74,15 @@ export default async function DriverPage({ params }: { params: { id: string } })
     terminal: p.terminal ?? "",
     carrierMc: p.carrierMcNumber ?? "",
     carrierDot: p.carrierDotNumber ?? "",
-    payrollWorkerType: p.payrollWorkerType ?? "",
-    payrollEmployeeId: p.payrollEmployeeId ?? "",
     phoneUserId: p.phoneUserId ?? "",
     active: p.active,
     onLoads: d.open.length,
     onLoadNumbers: d.open.map((o) => o.loadNumber ?? "a load")
   };
+
+  // The one classification (Payroll plan Phase 2): the resolved pay arrangement decides W-2 or 1099.
+  const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: (await workspacePaySettings()).defaultPayArrangement });
+  const workerType = workerTypeOf(arrangement);
 
   const statementStatus = (st: (typeof statements.rows)[number]) => {
     if (st.status === "void") return <span className="tl-chip bad">Void</span>;
@@ -171,7 +173,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
             <dd>{p.medicalCardExpiry ? `to ${shortDate(p.medicalCardExpiry)}` : <span className="dim">Not on file</span>}</dd>
             <dt>Pay arrangement</dt>
             <dd>
-              {PAY_ARRANGEMENT_LABEL[resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: (await workspacePaySettings()).defaultPayArrangement })]}
+              {PAY_ARRANGEMENT_LABEL[arrangement]}
               {p.payArrangement ? null : <span className="dim"> (default)</span>}
             </dd>
             <dt>Usual pay</dt>
@@ -189,11 +191,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
           </dl>
         </Card>
         <Card title="Their phone">
-          <DriverPhoneLink driverId={p.id} driverName={p.name} view={linkView} suggestedRole={link.role ?? suggestedLinkRole(p.payrollWorkerType)} canEdit={canRoster} />
+          <DriverPhoneLink driverId={p.id} driverName={p.name} view={linkView} suggestedRole={link.role ?? suggestedLinkRole(workerType)} canEdit={canRoster} />
         </Card>
         {seeTax ? (
           <Card
-            title="Tax profile (1099)"
+            title="Payroll and tax"
             action={
               <CanGate caps={["payout"]}>
                 <DriverTaxEdit driverId={p.id} driverName={p.name} initial={driverTaxValuesOf(p)} />
@@ -201,7 +203,12 @@ export default async function DriverPage({ params }: { params: { id: string } })
             }>
             <dl className="tl-kv">
               <dt>Worker type</dt>
-              <dd>{p.payrollWorkerType === "contractor" ? "Contractor (1099)" : p.payrollWorkerType === "employee" ? "Employee (W-2, through payroll)" : "Not set"}</dd>
+              <dd>
+                {WORKER_TYPE_LABEL[workerType]}
+                <span className="dim"> · from the pay arrangement</span>
+              </dd>
+              <dt>Payroll id</dt>
+              <dd>{p.payrollEmployeeId ?? <span className="dim">Not set: payroll cannot pay this driver yet</span>}</dd>
               <dt>Legal name</dt>
               <dd>{p.legalName ?? <span className="dim">Not on file</span>}</dd>
               <dt>TIN</dt>
@@ -211,7 +218,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
               <dt>Mailing address</dt>
               <dd>{addressText(p) ?? <span className="dim">Not on file</span>}</dd>
             </dl>
-            {p.payrollWorkerType === "contractor" && profileGaps(p).length > 0 ? (
+            {workerType === "contractor" && profileGaps(p).length > 0 ? (
               <p className="tl-note warn f1099-gap">Missing for a 1099: {profileGaps(p).join(", ")}.</p>
             ) : null}
             <p className="tl-note f1099-gap">

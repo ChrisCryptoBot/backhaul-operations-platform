@@ -33,7 +33,7 @@ describe.skipIf(!run)("invoices and statements on the demo database", () => {
   beforeAll(async () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "II desk", plan: "enterprise" } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "II Driver", payrollWorkerType: "contractor", payrollEmployeeId: "E-1" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "II Driver", payArrangement: "contractor", payrollEmployeeId: "E-1" } })).id;
   });
   afterAll(wipe);
 

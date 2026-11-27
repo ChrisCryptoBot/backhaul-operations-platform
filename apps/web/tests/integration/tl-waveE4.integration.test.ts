@@ -112,7 +112,7 @@ describe.skipIf(!run)("the partner seams", () => {
     const truck = await prisma.vehicle.create({ data: { workspaceId: W, name: "E4 Truck 1", costProfile: { create: cost } } });
     const truck2 = await prisma.vehicle.create({ data: { workspaceId: W, name: "E4 Truck 2", costProfile: { create: cost } } });
     const driver = await prisma.driver.create({ data: { workspaceId: W, name: "E4 Driver", cdlExpiry: days(900), medicalCardExpiry: days(900), carrierMcNumber: "123456" } });
-    const ready = await prisma.driver.create({ data: { workspaceId: W, name: "E4 Ready", payrollWorkerType: "employee", payrollEmployeeId: "emp-77" } });
+    const ready = await prisma.driver.create({ data: { workspaceId: W, name: "E4 Ready", payArrangement: "company", payrollEmployeeId: "emp-77" } });
     const stops = (n: number) => ({ create: [{ stopSequence: 1, stopType: "pickup", stopRole: "pickup", addressString: "Dallas, TX", timeWindowEarliest: days(-n - 2), timeWindowLatest: days(-n - 2) }, { stopSequence: 2, stopType: "delivery", stopRole: "delivery", addressString: "Tulsa, OK", timeWindowEarliest: days(-n), timeWindowLatest: days(-n), podPhotoUrl: "pod.jpg" }] });
     const load = await prisma.load.create({ data: { workspaceId: W, loadNumber: "E4-L1", status: "completed", completedAt: days(-3), quotedRevenue: 1500, vehicleId: truck.id, paymentStatus: "invoiced", invoiceNumber: "E4-INV-1", invoicedAt: days(-2), invoicedAmount: 1500, rateConPath: "rc.pdf", stops: stops(3) } });
     const noDoc = await prisma.load.create({ data: { workspaceId: W, loadNumber: "E4-L2", status: "completed", completedAt: days(-3), quotedRevenue: 900, paymentStatus: "invoiced", invoiceNumber: "E4-INV-2", invoicedAt: days(-2), invoicedAmount: 900, stops: { create: [{ stopSequence: 1, stopType: "pickup", addressString: "Dallas, TX" }] } } });
@@ -268,9 +268,10 @@ describe.skipIf(!run)("the partner seams", () => {
     const draft = await make(ids.ready, "E4-ST-4", "draft");
     const list = await listPayroll({ filter: "all" }, W);
     expect(list.rows.find((r) => r.id === a.id)!.notReady).toBeNull();
-    expect(list.rows.find((r) => r.id === notSetUp.id)!.notReady).toBe("Set the driver's worker type.");
+    // Payroll plan Phase 2: every driver resolves to a worker type (the pay arrangement), so what is missing is the payroll id.
+    expect(list.rows.find((r) => r.id === notSetUp.id)!.notReady).toBe("Add the driver's payroll id.");
     expect(list.rows.some((r) => r.id === draft.id)).toBe(false); // a draft is not final
-    expect(await sendToPayroll([notSetUp.id], new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("worker type") });
+    expect(await sendToPayroll([notSetUp.id], new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("payroll id") });
     expect(await sendToPayroll([draft.id], new Date(), W)).toMatchObject({ ok: false });
     process.env.GUSTO_CLIENT_ID = "a";
     process.env.GUSTO_CLIENT_SECRET = "b";

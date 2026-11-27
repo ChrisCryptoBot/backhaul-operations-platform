@@ -34,8 +34,8 @@ describe.skipIf(!run)("advances", () => {
   beforeAll(async () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "Advances desk", plan: "enterprise" } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Owner Op", payrollWorkerType: "contractor" } })).id;
-    employeeId = (await prisma.driver.create({ data: { workspaceId: W, name: "Company Driver", payrollWorkerType: "employee" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Owner Op", payArrangement: "contractor" } })).id;
+    employeeId = (await prisma.driver.create({ data: { workspaceId: W, name: "Company Driver", payArrangement: "company" } })).id;
     // A $400 load each week ($0.50 a mile x 800).
     for (const [n, day] of [["A-1", "2026-10-06"], ["A-2", "2026-10-13"], ["A-3", "2026-10-20"], ["A-4", "2026-10-27"]] as const)
       await prisma.load.create({ data: { workspaceId: W, loadNumber: n, status: "completed", completedAt: noon(day), quotedRevenue: 2000, loadedMiles: 800, originAddress: "Dallas, TX", destinationAddress: "Austin, TX", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } });

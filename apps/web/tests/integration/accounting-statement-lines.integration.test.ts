@@ -68,8 +68,8 @@ describe.skipIf(!run)("journal and QuickBooks agree with the statement rows", ()
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "Rows desk", plan: "enterprise" } });
     resetSandboxBook(SANDBOX_REALM, W);
-    owner = (await prisma.driver.create({ data: { workspaceId: W, name: "Sam Owner", payrollWorkerType: "contractor" } })).id;
-    employee = (await prisma.driver.create({ data: { workspaceId: W, name: "Pat Employee", payrollWorkerType: "employee" } })).id;
+    owner = (await prisma.driver.create({ data: { workspaceId: W, name: "Sam Owner", payArrangement: "contractor" } })).id;
+    employee = (await prisma.driver.create({ data: { workspaceId: W, name: "Pat Employee", payArrangement: "company" } })).id;
     const load = (n: string, d: string, driverId: string) =>
       prisma.load.create({ data: { workspaceId: W, loadNumber: n, status: "completed", completedAt: noon(d), quotedRevenue: 2000, loadedMiles: 800, originAddress: "Dallas, TX", destinationAddress: "Austin, TX", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } });
     for (const [n, d] of [["R-1", "2026-10-06"], ["R-2", "2026-10-13"], ["R-3", "2026-10-20"], ["R-4", "2026-10-27"]] as const) await load(n, d, owner);

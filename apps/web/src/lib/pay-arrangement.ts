@@ -35,7 +35,16 @@ export function resolvePayArrangement(input: { driverArrangement?: string | null
   return "company";
 }
 
-export const resolveIsContractor = (input: { driverArrangement?: string | null; inviteRole?: string | null; workspaceDefault?: string | null }): boolean =>
+/**
+ * The one classification (Payroll plan Phase 2, Q1): the pay arrangement decides the worker type. A company driver is a W-2 employee (paid only through payroll,
+ * rule E); a contractor is a 1099 contractor.
+ */
+export type WorkerType = "employee" | "contractor";
+export const workerTypeOf = (arrangement: PayArrangement): WorkerType => (arrangement === "contractor" ? "contractor" : "employee");
+export const isWorkerType = (v: unknown): v is WorkerType => v === "employee" || v === "contractor";
+export const WORKER_TYPE_LABEL: Record<WorkerType, string> = { employee: "Employee (W-2, through payroll)", contractor: "Contractor (1099)" };
+
+export const resolveIsContractor =(input: { driverArrangement?: string | null; inviteRole?: string | null; workspaceDefault?: string | null }): boolean =>
   resolvePayArrangement(input) === "contractor";
 
 /**

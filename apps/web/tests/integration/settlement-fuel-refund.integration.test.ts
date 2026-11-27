@@ -42,7 +42,7 @@ describe.skipIf(!run)("a fuel purchase voided after it was deducted", () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "SFR desk", plan: "enterprise" } });
     truckId = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 7", type: "dry_van" } })).id;
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Refund Driver", assignedVehicleId: truckId, payrollWorkerType: "contractor" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Refund Driver", assignedVehicleId: truckId, payArrangement: "contractor" } })).id;
     for (const [n, day] of [["SFR-1", "2026-11-04"], ["SFR-2", "2026-11-11"]] as const)
       await prisma.load.create({ data: { workspaceId: W, vehicleId: truckId, loadNumber: n, status: "completed", completedAt: noon(day), quotedRevenue: 1200, loadedMiles: 400, originAddress: "A", destinationAddress: "B", assignment: { create: { driverId, payKind: "flat", payRate: 500, status: "completed" } } } });
     await storePurchases("wex", [P("settled")], { workspaceId: W, vehicleId: truckId });

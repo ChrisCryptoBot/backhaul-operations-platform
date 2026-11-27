@@ -79,8 +79,6 @@ export default async function DriversPage({ searchParams }: { searchParams?: { q
       terminal: d.terminal ?? "",
       carrierMc: d.carrierMc ?? "",
       carrierDot: d.carrierDot ?? "",
-      payrollWorkerType: d.payrollWorkerType ?? "",
-      payrollEmployeeId: d.payrollEmployeeId ?? "",
       phoneUserId: d.phoneUserId ?? "",
       active: d.active,
       onLoads: d.openLoadNumbers.length,

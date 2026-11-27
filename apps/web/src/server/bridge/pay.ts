@@ -1,6 +1,7 @@
 import { createHash } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { advanceLabel } from "@/lib/deductions";
 import { assertStatementSafe, driverSafeStatement, payPlan, toBalanceRow, toStatementRow, type DriverBalanceRow } from "@/lib/driver-pay";
 import { deskFileFolder } from "@/lib/load-documents";
@@ -36,7 +37,7 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
   const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { bridgeOrgId: true } });
   if (!ws?.bridgeOrgId) return out;
   const orgId = ws.bridgeOrgId;
-  const drivers = await prisma.driver.findMany({ where: { workspaceId, phoneUserId: { not: null } }, select: { id: true, phoneUserId: true, payrollWorkerType: true } });
+  const drivers = await prisma.driver.findMany({ where: { workspaceId, phoneUserId: { not: null } }, select: { id: true, phoneUserId: true } });
   const subOf = new Map(drivers.map((d) => [d.id, d.phoneUserId!]));
   const since = new Date(now.getTime() - STATEMENT_DAYS * 86_400_000);
   const settled = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: drivers.map((d) => d.id) }, status: { in: ["final", "void"] }, finalizedAt: { gte: since } }, select: { id: true, driverId: true, updatedAt: true } });
@@ -83,16 +84,17 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
 }
 
 /** Each linked driver's balances as the desk has them now. */
-async function balanceRows(orgId: string, workspaceId: string, drivers: readonly { id: string; phoneUserId: string | null; payrollWorkerType: string | null }[], now: Date): Promise<DriverBalanceRow[]> {
+async function balanceRows(orgId: string, workspaceId: string, drivers: readonly { id: string; phoneUserId: string | null }[], now: Date): Promise<DriverBalanceRow[]> {
   if (drivers.length === 0) return [];
   const tz = await workspaceTimezone(workspaceId);
   const today = toCentralLocal(now.getTime(), tz).slice(0, 10);
   const from = toCentralLocal(now.getTime() - UNSETTLED_DAYS * 86_400_000, tz).slice(0, 10);
   const ids = drivers.map((d) => d.id);
+  const workerTypes = await resolvedWorkerTypes(workspaceId, ids);
   const [ledger, advances, options] = await Promise.all([
     ledgerBalances(prisma, workspaceId, ids),
     prisma.driverAdvance.findMany({ where: { workspaceId, driverId: { in: ids } }, orderBy: [{ givenOn: "asc" }, { id: "asc" }] }),
-    draftDeductionOptions(prisma, workspaceId, drivers.map((d) => ({ driverId: d.id, start: today, end: today, workerType: d.payrollWorkerType })))
+    draftDeductionOptions(prisma, workspaceId, drivers.map((d) => ({ driverId: d.id, start: today, end: today, workerType: workerTypes.get(d.id) ?? null })))
   ]);
   const out: DriverBalanceRow[] = [];
   for (const [i, d] of drivers.entries()) {

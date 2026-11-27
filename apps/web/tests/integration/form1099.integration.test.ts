@@ -48,10 +48,10 @@ describe.skipIf(!run)("contractor 1099 totals", () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "1099 desk", plan: "enterprise", timezone: ZONE } });
     const mk = async (key: string, data: Record<string, unknown>) => (id[key] = (await prisma.driver.create({ data: { workspaceId: W, name: key, ...data } })).id);
-    await mk("Ana", { payrollWorkerType: "contractor", legalName: "Ana Ruiz LLC", tinType: "ein", tinLast4: "0042", tinStatus: "verified", taxAddressLine1: "1 Elm St", taxCity: "Fresno", taxState: "CA", taxZip: "93650" });
-    await mk("Ben", { payrollWorkerType: "contractor" });
-    await mk("Cal", { payrollWorkerType: "employee" });
-    await mk("Dee", { payrollWorkerType: "contractor", tinType: "ssn", tinLast4: "7777", tinStatus: "collected" });
+    await mk("Ana", { payArrangement: "contractor", legalName: "Ana Ruiz LLC", tinType: "ein", tinLast4: "0042", tinStatus: "verified", taxAddressLine1: "1 Elm St", taxCity: "Fresno", taxState: "CA", taxZip: "93650" });
+    await mk("Ben", { payArrangement: "contractor" });
+    await mk("Cal", { payArrangement: "company" });
+    await mk("Dee", { payArrangement: "contractor", tinType: "ssn", tinLast4: "7777", tinStatus: "collected" });
 
     // Ana: over the threshold, with a bonus, a fuel card purchase and a negative adjustment (gross and net differ).
     await statement(id.Ana!, "final", [["load", 1800], ["adjustment", 300], ["fuel", -400.1], ["adjustment", -50]], { paidAt: "2026-06-15T17:00:00Z" });

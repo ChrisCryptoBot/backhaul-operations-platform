@@ -67,15 +67,15 @@ function useShownErrors<K extends string>() {
 
 // ── Drivers ────────────────────────────────────────────────────────────────────────────────────
 
-export type DriverRow = { id: string; name: string; phone: string | null; email: string | null; cdlClass: string | null; cdlExpiry: string; medicalCardExpiry: string; truckId: string | null; truckName: string | null; payArrangement: string; payKind: string; payRate: string; terminal: string; carrierMc: string; carrierDot: string; payrollWorkerType: string; payrollEmployeeId: string; phoneUserId: string; active: boolean; onLoads: number; onLoadNumbers: string[] };
+export type DriverRow = { id: string; name: string; phone: string | null; email: string | null; cdlClass: string | null; cdlExpiry: string; medicalCardExpiry: string; truckId: string | null; truckName: string | null; payArrangement: string; payKind: string; payRate: string; terminal: string; carrierMc: string; carrierDot: string; phoneUserId: string; active: boolean; onLoads: number; onLoadNumbers: string[] };
 
 function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }: { open: boolean; onClose: () => void; driver?: DriverRow; defaultArrangement?: PayArrangement }) {
   const terminalNames = useTerminalNames();
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
-  const blank: Record<keyof DriverValues, string> = { name: "", phone: "", email: "", cdlClass: "A", cdlExpiry: "", medicalCardExpiry: "", assignedVehicleId: "", payArrangement: "", payKind: "", payRate: "", terminal: "", carrierMc: "", carrierDot: "", payrollWorkerType: "", payrollEmployeeId: "", phoneUserId: "" };
-  const initial = driver ? { name: driver.name, phone: driver.phone ?? "", email: driver.email ?? "", cdlClass: driver.cdlClass ?? "", cdlExpiry: driver.cdlExpiry, medicalCardExpiry: driver.medicalCardExpiry, assignedVehicleId: driver.truckId ?? "", payArrangement: driver.payArrangement, payKind: driver.payKind, payRate: driver.payRate, terminal: driver.terminal, carrierMc: driver.carrierMc, carrierDot: driver.carrierDot, payrollWorkerType: driver.payrollWorkerType, payrollEmployeeId: driver.payrollEmployeeId, phoneUserId: driver.phoneUserId } : blank;
+  const blank: Record<keyof DriverValues, string> = { name: "", phone: "", email: "", cdlClass: "A", cdlExpiry: "", medicalCardExpiry: "", assignedVehicleId: "", payArrangement: "", payKind: "", payRate: "", terminal: "", carrierMc: "", carrierDot: "", phoneUserId: "" };
+  const initial = driver ? { name: driver.name, phone: driver.phone ?? "", email: driver.email ?? "", cdlClass: driver.cdlClass ?? "", cdlExpiry: driver.cdlExpiry, medicalCardExpiry: driver.medicalCardExpiry, assignedVehicleId: driver.truckId ?? "", payArrangement: driver.payArrangement, payKind: driver.payKind, payRate: driver.payRate, terminal: driver.terminal, carrierMc: driver.carrierMc, carrierDot: driver.carrierDot, phoneUserId: driver.phoneUserId } : blank;
   const [values, setValues, draft] = useDraft<Record<keyof DriverValues, string>>(`driver:${driver?.id ?? "new"}`, initial);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof DriverValues, string>>>({});
   const [message, setMessage] = React.useState("");
@@ -152,7 +152,7 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }:
             />
           </Field>
         </div>
-        <Field label="Pay arrangement" error={errors.payArrangement} hint="Company drivers show payroll estimates (per mile or hourly); contractors show settlement and load gross.">
+        <Field label="Pay arrangement" error={errors.payArrangement} hint="Company drivers are W-2 employees, paid through payroll; contractors are 1099. After their first finalized statement, only Accounting or Admin can change this.">
           <select value={values.payArrangement} onChange={set("payArrangement")}>
             <option value="">Workspace default ({PAY_ARRANGEMENT_LABEL[defaultArrangement]})</option>
             {PAY_ARRANGEMENTS.map((a) => (
@@ -201,16 +201,6 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }:
           </Field>
           <Field label="Carrier DOT" error={errors.carrierDot}>
             <input value={values.carrierDot} onChange={set("carrierDot")} inputMode="numeric" autoComplete="off" />
-          </Field>
-          <Field label="Worker type" error={errors.payrollWorkerType} hint="For payroll.">
-            <select value={values.payrollWorkerType} onChange={set("payrollWorkerType")}>
-              <option value="">Not set</option>
-              <option value="employee">Employee</option>
-              <option value="contractor">Contractor</option>
-            </select>
-          </Field>
-          <Field label="Payroll id" error={errors.payrollEmployeeId} hint="What the payroll company calls them.">
-            <input value={values.payrollEmployeeId} onChange={set("payrollEmployeeId")} autoComplete="off" maxLength={60} />
           </Field>
           <Field label="Phone account" error={errors.phoneUserId} hint="The id their TrueLane app signs in with. Blank: you record their answers here.">
             <input value={values.phoneUserId} onChange={set("phoneUserId")} autoComplete="off" maxLength={200} />
@@ -273,8 +263,8 @@ function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { ope
   };
 
   return (
-    <Modal open={open} onClose={onClose} eyebrow="Tax profile" title={driverName}>
-      <DraftNote draft={draft} what="this tax profile" />
+    <Modal open={open} onClose={onClose} eyebrow="Payroll and tax" title={driverName}>
+      <DraftNote draft={draft} what="this payroll and tax profile" />
       <form
         className="dlg-form"
         onSubmit={(e) => {
@@ -285,7 +275,7 @@ function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { ope
             const out = await saveDriverTaxAction(values, driverId);
             if (out.ok) {
               draft.saved();
-              toast({ text: out.changed ? `${driverName}'s tax profile saved.` : "Nothing changed.", tone: "ok" });
+              toast({ text: out.changed ? `${driverName}'s payroll and tax profile saved.` : "Nothing changed.", tone: "ok" });
               router.refresh();
               onClose();
             } else {
@@ -294,8 +284,11 @@ function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { ope
             }
           });
         }}>
+        <Field label="Payroll id" error={errors.payrollEmployeeId} hint="What the payroll company calls them. One driver per id; it cannot change while a statement is with payroll.">
+          <input data-autofocus value={values.payrollEmployeeId} onChange={set("payrollEmployeeId")} autoComplete="off" maxLength={60} />
+        </Field>
         <Field label="Legal name" error={errors.legalName} hint="As on their W-9: a person's name, or their company's.">
-          <input data-autofocus value={values.legalName} onChange={set("legalName")} autoComplete="off" maxLength={120} />
+          <input value={values.legalName} onChange={set("legalName")} autoComplete="off" maxLength={120} />
         </Field>
         <div className="dlg-two">
           <Field label="TIN type" error={errors.tinType}>
@@ -368,7 +361,7 @@ export function DriverTaxEdit({ driverId, driverName, initial }: { driverId: str
   return (
     <>
       <button type="button" className="tl-btn ghost sm" onClick={() => setOpen(true)}>
-        Edit tax profile
+        Edit payroll and tax
       </button>
       <DriverTaxDialog open={open} onClose={() => setOpen(false)} driverId={driverId} driverName={driverName} initial={initial} />
     </>

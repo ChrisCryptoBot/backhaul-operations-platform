@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { ACCOUNT_KEYS, type AccountMap } from "@/lib/accounting-map";
 import { advanceCreditKey, dayIn, factoringWindow, releasedAt, ROW_ACCOUNT_DESCRIPTION, statementPostings, writeOffAccount } from "@/lib/journal";
 import { advanceLabel } from "@/lib/deductions";
@@ -85,9 +86,12 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
       include: { lines: { orderBy: { sort: "asc" }, select: { kind: true, label: true, amount: true } }, payments: { select: { id: true, amount: true, paidAt: true, source: true, externalId: true, reference: true } } },
       orderBy: { issuedAt: "asc" }
     }),
-    prisma.settlement.findMany({ where: { workspaceId, status: { in: ["final", "void"] }, finalizedAt: { not: null } }, include: { driver: { select: { id: true, name: true, payrollWorkerType: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } })
+    prisma.settlement.findMany({ where: { workspaceId, status: { in: ["final", "void"] }, finalizedAt: { not: null } }, include: { driver: { select: { id: true, name: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } })
   ]);
-  const advances = await prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true, payrollWorkerType: true } } } });
+  const advances = await prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true } } } });
+  // The one classification (Payroll plan Phase 2): a statement is a bill or not by the worker type frozen on it, so reclassifying a driver never deletes a bill
+  // already pushed; an advance (no statement) goes by how the driver is classified now.
+  const workerTypes = await resolvedWorkerTypes(workspaceId, [...settlements.filter((s) => !s.workerType).map((s) => s.driverId), ...advances.map((a) => a.driverId)]);
   const docs: Doc[] = [];
   const keys = new Set<string>();
   const customers = new Map<string, string>(); // norm -> name as the desk has it
@@ -291,7 +295,7 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
   for (const s of settlements) {
     // A voided statement is not wanted: a bill pushed for it before is deleted below, with everything else the desk no longer has.
     if (s.status !== "final" || s.voidedAt) continue;
-    if (s.driver.payrollWorkerType !== "contractor") continue; // rule E: only a 1099 owner-operator's statement is a bill
+    if ((s.workerType ?? workerTypes.get(s.driverId)) !== "contractor") continue; // rule E: only a 1099 owner-operator's statement is a bill
     // From the frozen rows, the same postings the journal books (lib/journal.ts statementPostings): one bill line per account, the bill's total the net owed.
     const p = statementPostings({ number: s.number, total: cents(s.total) ?? 0, rows: s.lineRows.map((r) => ({ kind: r.kind, amount: cents(r.amount)! })) });
     if ("problem" in p) {
@@ -326,7 +330,7 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
 
   // Advances given outside a statement: a journal entry each, Driver Advances against cash (or the fuel card), exactly as the journal books them. Rule E: contractors only.
   for (const a of advances) {
-    if (a.driver.payrollWorkerType !== "contractor") continue;
+    if (workerTypes.get(a.driverId) !== "contractor") continue;
     const amount = cents(a.amount)!;
     const givenOn = a.givenOn.toISOString().slice(0, 10);
     const credit = advanceCreditKey(a.method);

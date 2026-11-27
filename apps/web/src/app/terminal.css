@@ -1156,7 +1156,7 @@ h2.t-sec{margin:14px 10px 8px;color:var(--mid)}
 .kc-expand.tl-btn{position:static;min-height:20px;height:20px;margin-left:auto;padding:0 6px;gap:5px;border:1px solid var(--line);font:600 var(--fs-code)/16px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mid)}
 /* A reason that must be read is at most two lines (fits 40px rows), never taller; full text sits in title. */
 #payroll-table tr:has(.wrap)>td{height:40px}
-.dt .cap>.t-st.say.wrap{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:15px;padding:0;margin:4px 0}
+.dt .cap>.t-st.say.wrap{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:15px;padding:0;margin:4px 0}
 /* A toolbar over a table: its buttons, then why one of them cannot be pressed, on one line. */
 .t-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:8px}
 .t-bar .tl-note{margin:0}

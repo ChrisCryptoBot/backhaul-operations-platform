@@ -6,6 +6,7 @@ import { centralMidnight } from "@/lib/zoned";
 import { toCsv, type CsvCell } from "@/lib/csv";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
+import { resolvedWorkerTypes } from "./worker-type";
 
 /**
  * The yearly contractor 1099 totals (docs/MONEY_PLAN.md, Wave 4 step 2). The first statement reader built on the rows: every figure comes from `SettlementLine`, never from a statement's
@@ -63,17 +64,24 @@ export async function contractor1099(year: number, opts: { terminal?: Terminals 
   const zone = await workspaceTimezone(workspaceId);
   const { from, to } = yearBounds(year, zone);
   const threshold = form1099Threshold(year);
-  const contractor = { payrollWorkerType: "contractor", ...(opts.terminal != null ? { terminal: terminalFilter(opts.terminal) } : {}) };
-  const paidWhere = { workspaceId, status: "final", paidAt: { gte: from, lt: to }, driver: contractor };
-  const unpaidWhere = { workspaceId, status: "final", paidAt: null, finalizedAt: { lt: to }, driver: contractor };
+  // Contractors by the worker type frozen on each statement (Payroll plan Phase 2), so reclassifying a driver later never moves what was already paid; a statement from
+  // before that column goes by the driver's resolved pay arrangement.
+  // Not an employee: frozen as a contractor, or not frozen yet (NULL, which a plain "not employee" filter would drop in SQL).
+  const notEmployee = { OR: [{ workerType: "contractor" }, { workerType: null }] };
+  const scoped = opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {};
+  const paidWhere = { workspaceId, status: "final", paidAt: { gte: from, lt: to }, ...notEmployee, ...scoped };
+  const unpaidWhere = { workspaceId, status: "final", paidAt: null, finalizedAt: { lt: to }, ...notEmployee, ...scoped };
 
-  const [statements, unpaid, hiddenByTerminal] = await Promise.all([
-    prisma.settlement.findMany({ where: paidWhere, select: { id: true, driverId: true, total: true } }),
-    prisma.settlement.findMany({ where: unpaidWhere, select: { id: true, number: true, driverId: true, total: true, finalizedAt: true, driver: { select: { name: true } } }, orderBy: [{ finalizedAt: "asc" }, { number: "asc" }] }),
-    opts.terminal != null
-      ? prisma.settlement.count({ where: { workspaceId, status: "final", paidAt: { gte: from, lt: to }, driver: { payrollWorkerType: "contractor" } } }).then(async (all) => all - (await prisma.settlement.count({ where: paidWhere })))
-      : Promise.resolve(0)
+  const [paidAll, unpaidAll, unscopedPaid] = await Promise.all([
+    prisma.settlement.findMany({ where: paidWhere, select: { id: true, driverId: true, total: true, workerType: true } }),
+    prisma.settlement.findMany({ where: unpaidWhere, select: { id: true, number: true, driverId: true, total: true, finalizedAt: true, workerType: true, driver: { select: { name: true } } }, orderBy: [{ finalizedAt: "asc" }, { number: "asc" }] }),
+    opts.terminal != null ? prisma.settlement.findMany({ where: { workspaceId, status: "final", paidAt: { gte: from, lt: to }, ...notEmployee }, select: { id: true, driverId: true, workerType: true } }) : Promise.resolve([])
   ]);
+  const legacy = await resolvedWorkerTypes(workspaceId, [...paidAll, ...unpaidAll, ...unscopedPaid].filter((s) => !s.workerType).map((s) => s.driverId));
+  const isContractor = (s: { workerType: string | null; driverId: string }) => (s.workerType ?? legacy.get(s.driverId)) === "contractor";
+  const statements = paidAll.filter(isContractor);
+  const unpaid = unpaidAll.filter(isContractor);
+  const hiddenByTerminal = opts.terminal != null ? Math.max(0, unscopedPaid.filter(isContractor).length - statements.length) : 0;
 
   const ids = statements.map((s) => s.id);
   const [lines, drivers] = await Promise.all([

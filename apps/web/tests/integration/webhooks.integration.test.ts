@@ -139,7 +139,7 @@ describe.skipIf(!run)("Wave 7 step 3: outbound signed webhooks", () => {
     expect(await voidCreditMemo(memo.id, "Credited in error", NOW, W)).toMatchObject({ ok: true });
     expect(await voidInvoice(l.id, "Billed the wrong broker", NOW, W)).toMatchObject({ ok: true });
 
-    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Private Driver", phone: "555-0111", payrollWorkerType: "contractor" } });
+    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Private Driver", phone: "555-0111", payArrangement: "contractor" } });
     await prisma.load.create({ data: { workspaceId: W, loadNumber: "WH-L2", status: "completed", completedAt: new Date("2026-10-07T17:00:00Z"), quotedRevenue: 1000, loadedMiles: 400, assignment: { create: { driverId: driver.id, payKind: "cpm", payRate: 0.5, status: "completed" } } } });
     const s = await startSettlement({ driverId: driver.id, start: "2026-10-05", end: "2026-10-11" }, NOW, W);
     if (!s.ok) throw new Error("no statement");

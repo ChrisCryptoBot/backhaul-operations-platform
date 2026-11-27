@@ -46,6 +46,6 @@ export function linkKindText(role: LinkRole, s: LinkSwitches): string {
 }
 
 /** The role a new code suggests: an employee is a company driver, a contractor an owner-operator leased on; the dispatcher can change it. */
-export function suggestedLinkRole(payrollWorkerType: string | null | undefined): LinkRole {
-  return payrollWorkerType === "contractor" ? "owner_op_leased" : "company";
+export function suggestedLinkRole(workerType: string | null | undefined): LinkRole {
+  return workerType === "contractor" ? "owner_op_leased" : "company";
 }

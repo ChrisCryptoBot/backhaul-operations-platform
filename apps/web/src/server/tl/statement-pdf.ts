@@ -37,7 +37,7 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
   const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const payoutText = s.paidAt
-    ? `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${s.paidMethod === "payroll" && externalRef ? ` (run ${externalRef})` : ""}`
+    ? `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
     : state === "unconfirmed" && s.payrollSentAt
       ? `Sent to payroll ${day(s.payrollSentAt)}, awaiting confirmation`
       : state === "sending"

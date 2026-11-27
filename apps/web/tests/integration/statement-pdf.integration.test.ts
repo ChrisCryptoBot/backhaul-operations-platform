@@ -40,7 +40,7 @@ describe.skipIf(!run)("the statement PDF", () => {
     state.cookies = { "desk-workspace": W, "desk-demo": "accounting" };
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "PDF Fleet LLC", plan: "enterprise", mcNumber: "123456" } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Ana Ruiz", code: "ARUI", terminal: "Dallas", payrollWorkerType: "contractor" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Ana Ruiz", code: "ARUI", terminal: "Dallas", payArrangement: "contractor" } })).id;
     // A $400 load a week ($0.50 a mile x 800).
     for (const [n, d] of [["P-1", "2026-10-06"], ["P-2", "2026-10-13"], ["P-3", "2026-10-20"], ["P-4", "2026-10-27"]] as const)
       await prisma.load.create({ data: { workspaceId: W, loadNumber: n, status: "completed", completedAt: noon(d), quotedRevenue: 2000, loadedMiles: 800, originAddress: "Dallas, TX", destinationAddress: "Austin, TX", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } });
