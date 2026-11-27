@@ -67,6 +67,9 @@ model Workspace {
   moneyMovingBy       String?                @map("money_moving_by")
   moneyMovingAt       DateTime?              @map("money_moving_at")
   moneyMovingReason   String?                @map("money_moving_reason")
+  /// Payroll plan Phase 3: who files the 1099 for contractor pay that went through a payroll company. null = follow the connection (a connected payroll company
+  /// files), true = the payroll company files, false = the carrier files everything.
+  payrollFiles1099    Boolean?               @map("payroll_files_1099")
   /// The carrier's own clock (an IANA zone such as America/New_York): where billing days, aging, weekly driver limits, statement weeks and "this month" are counted. Stops keep their own
   /// local time (an appointment at a facility is read in the facility's zone); see src/lib/tz.ts. New workspaces start on Central, as the desk always has.
   timezone            String                 @default("America/Chicago") @map("timezone")
@@ -559,6 +562,9 @@ model Driver {
   taxCity            String?   @map("tax_city")
   taxState           String?   @map("tax_state")
   taxZip             String?   @map("tax_zip")
+  /// The W-9's federal tax classification (Payroll plan Phase 3): individual_sole_prop | llc_single | llc_partnership | llc_c_corp | llc_s_corp | c_corp | s_corp, or
+  /// null (not collected). The four corporation kinds are generally exempt from a 1099-NEC.
+  taxClassification  String?   @map("tax_classification")
   /// The driver's own phone account (their Clerk user id on the bridge). Blank = no phone account: the dispatcher records their answers.
   phoneUserId        String?   @map("phone_user_id")
   /// The driver's id in the ELD, and the minutes left on each clock as it last reported them (drive, shift, 70-hour cycle). A caution, never a rule.
@@ -842,6 +848,10 @@ model Settlement {
   /// (the driver's at finalize, then the one it was actually sent under). The 1099, the journal, QuickBooks and payroll read these, never the driver's current setting.
   workerType          String?             @map("worker_type")
   payrollEmployeeId   String?             @map("payroll_employee_id")
+  /// Payroll plan Phase 3: an admin allowed paying this statement although the contractor has no TIN on file and is at the 1099 threshold (backup withholding applies).
+  tinOverrideReason   String?             @map("tin_override_reason")
+  tinOverrideBy       String?             @map("tin_override_by")
+  tinOverrideAt       DateTime?           @map("tin_override_at")
   /// When the driver was paid, and how, when it was not through payroll (a check, a transfer). A statement paid either way cannot be voided.
   paidAt              DateTime?           @map("paid_at")
   paidMethod          String?             @map("paid_method")

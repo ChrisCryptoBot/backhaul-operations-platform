@@ -12,6 +12,7 @@ import { payrollStateOf } from "@/lib/statement-pay";
 import { DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
 import { resolvedWorkerType, resolvedWorkerTypes } from "./worker-type";
+import { tinBlockText, tinBlocks } from "./tin-block";
 import { emitStatement } from "@/server/webhooks/emit";
 import { draftDeductionOptions } from "./deductions";
 import { openReimbursements, type Reimbursement } from "./receipts";
@@ -648,6 +649,9 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   const reference = (input.reference ?? "").trim();
   if (input.method === PAID_OUTSIDE_PAYROLL && reference === "") return { ok: false, errors: { reference: "The payroll run or check number, so the books can find it." } };
   if (reference.length > 80) return { ok: false, errors: { reference: "That reference is too long (80 characters at most)." } };
+  // Payroll plan Phase 3 (Q7): a contractor with no TIN on file at the 1099 threshold is held until a W-9 is in or an admin allows this statement.
+  const held = (await tinBlocks(workspaceId, [{ id: s.id, driverId: s.driverId, workerType: s.workerType, tinOverrideAt: s.tinOverrideAt }], new Date(`${input.paidOn}T17:00:00Z`))).get(s.id);
+  if (held) return { ok: false, error: tinBlockText(held) };
   const pState = payrollStateOf(s, now);
   if (pState === "paid") return { ok: false, error: `${s.number} was already marked paid${s.paidAt ? ` ${ymd(s.paidAt)}` : ""}.` };
   if (pState === "sending") return { ok: false, error: `${s.number} is being sent to payroll right now. Wait a moment and reload it.` };
@@ -730,6 +734,8 @@ export type SettlementView = {
   payrollReference: string | null;
   /** W-2 or 1099: frozen on a finalized statement; a draft (or a statement from before that column) shows the driver's resolved pay arrangement. */
   workerType: "employee" | "contractor";
+  /** An admin allowed paying it with no TIN on file (Payroll plan Phase 3): when, who and why. */
+  tinOverride: { at: string; by: string | null; reason: string | null } | null;
 };
 
 export async function getSettlement(id: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null): Promise<SettlementView | null> {
@@ -752,6 +758,7 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     payrollSentAt: s.payrollSentAt?.toISOString() ?? null,
     payrollReference: s.payrollReference,
     workerType: (s.workerType === "employee" || s.workerType === "contractor" ? s.workerType : ((await resolvedWorkerType(workspaceId, s.driverId)) ?? "employee")) as "employee" | "contractor",
+    tinOverride: s.tinOverrideAt ? { at: s.tinOverrideAt.toISOString(), by: s.tinOverrideBy, reason: s.tinOverrideReason } : null,
     version: s.updatedAt.toISOString()
   };
   if (s.status === "draft") {

@@ -128,5 +128,36 @@ export const POSTAL_STATES = [
   "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "AS", "GU", "MP", "PR", "VI"
 ] as const;
 
+/**
+ * The W-9's federal tax classification (Payroll plan Phase 3, Q8). A corporation, or an LLC taxed as one, is generally exempt from a 1099-NEC (26 CFR
+ * 1.6041-3(p)); the page still shows what it was paid, marked exempt, for the accountant to confirm.
+ */
+export const TAX_CLASSIFICATIONS = [
+  { key: "individual_sole_prop", label: "Individual or sole proprietor" },
+  { key: "llc_single", label: "LLC, single member (disregarded)" },
+  { key: "llc_partnership", label: "LLC taxed as a partnership" },
+  { key: "llc_c_corp", label: "LLC taxed as a C corporation" },
+  { key: "llc_s_corp", label: "LLC taxed as an S corporation" },
+  { key: "c_corp", label: "C corporation" },
+  { key: "s_corp", label: "S corporation" }
+] as const;
+export type TaxClassification = (typeof TAX_CLASSIFICATIONS)[number]["key"];
+export const EXEMPT_CLASSIFICATIONS: readonly string[] = ["llc_c_corp", "llc_s_corp", "c_corp", "s_corp"];
+export const isTaxClassification = (k: unknown): k is TaxClassification => TAX_CLASSIFICATIONS.some((t) => t.key === k);
+export const isExemptClassification = (k: string | null | undefined): boolean => !!k && EXEMPT_CLASSIFICATIONS.includes(k);
+export const taxClassificationLabel = (k: string | null | undefined): string | null => TAX_CLASSIFICATIONS.find((t) => t.key === k)?.label ?? null;
+/** The short word for an exempt one, for a chip: "S corp". */
+export const exemptShort = (k: string | null | undefined): string => (k === "s_corp" || k === "llc_s_corp" ? "S corp" : "C corp");
+
+/**
+ * How a statement was paid, for who files its 1099 (Payroll plan Phase 3, Q3): through a payroll company (the desk's send, or the carrier's own payroll run
+ * outside the desk) or directly by the carrier (check, transfer, cash, other).
+ */
+export const THROUGH_PAYROLL_METHODS: readonly string[] = ["payroll", "payroll_outside"];
+export const paidThroughPayroll = (method: string | null | undefined): boolean => !!method && THROUGH_PAYROLL_METHODS.includes(method);
+
+/** No TIN on file: never collected, or no last four kept. Paying such a contractor once they reach the threshold calls for backup withholding (IRC 3406). */
+export const tinMissing = (p: { tinStatus: string; tinLast4: string | null }): boolean => p.tinStatus === "none" || !p.tinLast4;
+
 /** The tax year a 1099 page opens on: the year before the one it is now in the carrier's zone (filing season is early in the new year). */
 export const defaultTaxYear = (currentYear: number) => currentYear - 1;

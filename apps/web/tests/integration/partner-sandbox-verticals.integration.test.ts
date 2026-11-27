@@ -138,7 +138,7 @@ describe.skipIf(!run)("the remaining shelves on the sandbox simulator", () => {
   });
 
   test("payroll: a sent batch gets one run reference; the company's cleared-run event marks the statements paid, once; a worker it does not know blocks the batch", async () => {
-    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Paid Driver", payrollEmployeeId: "w-100", payArrangement: "contractor" } });
+    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "Paid Driver", payrollEmployeeId: "w-100", payArrangement: "contractor", tinType: "ssn", tinLast4: "4321", tinStatus: "collected" } });
     const st = await prisma.settlement.create({ data: { workspaceId: W, driverId: driver.id, number: "ST-VF-1", status: "final", periodStart: new Date("2026-11-02"), periodEnd: new Date("2026-11-08"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 1234.56 }] }, total: 1234.56, finalizedAt: days(-1) } });
     const sent = await sendToPayroll([st.id], new Date(), W);
     expect(sent).toMatchObject({ ok: true, sent: 1 });

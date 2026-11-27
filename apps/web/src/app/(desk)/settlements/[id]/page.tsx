@@ -5,7 +5,7 @@ import { DocHead } from "@/components/desk/doc-head";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { DeductionLedger, FuelLedger, NetPay } from "@/components/desk/statement-fuel";
 import { PrintButton } from "@/components/desk/kpi/print-button";
-import { MarkSettlementPaid, PayrollStatusModal, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
+import { AllowWithoutTin, MarkSettlementPaid, PayrollStatusModal, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
 import { PageHead } from "@/components/desk/ui";
 import { dateTime, dayYear, shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -15,6 +15,8 @@ import { getSettlement } from "@/server/tl/settlement";
 import { lineKey, payNote, totalLabel } from "@/lib/settlement";
 import { isPayrollInternalRef, payrollStateOf } from "@/lib/statement-pay";
 import { currentTerminal } from "@/server/tl/terminal";
+import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
+import { currentWorkspaceId } from "@/server/tl/workspace";
 
 export const dynamic = "force-dynamic";
 
@@ -83,6 +85,11 @@ export default async function StatementPage({ params }: { params: { id: string }
   const pState = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const paidOut = pState !== "none";
+  // Held for a missing TIN at the 1099 threshold (Payroll plan Phase 3, Q7): said here, before anyone tries to pay it.
+  const tinHeld =
+    s.status === "final" && !paidOut
+      ? (await tinBlocks(currentWorkspaceId(), [{ id: s.id, driverId: s.driver.id, workerType: s.workerType, tinOverrideAt: s.tinOverride ? new Date(s.tinOverride.at) : null }], new Date())).get(s.id)
+      : undefined;
   const stamp =
     s.status === "void"
       ? ({ text: "Void", tone: "bad" } as const)
@@ -136,6 +143,16 @@ export default async function StatementPage({ params }: { params: { id: string }
           <PayrollStatusModal id={s.id} number={s.number} driverName={s.driver.name} state={pState} reference={externalRef} />
         ) : null}
       </div>
+      {tinHeld ? (
+        <div className="no-print t-bar" role="alert">
+          <p className="tl-note warn">{tinBlockText(tinHeld)}</p>
+          {isAdmin ? <AllowWithoutTin id={s.id} number={s.number} /> : null}
+        </div>
+      ) : s.tinOverride && !paidOut ? (
+        <p className="tl-note no-print">
+          Allowed to be paid with no TIN on file by {s.tinOverride.by ?? "an admin"}, {dayYear(s.tinOverride.at)}: {s.tinOverride.reason}. Backup withholding applies.
+        </p>
+      ) : null}
       <article className="rp">
         <DocHead
           kicker="Pay statement"

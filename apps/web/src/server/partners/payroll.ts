@@ -7,6 +7,7 @@ import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { allowedFor } from "@/server/tl/scope";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
+import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { payrollParts } from "@/lib/settlement";
 import { PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, isPayrollInternalRef, payrollStateOf, type PayrollState } from "@/lib/statement-pay";
 import { callPartner, partnerState, providerName } from "./call";
@@ -56,7 +57,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 const readiness = (
   d: { payrollEmployeeId: string | null },
-  s: { paidAt?: Date | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number },
+  s: { paidAt?: Date | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number; tinHeld?: string | null },
   now: Date
 ): string | null => {
   const state = payrollStateOf({ paidAt: s.paidAt ?? null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference }, now);
@@ -67,6 +68,7 @@ const readiness = (
   if (s.total != null && s.total <= 0) return "It comes to nothing or less: the driver owes money. Carry it as an adjustment on the next statement.";
   if (s.wagesCents != null && s.wagesCents < 0) return "Wages after adjustments are below zero. Move non-wage deductions out of wage adjustments before sending to payroll.";
   if (!d.payrollEmployeeId) return "Add the driver's payroll id.";
+  if (s.tinHeld) return s.tinHeld;
   return null;
 };
 
@@ -95,12 +97,15 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
     prisma.settlement.count({ where }),
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere } }),
     prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere } }),
-    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, lineRows: { select: { kind: true, amount: true } } } }),
+    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, driverId: true, workerType: true, tinOverrideAt: true, lineRows: { select: { kind: true, amount: true } } } }),
     opts.terminal ? prisma.settlement.count({ where: { workspaceId, status: "final" } }) : Promise.resolve(0),
     partnerState("payroll", null, workspaceId)
   ]);
+  // Held for a missing TIN at the 1099 threshold (Payroll plan Phase 3): not ready, and said why on its row.
+  const held = await tinBlocks(workspaceId, [...candidateReadyRows, ...rows.filter((s) => !s.paidAt && !s.payrollSentAt)], now);
   const readyIds = candidateReadyRows
     .filter((r) => r.lineRows.length === 0 || payrollParts(r.lineRows.map((l) => ({ kind: l.kind, amount: num(l.amount) }))).wagesCents >= 0)
+    .filter((r) => !held.has(r.id))
     .map((r) => r.id);
   const blockedReadyCount = candidateReadyRows.length - readyIds.length;
   const ready = Math.max(0, candidateReadyRows.length < PAYROLL_MAX_BATCH ? readyIds.length : (await prisma.settlement.count({ where: readyWhere })) - blockedReadyCount);
@@ -135,7 +140,7 @@ export async function listPayroll(opts: { page?: number; filter?: "ready" | "sen
       paidMethod: s.paidMethod,
       rejectedAt: s.payrollRejectedAt,
       rejectReason: s.payrollRejectReason,
-      notReady: readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents }, now)
+      notReady: readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents, tinHeld: held.has(s.id) ? tinBlockText(held.get(s.id)!) : null }, now)
     };
   });
   const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent)) : 0;
@@ -161,8 +166,10 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
     partsOf.set(s.id, { wages: p.wagesCents / 100, reimbursements: p.reimbursementCents / 100, other: p.otherCents / 100 });
     wagesCentsOf.set(s.id, p.wagesCents);
   }
+  const held = await tinBlocks(workspaceId, statements, now);
   for (const s of statements) {
-    const why = readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id) }, now);
+    const tinHeld = held.has(s.id) ? tinBlockText(held.get(s.id)!) : null;
+    const why = readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id), tinHeld }, now);
     if (why) return { ok: false, error: `${s.number} (${s.driver.name}): ${why}` };
   }
   // A live send needs the money-moving switch (counsel's sign-off on the server and the fleet's own switch), checked before anything is claimed. The simulator passes.

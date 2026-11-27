@@ -100,6 +100,8 @@ import { syncEld, type SyncResult } from "@/server/partners/eld";
 import { importFuelForLoad, saveFuelCard, type FuelCardResult, type SaveFuelCard } from "@/server/partners/fuel-card";
 import { vetDriverCarrier, type VetResult } from "@/server/partners/vetting";
 import { resolvePayrollStatus, sendToPayroll, type ResolvePayrollInput, type SendResult } from "@/server/partners/payroll";
+import { setWhoFiles1099 } from "@/server/tl/form1099";
+import { allowPayWithoutTin } from "@/server/tl/tin-block";
 import { markThreadRead, sendMessage, type SendResult as SendMessageResult } from "@/server/tl/messages";
 import { commitImport, locateHomeBases, previewImport, type ImportPreview, type ImportResult, type LocateResult } from "@/server/tl/import";
 import { commitHistoryImport, previewHistoryImport, removeHistoryImport, type HistoryImportMap, type HistoryImportPreview, type HistoryImportResult, type RemoveHistoryResult } from "@/server/tl/tracker-import";
@@ -1322,6 +1324,29 @@ export async function saveFactoringTermsAction(form: TermsForm): Promise<SaveTer
   if (out.ok && out.changed) {
     revalidatePath("/settings");
     revalidatePath("/invoices");
+    revalidatePath("/audit");
+  }
+  return out;
+}
+
+/** An admin allows paying one statement although the contractor has no TIN on file (Payroll plan Phase 3, Q7): backup withholding applies. Audited. */
+export async function allowPayWithoutTinAction(id: string, reason: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const me = await requireCan("admin");
+  const out = await allowPayWithoutTin(String(id), typeof reason === "string" ? reason : "", me.name || me.email || "Admin", new Date(), currentWorkspaceId());
+  if (out.ok) {
+    revalidatePath(`/settlements/${id}`);
+    revalidatePath("/payroll", "layout");
+    revalidatePath("/audit");
+  }
+  return out;
+}
+
+/** Who files the 1099 for contractor pay sent through payroll (Payroll plan Phase 3, Q3): an admin's, audited. */
+export async function setWhoFiles1099Action(choice: string): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
+  const me = await requireCan("admin");
+  const out = await setWhoFiles1099(String(choice ?? ""), me.name || me.email || "Admin", new Date(), currentWorkspaceId());
+  if (out.ok && out.changed) {
+    revalidatePath("/payroll", "layout");
     revalidatePath("/audit");
   }
   return out;

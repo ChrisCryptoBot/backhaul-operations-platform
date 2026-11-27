@@ -20,7 +20,7 @@ import { PAY_ARRANGEMENT_LABEL, WORKER_TYPE_LABEL, resolvePayArrangement, worker
 import { listDriverSettlements } from "@/server/tl/settlement";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { DriverCodeEdit } from "@/components/desk/driver-code-edit";
-import { addressText, profileGaps, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
+import { addressText, isExemptClassification, profileGaps, taxClassificationLabel, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
 import { driverTaxValuesOf } from "@/server/tl/fleet";
 import { DriverDeductions } from "@/components/desk/driver-deductions";
 import { driverDeductions } from "@/server/tl/deductions";
@@ -209,6 +209,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
               </dd>
               <dt>Payroll id</dt>
               <dd>{p.payrollEmployeeId ?? <span className="dim">Not set: payroll cannot pay this driver yet</span>}</dd>
+              <dt>Tax classification</dt>
+              <dd>
+                {taxClassificationLabel(p.taxClassification) ?? <span className="dim">Not collected</span>}
+                {isExemptClassification(p.taxClassification) ? <span className="dim"> · generally exempt from a 1099</span> : null}
+              </dd>
               <dt>Legal name</dt>
               <dd>{p.legalName ?? <span className="dim">Not on file</span>}</dd>
               <dt>TIN</dt>

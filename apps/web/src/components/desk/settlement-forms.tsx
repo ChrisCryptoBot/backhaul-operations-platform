@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
+import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -811,6 +811,68 @@ export function MarkSettlementPaid({ id, number, driverName, total, workerType =
               <input value={reference} onChange={(e) => setReference(e.target.value)} autoComplete="off" maxLength={80} />
             </Fld>
           ) : null}
+        </form>
+      </Modal>
+    </>
+  );
+}
+
+// ── Pay with no TIN on file (Payroll plan Phase 3, Q7) ─────────────────────────────────────────
+
+/** An admin allows paying this one statement although the contractor has no TIN on file at the 1099 threshold. Backup withholding applies; the reason is audited. */
+export function AllowWithoutTin({ id, number }: { id: string; number: string }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [open, setOpen] = React.useState(false);
+  const [reason, setReason, draft] = useDraft(`tin-override:${id}`, "");
+  const [message, setMessage] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  async function submit() {
+    if (busy) return;
+    setMessage(null);
+    setBusy(true);
+    try {
+      const got = await attempt(() => allowPayWithoutTinAction(id, reason));
+      if (!got.ok) return setMessage(got.message);
+      if (!got.value.ok) return setMessage(got.value.error);
+      draft.saved();
+      setOpen(false);
+      toast({ text: `${number} can be paid; backup withholding applies.`, tone: "ok" });
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="tl-btn" onClick={() => { setMessage(null); setOpen(true); }}>
+        Pay anyway
+      </button>
+      <Modal
+        open={open}
+        onClose={() => !busy && setOpen(false)}
+        eyebrow={number}
+        title="Pay with no TIN on file?"
+        footer={
+          <>
+            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="allow-without-tin-form" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined}>
+              {busy ? "Saving…" : "Allow this statement"}
+            </button>
+          </>
+        }>
+        <form id="allow-without-tin-form" className="dlg-form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <p className="tl-note">
+            24% backup withholding applies to pay sent without a TIN once a contractor reaches the 1099 threshold. If you pay directly, set it aside; payroll withholds it on its own runs. Collecting a W-9 is the better fix.
+          </p>
+          <Fld label="Why it is paid anyway">
+            <input value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" maxLength={300} />
+          </Fld>
         </form>
       </Modal>
     </>

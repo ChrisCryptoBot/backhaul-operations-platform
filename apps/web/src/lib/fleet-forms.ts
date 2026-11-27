@@ -9,7 +9,7 @@ import { profileFuelPerMile } from "@/truelane/lib/fuelPriceForRates";
 import { ALL_VEHICLE_CATEGORIES, getCostProfileIndustryHydrationStrings, getVehicleCategoryPreset, type VehicleCategory } from "@/truelane/constants/vehicleData";
 import { centralInstant, centralParts } from "./zoned";
 import { TERMINAL_MAX_LENGTH } from "./terminal";
-import { POSTAL_STATES, TIN_STATUSES, TIN_TYPES } from "./form1099";
+import { isTaxClassification, POSTAL_STATES, TIN_STATUSES, TIN_TYPES } from "./form1099";
 
 /**
  * The forms that change who drives and what they drive: a driver, a truck, and a truck's cost profile. Checked here (and again on
@@ -131,6 +131,8 @@ export function validateDriver(input: Raw): DriverCheck {
 export type DriverTaxValues = {
   /** The id the payroll company knows them by (Payroll plan Phase 2: the billing office's, never the driver form's). One per worker in a workspace. */
   payrollEmployeeId: string;
+  /** The W-9's federal tax classification (Payroll plan Phase 3), or blank. */
+  taxClassification: string;
   legalName: string;
   tinType: string;
   tinLast4: string;
@@ -141,13 +143,14 @@ export type DriverTaxValues = {
   taxState: string;
   taxZip: string;
 };
-export const BLANK_DRIVER_TAX: DriverTaxValues = { payrollEmployeeId: "", legalName: "", tinType: "", tinLast4: "", tinStatus: "none", taxAddressLine1: "", taxAddressLine2: "", taxCity: "", taxState: "", taxZip: "" };
+export const BLANK_DRIVER_TAX: DriverTaxValues = { payrollEmployeeId: "", taxClassification: "", legalName: "", tinType: "", tinLast4: "", tinStatus: "none", taxAddressLine1: "", taxAddressLine2: "", taxCity: "", taxState: "", taxZip: "" };
 
 export type DriverTaxCheck = { ok: true; value: DriverTaxValues } | { ok: false; errors: Partial<Record<keyof DriverTaxValues, string>> };
 
 export function validateDriverTax(input: Raw): DriverTaxCheck {
   const v: DriverTaxValues = {
     payrollEmployeeId: str(input.payrollEmployeeId),
+    taxClassification: str(input.taxClassification),
     legalName: str(input.legalName).replace(/\s+/g, " "),
     tinType: str(input.tinType).toLowerCase(),
     tinLast4: str(input.tinLast4),
@@ -161,6 +164,7 @@ export function validateDriverTax(input: Raw): DriverTaxCheck {
   const errors: Partial<Record<keyof DriverTaxValues, string>> = {};
   if (v.payrollEmployeeId.length > 60) errors.payrollEmployeeId = "That id is too long.";
   else if (/\s/.test(v.payrollEmployeeId)) errors.payrollEmployeeId = "Paste the id exactly as the payroll company shows it, with no spaces.";
+  if (v.taxClassification && !isTaxClassification(v.taxClassification)) errors.taxClassification = "Pick the classification from their W-9.";
   if (v.legalName.length > 120) errors.legalName = "That name is too long.";
   if (v.tinType && !TIN_TYPES.some((t) => t.key === v.tinType)) errors.tinType = "SSN or EIN.";
   // Count every digit typed, whatever separates them: "123-45-6789" is nine digits and is refused whole.

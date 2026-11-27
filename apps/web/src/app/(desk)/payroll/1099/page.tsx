@@ -2,9 +2,11 @@ import Link from "next/link";
 import React from "react";
 import { Card, PageHead, Stat } from "@/components/desk/ui";
 import { dayYear, usd } from "@/lib/desk-format";
-import { defaultTaxYear, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
+import { defaultTaxYear, exemptShort, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
+import { can } from "@/lib/roles";
+import { WhoFiles1099 } from "@/components/desk/who-files-1099";
 import { centralParts } from "@/lib/zoned";
-import { requirePage } from "@/server/tl/access";
+import { checkAccess, requirePage } from "@/server/tl/access";
 import { contractor1099 } from "@/server/tl/form1099";
 import { currentTerminal } from "@/server/tl/terminal";
 import { currentWorkspaceId } from "@/server/tl/workspace";
@@ -25,7 +27,9 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
   const asked = Number.parseInt(searchParams?.year ?? "", 10);
   const year = Number.isFinite(asked) && asked >= 2000 && asked <= thisYear ? asked : defaultTaxYear(thisYear);
   const terminal = await currentTerminal();
-  const r = await contractor1099(year, { terminal });
+  const [r, access] = await Promise.all([contractor1099(year, { terminal }), checkAccess("read")]);
+  const canAdmin = access.ok && can(access.identity.role, access.identity.grants, "admin");
+  const whoChoice = r.whoFiles.setting == null ? "auto" : r.whoFiles.setting ? "provider" : "self";
   const years = [thisYear, thisYear - 1, thisYear - 2, thisYear - 3];
 
   return (
@@ -42,8 +46,13 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
       <p className="tl-note f1099-note" role="note">
         <b>{r.note}</b> Gross compensation is the pay on the statements before fuel, deductions and advances: the 1099-NEC box 1 figure, and the one checked against the threshold. A negative
         adjustment, a deduction and escrow held are money taken off and do not lower it; escrow released is the driver&apos;s own money paid back, so it is in net paid only. Net paid is every line, what the statements came to. Only the last four digits of a TIN are kept here; the full number stays with
-        the payroll company.
+        the payroll company.{" "}
+        {r.whoFiles.providerFiles
+          ? `Pay sent through payroll${r.whoFiles.connected ? ` (${r.whoFiles.connected})` : ""} is the payroll company's to file; the threshold is checked on what you paid directly.`
+          : "Every payment is yours to file, including pay sent through payroll."}{" "}
+        A corporation (C or S, or an LLC taxed as one) is generally exempt: confirm with your accountant.
       </p>
+      <WhoFiles1099 current={whoChoice} connected={r.whoFiles.connected} canEdit={canAdmin} />
 
       <nav className="tl-form-row f1099-years" aria-label="Tax year">
         {years.map((y) => (
@@ -61,7 +70,7 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
 
       <div className="tl-grid cols-4">
         <Stat label="Contractors paid" value={String(r.totals.contractors)} sub={`${r.totals.statements} paid ${r.totals.statements === 1 ? "statement" : "statements"}`} />
-        <Stat label={`At or over $${r.threshold.toLocaleString("en-US")}`} value={String(r.totals.over)} sub="need a 1099-NEC" />
+        <Stat label={`At or over $${r.threshold.toLocaleString("en-US")}`} value={String(r.totals.over)} sub={`need a 1099-NEC${r.totals.exempt > 0 ? ` · ${r.totals.exempt} exempt` : ""}`} />
         <Stat label="Over, profile incomplete" value={String(r.totals.incompleteOver)} sub="legal name, TIN or address missing" tone={r.totals.incompleteOver > 0 ? "warn" : undefined} />
         <Stat label="Gross compensation" value={usd(r.totals.gross, 2)} sub={`${usd(r.totals.net, 2)} net paid`} />
       </div>
@@ -94,10 +103,17 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
                   <td>{tinStatusLabel(x.tinStatus)}</td>
                   <td>{x.address ?? <span className="dim">—</span>}</td>
                   <td className="num">{x.statements}</td>
-                  <td className="num">{usd(x.gross, 2)}</td>
+                  <td className="num">
+                    {usd(x.gross, 2)}
+                    {x.grossPayroll > 0 ? <div className="sub">{usd(x.grossDirect, 2)} direct · {usd(x.grossPayroll, 2)} via payroll</div> : null}
+                  </td>
                   <td className="num">{usd(x.net, 2)}</td>
                   <td>
-                    {x.overThreshold ? (
+                    {x.exempt ? (
+                      <span className="tl-chip" title="A corporation is generally exempt from a 1099-NEC: confirm with your accountant">
+                        Exempt ({exemptShort(x.taxClassification)})
+                      </span>
+                    ) : x.overThreshold ? (
                       x.gaps.length > 0 ? (
                         <span className="tl-chip warn" title={`Missing: ${x.gaps.join(", ")}`}>
                           Needs one · missing {x.gaps.join(", ")}
@@ -106,8 +122,10 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
                         <span className="tl-chip ok">Needs one</span>
                       )
                     ) : (
-                      <span className="dim">Under the threshold</span>
+                      <span className="dim">{x.grossPayroll > 0 && r.whoFiles.providerFiles ? "Under the threshold for you to file" : "Under the threshold"}</span>
                     )}
+                    {x.payrollNetDiffers ? <div className="f1099-flag">Payroll was paid {usd(x.payrollNet, 2)} net of deductions; its 1099 may show that, not the gross.</div> : null}
+                    {x.advancesOwed > 0 ? <div className="f1099-flag">{usd(x.advancesOwed, 2)} in advances still owed at year end: not pay unless forgiven.</div> : null}
                     {x.rowsDisagree ? <div className="f1099-flag">The statement lines do not add up to the statements&apos; totals. Tell support.</div> : null}
                     {x.unknownKinds.length > 0 ? <div className="f1099-flag">Lines of a kind the 1099 does not know ({x.unknownKinds.join(", ")}) are in net only.</div> : null}
                   </td>

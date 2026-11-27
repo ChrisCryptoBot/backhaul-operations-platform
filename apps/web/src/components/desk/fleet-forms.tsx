@@ -25,7 +25,7 @@ import { DraftNote, useDraft } from "./kit/use-draft";
 import { DateInput } from "./date-input";
 import { useTerminalNames } from "./terminal-names";
 import { TERMINAL_LIST_ID, TERMINAL_MAX_LENGTH } from "@/lib/terminal";
-import { POSTAL_STATES, TIN_STATUSES, TIN_TYPES } from "@/lib/form1099";
+import { POSTAL_STATES, TAX_CLASSIFICATIONS, TIN_STATUSES, TIN_TYPES } from "@/lib/form1099";
 
 // ── Small pieces ───────────────────────────────────────────────────────────────────────────────
 
@@ -286,6 +286,16 @@ function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { ope
         }}>
         <Field label="Payroll id" error={errors.payrollEmployeeId} hint="What the payroll company calls them. One driver per id; it cannot change while a statement is with payroll.">
           <input data-autofocus value={values.payrollEmployeeId} onChange={set("payrollEmployeeId")} autoComplete="off" maxLength={60} />
+        </Field>
+        <Field label="Tax classification" error={errors.taxClassification} hint="Line 3 of their W-9. A corporation (C or S, or an LLC taxed as one) is generally exempt from a 1099.">
+          <select value={values.taxClassification} onChange={set("taxClassification")}>
+            <option value="">Not collected</option>
+            {TAX_CLASSIFICATIONS.map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.label}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Legal name" error={errors.legalName} hint="As on their W-9: a person's name, or their company's.">
           <input value={values.legalName} onChange={set("legalName")} autoComplete="off" maxLength={120} />

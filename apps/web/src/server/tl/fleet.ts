@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { saveTruckHomeCoordinates } from "@/server/geo/persist";
 import { percentText } from "@/lib/pay";
 import { prisma } from "@/lib/db";
-import { addressText, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
+import { addressText, taxClassificationLabel, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
 import { PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validateDriver, validateDriverTax, validateProfile, validateTruck, ymdOf, type DriverTaxValues, type DriverValues,type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type TruckValues } from "@/lib/fleet-forms";
 import { COST_ARCHETYPES, normalizeArchetype, normalizeFscCutAnswer } from "@/truelane/lib/domain/costArchetype";
 import { categoriesCarrySplit, resolveWizardInsurance } from "@/truelane/lib/insuranceFields";
@@ -108,11 +108,11 @@ export async function saveDriver(raw: Record<string, unknown>, id: string | null
 /** The tax profile in the audit log: the last four digits at most, never more (there is nothing more on the desk to write). */
 function driverTaxSnapshot(v: DriverTaxValues): AuditSnapshot {
   const tin = v.tinLast4 ? `${tinTypeLabel(v.tinType) ?? "TIN"} ending ${v.tinLast4}` : null;
-  return { "Payroll id": v.payrollEmployeeId || null, "Legal name": v.legalName || null, TIN: tin, "TIN status": tinStatusLabel(v.tinStatus), "1099 address": addressText({ taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null }) };
+  return { "Payroll id": v.payrollEmployeeId || null, "Tax classification": taxClassificationLabel(v.taxClassification), "Legal name": v.legalName || null, TIN: tin, "TIN status": tinStatusLabel(v.tinStatus), "1099 address": addressText({ taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null }) };
 }
 
-export function driverTaxValuesOf(d: { payrollEmployeeId: string | null; legalName: string | null; tinType: string | null; tinLast4: string | null; tinStatus: string; taxAddressLine1: string | null; taxAddressLine2: string | null; taxCity: string | null; taxState: string | null; taxZip: string | null }): DriverTaxValues {
-  return { payrollEmployeeId: d.payrollEmployeeId ?? "", legalName: d.legalName ?? "", tinType: d.tinType ?? "", tinLast4: d.tinLast4 ?? "", tinStatus: d.tinStatus, taxAddressLine1: d.taxAddressLine1 ?? "", taxAddressLine2: d.taxAddressLine2 ?? "", taxCity: d.taxCity ?? "", taxState: d.taxState ?? "", taxZip: d.taxZip ?? "" };
+export function driverTaxValuesOf(d: { payrollEmployeeId: string | null; taxClassification: string | null; legalName: string | null; tinType: string | null; tinLast4: string | null; tinStatus: string; taxAddressLine1: string | null; taxAddressLine2: string | null; taxCity: string | null; taxState: string | null; taxZip: string | null }): DriverTaxValues {
+  return { payrollEmployeeId: d.payrollEmployeeId ?? "", taxClassification: d.taxClassification ?? "", legalName: d.legalName ?? "", tinType: d.tinType ?? "", tinLast4: d.tinLast4 ?? "", tinStatus: d.tinStatus, taxAddressLine1: d.taxAddressLine1 ?? "", taxAddressLine2: d.taxAddressLine2 ?? "", taxCity: d.taxCity ?? "", taxState: d.taxState ?? "", taxZip: d.taxZip ?? "" };
 }
 
 /**
@@ -139,11 +139,11 @@ export async function saveDriverTax(raw: Record<string, unknown>, id: string, no
   const after = driverTaxSnapshot(v);
   const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
   if (moved.length === 0) return { ok: true, id, changed: false };
-  const data = { payrollEmployeeId: v.payrollEmployeeId || null, legalName: v.legalName || null, tinType: v.tinType || null, tinLast4: v.tinLast4 || null, tinStatus: v.tinStatus, taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null };
+  const data = { payrollEmployeeId: v.payrollEmployeeId || null, taxClassification: v.taxClassification || null, legalName: v.legalName || null, tinType: v.tinType || null, tinLast4: v.tinLast4 || null, tinStatus: v.tinStatus, taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null };
   try {
     await prisma.$transaction(async (tx) => {
       await tx.driver.update({ where: { id }, data });
-      await recordAudit({ entity: "fleet", action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k === "Payroll id" ? "payroll id" : k)).join(", ")} on the payroll and tax profile`, before, after, at: now, workspaceId }, tx);
+      await recordAudit({ entity: "fleet", action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k === "Payroll id" ? "payroll id" : k === "Tax classification" ? "tax classification" : k)).join(", ")} on the payroll and tax profile`, before, after, at: now, workspaceId }, tx);
     });
   } catch (e) {
     // Two saves at once giving two drivers one id: the database's unique index refuses the second.

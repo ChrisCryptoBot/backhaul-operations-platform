@@ -112,7 +112,8 @@ describe.skipIf(!run)("contractor 1099 totals", () => {
     const lines = csv.replace(/^﻿/, "").split("\r\n");
     expect(lines[0]).toContain("Gross compensation,Net paid,Statements,Over threshold,Threshold used (confirm with your accountant)");
     const ana = lines.find((l) => l.startsWith("Ana Ruiz LLC,"))!;
-    expect(ana).toBe("Ana Ruiz LLC,Ana,EIN,0042,Verified,\"1 Elm St, Fresno, CA 93650\",2200.05,1749.95,2,Yes,2000,");
+    // Phase 3 columns follow: tax classification, paid directly, through payroll, gross you file, advances owed at year end, note.
+    expect(ana).toBe("Ana Ruiz LLC,Ana,EIN,0042,Verified,\"1 Elm St, Fresno, CA 93650\",2200.05,1749.95,2,Yes,2000,,,2200.05,0,2200.05,0,");
     const dee = lines.find((l) => l.startsWith("Dee,"))!;
     expect(dee).toContain(",2000,2000,1,Yes,2000,legal name; mailing address");
     // Every row's gross and net add up to the screen's totals.
