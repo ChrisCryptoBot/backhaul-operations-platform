@@ -209,6 +209,19 @@ export default async function DriverPage({ params }: { params: { id: string } })
               </dd>
               <dt>Payroll id</dt>
               <dd>{p.payrollEmployeeId ?? <span className="dim">Not set: payroll cannot pay this driver yet</span>}</dd>
+              <dt>Last payroll send</dt>
+              <dd>
+                {/* Payroll plan Phase 5: the status the send and payroll's answers keep on the driver (none | ready | sent | failed), shown rather than left unread. */}
+                {p.payrollStatus === "sent" ? (
+                  "Sent"
+                ) : p.payrollStatus === "failed" ? (
+                  <span className="f1099-flag">Refused by payroll last time: check the payroll id and bank details with the payroll company</span>
+                ) : p.payrollStatus === "ready" ? (
+                  "Ready"
+                ) : (
+                  <span className="dim">Never sent</span>
+                )}
+              </dd>
               <dt>Tax classification</dt>
               <dd>
                 {taxClassificationLabel(p.taxClassification) ?? <span className="dim">Not collected</span>}

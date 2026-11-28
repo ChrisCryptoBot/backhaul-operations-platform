@@ -96,16 +96,34 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
               {r.rows.map((x) => (
                 <tr key={x.driverId}>
                   <td>
-                    <Link href={`/drivers/${x.driverId}`}>{x.legalName}</Link>
-                    {x.legalNameMissing ? <div className="f1099-flag">No legal name set: the desk name is shown</div> : null}
+                    <Link href={`/drivers/${x.driverId}`} className="cut" title={x.legalName}>
+                      {x.legalName}
+                    </Link>
+                    {x.legalNameMissing ? (
+                      <span className="sub cut f1099-flag" title="No legal name set: the desk name is shown">
+                        No legal name set
+                      </span>
+                    ) : null}
                   </td>
                   <td>{x.tinLast4 ? `${tinTypeLabel(x.tinType) ?? "TIN"} ···${x.tinLast4}` : <span className="dim">—</span>}</td>
                   <td>{tinStatusLabel(x.tinStatus)}</td>
-                  <td>{x.address ?? <span className="dim">—</span>}</td>
+                  <td>
+                    {x.address ? (
+                      <span className="cut" title={x.address}>
+                        {x.address}
+                      </span>
+                    ) : (
+                      <span className="dim">—</span>
+                    )}
+                  </td>
                   <td className="num">{x.statements}</td>
                   <td className="num">
                     {usd(x.gross, 2)}
-                    {x.grossPayroll > 0 ? <div className="sub">{usd(x.grossDirect, 2)} direct · {usd(x.grossPayroll, 2)} via payroll</div> : null}
+                    {x.grossPayroll > 0 ? (
+                      <span className="sub cut" title={`${usd(x.grossDirect, 2)} paid directly · ${usd(x.grossPayroll, 2)} through payroll`}>
+                        {usd(x.grossDirect, 2)} direct · {usd(x.grossPayroll, 2)} payroll
+                      </span>
+                    ) : null}
                   </td>
                   <td className="num">{usd(x.net, 2)}</td>
                   <td>
@@ -116,18 +134,30 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
                     ) : x.overThreshold ? (
                       x.gaps.length > 0 ? (
                         <span className="tl-chip warn" title={`Missing: ${x.gaps.join(", ")}`}>
-                          Needs one · missing {x.gaps.join(", ")}
+                          Needs one · {x.gaps.length} missing
                         </span>
                       ) : (
                         <span className="tl-chip ok">Needs one</span>
                       )
                     ) : (
-                      <span className="dim">{x.grossPayroll > 0 && r.whoFiles.providerFiles ? "Under the threshold for you to file" : "Under the threshold"}</span>
+                      <span className="dim cut" title={x.grossPayroll > 0 && r.whoFiles.providerFiles ? "Under the threshold for what you file yourself" : undefined}>
+                        {x.grossPayroll > 0 && r.whoFiles.providerFiles ? "Under, for you to file" : "Under the threshold"}
+                      </span>
                     )}
-                    {x.payrollNetDiffers ? <div className="f1099-flag">Payroll was paid {usd(x.payrollNet, 2)} net of deductions; its 1099 may show that, not the gross.</div> : null}
-                    {x.advancesOwed > 0 ? <div className="f1099-flag">{usd(x.advancesOwed, 2)} in advances still owed at year end: not pay unless forgiven.</div> : null}
-                    {x.rowsDisagree ? <div className="f1099-flag">The statement lines do not add up to the statements&apos; totals. Tell support.</div> : null}
-                    {x.unknownKinds.length > 0 ? <div className="f1099-flag">Lines of a kind the 1099 does not know ({x.unknownKinds.join(", ")}) are in net only.</div> : null}
+                    {(() => {
+                      // One short line of notes (the whole sentences in its tooltip), so a row stays two lines at 1024.
+                      const notes: Array<[string, string]> = [
+                        ...(x.payrollNetDiffers ? [["payroll paid net", `Payroll was paid ${usd(x.payrollNet, 2)} net of deductions; its 1099 may show that, not the gross.`] as [string, string]] : []),
+                        ...(x.advancesOwed > 0 ? [[`${usd(x.advancesOwed, 0)} advances owed`, `${usd(x.advancesOwed, 2)} in advances still owed at year end: not pay unless forgiven.`] as [string, string]] : []),
+                        ...(x.rowsDisagree ? [["lines disagree", "The statement lines do not add up to the statements' totals. Tell support."] as [string, string]] : []),
+                        ...(x.unknownKinds.length > 0 ? [["unknown lines", `Lines of a kind the 1099 does not know (${x.unknownKinds.join(", ")}) are in net only.`] as [string, string]] : [])
+                      ];
+                      return notes.length > 0 ? (
+                        <span className="sub cut f1099-flag" title={notes.map((n) => n[1]).join(" ")}>
+                          {notes.map((n) => n[0]).join(" · ")}
+                        </span>
+                      ) : null;
+                    })()}
                   </td>
                 </tr>
               ))}

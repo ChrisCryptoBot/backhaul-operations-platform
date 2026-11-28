@@ -335,6 +335,9 @@ export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { r
   }, [kept, readyIds, onPage]);
   const offPage = ticked.filter((id) => !onPage.includes(id)).length;
   const [paying, setPaying] = React.useState(false);
+  // The check date a send carries (Payroll plan Phase 5), kept until it is sent.
+  const [sending, setSending] = React.useState(false);
+  const [checkDate, setCheckDate, checkDraft] = useDraft<string>("payroll:check-date", today);
 
   // Which boxes this page shows, read after each render and stored only when it changed (a new array every time would render again, forever).
   React.useEffect(() => {
@@ -364,19 +367,20 @@ export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { r
 
   if (!canAct) return <ReadOnlyBanner who={who ?? "Accounting or Admin"} what="payroll" />;
 
-  async function send() {
-    if (busy || ticked.length === 0) return;
+  /** True when payroll took at least one statement (the dialog then closes); false keeps it open with the reason. */
+  async function send(): Promise<boolean> {
+    if (busy || ticked.length === 0) return false;
     setBusy(true);
     try {
-      const got = await tried(() => sendToPayrollAction(ticked));
+      const got = await tried(() => sendToPayrollAction(ticked, checkDate));
       if (!got.ok) {
         setError(got.message);
-        return;
+        return false;
       }
       const out = got.value;
       if (!out.ok) {
         setError(out.error);
-        return;
+        return false;
       }
       setError(out.refusedNote ?? "");
       toast({
@@ -386,6 +390,7 @@ export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { r
         tone: out.refusedNote ? "plain" : "ok"
       });
       clear();
+      return true;
     } finally {
       setBusy(false);
     }
@@ -394,7 +399,7 @@ export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { r
   const n = ticked.length;
   return (
     <div className="t-bar">
-      <ReasonButton hideReason label={`Send ${n > 0 ? n : ""} to payroll`.replace("  ", " ")} busyLabel="Sending…" reason={reason ?? (n === 0 ? "Tick the statements to send." : null)} busy={busy} primary onClick={() => void send()} />
+      <ReasonButton hideReason label={`Send ${n > 0 ? n : ""} to payroll`.replace("  ", " ")} busyLabel="Sending…" reason={reason ?? (n === 0 ? "Tick the statements to send." : null)} busy={busy} primary onClick={() => setSending(true)} />
       {n > 0 ? (
         <a className="tl-btn" href={`/export/payroll-import?ids=${ticked.join(",")}`} download>
           Download for payroll
@@ -426,11 +431,46 @@ export function PayrollSend({ readyIds, reason, canAct = true, who, today }: { r
       ) : (
         <span className="tl-note">Tick the statements to send, download or mark paid.</span>
       )}
-      {error ? (
+      {error && !sending ? (
         <p className="tl-note warn" role="alert">
           {error}
         </p>
       ) : null}
+      <Modal
+        open={sending}
+        onClose={() => !busy && setSending(false)}
+        eyebrow="Payroll"
+        title={`Send ${n} ${n === 1 ? "statement" : "statements"} to payroll?`}
+        footer={
+          <>
+            {error ? <span className="tl-note warn dlg-foot-msg" role="alert">{error}</span> : null}
+            <button type="button" className="tl-btn" disabled={busy} onClick={() => setSending(false)}>
+              Cancel
+            </button>
+            <button type="submit" form="payroll-send-form" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined}>
+              {busy ? "Sending…" : "Send"}
+            </button>
+          </>
+        }>
+        <form
+          id="payroll-send-form"
+          className="dlg-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send().then((sent) => {
+              if (!sent) return;
+              setSending(false);
+              checkDraft.saved();
+            });
+          }}>
+          <p className="tl-note">Each statement goes once, under its driver&apos;s payroll id. Company drivers (W-2) go through your payroll&apos;s own run instead: download them for payroll.</p>
+          <label className="tl-field">
+            Check date
+            <DateInput type="date" value={checkDate} onChange={(e) => setCheckDate(e.target.value)} />
+            <span className="th-hint">The day the drivers are paid: today, or up to a month ahead.</span>
+          </label>
+        </form>
+      </Modal>
       <BatchPaid
         open={paying}
         ids={ticked}

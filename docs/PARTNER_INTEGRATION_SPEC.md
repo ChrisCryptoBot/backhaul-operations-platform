@@ -55,7 +55,8 @@ sig = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
 **Event kinds (closed set).** `factoring.submitted`, `factoring.funded`, `factoring.paid`, `factoring.rejected`, `payroll.paid`, `payroll.rejected`, `tracking.arrived`, `tracking.departed`, `ping`. Any other `type` is recorded as ignored, never rejected.
 
 - `factoring.*` moves an invoice's factoring status one allowed step from where it is (a replay or an out-of-order event cannot move it backwards); `reference` is the invoice number or the factor's reference.
-- `payroll.paid` marks the sent statements on a run as paid.
+- `payroll.paid` marks the sent statements on a run as paid, on the event's `check_date` (else `paid_at`, else `timestamp`; a date-only value is that day), never later than when the event arrives.
+- What a payroll send carries: one payment per statement, keyed `statement:<id>` so a resend is never a second payment; the worker's payroll id and kind (`contractor`); the period; the check date picked at send (today to 31 days ahead, the fleet's zone); and the total in its parts (`wages`, `reimbursement`, `post_tax_adjustment`). A company driver (W-2) is never in a live send: their pay goes through the payroll company's own scheduled run, from the desk's payroll file. The simulator still takes them, for practice.
 - `payroll.rejected` releases a refused payment: `reference` is the run, `reference_id` the statement (all of the run's statements when it is absent), `reason` the company's words. The statement is no longer sent and shows the reason until it is sent again. The desk also asks payroll about runs it has not heard of three days after sending (twice a day), and applies what it finds exactly as these events, so an event that arrives after the poll moves nothing.
 - `tracking.arrived` and `tracking.departed` record a shipment milestone against the load named by `reference` (the stop by `stop`).
 - `ping` is a connectivity test and is recorded and audited.

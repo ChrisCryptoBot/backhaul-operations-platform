@@ -72,7 +72,7 @@ describe.skipIf(!run)("Wave 7 step 1: plan gating and the money-moving switch", 
     process.env.GUSTO_CLIENT_ID = "live-id";
     process.env.GUSTO_CLIENT_SECRET = "live-secret";
     expect(await connectPartner("payroll", "gusto", null, new Date(), W)).toMatchObject({ ok: true });
-    const s = await prisma.settlement.create({ data: { workspaceId: W, number: "W7-ST-1", driverId, status: "final", periodStart: day(-14), periodEnd: day(-7), finalizedAt: day(-6), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 900 }] }, total: 900, lines: [] } });
+    const s = await prisma.settlement.create({ data: { workspaceId: W, number: "W7-ST-1", driverId, status: "final", workerType: "contractor", periodStart: day(-14), periodEnd: day(-7), finalizedAt: day(-6), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 900 }] }, total: 900, lines: [] } });
 
     // neither: counsel first
     expect(await sendToPayroll([s.id], new Date(), W)).toMatchObject({ ok: false, code: "money_moving_off", error: expect.stringContaining("counsel") });

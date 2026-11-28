@@ -261,7 +261,7 @@ describe.skipIf(!run)("the partner seams", () => {
   });
 
   test("payroll: a finalized statement goes once, only for a driver set up there, with one audit event for the batch", async () => {
-    const make = (driverId: string, number: string, status = "final") => prisma.settlement.create({ data: { workspaceId: W, number, driverId, status, periodStart: days(-30), periodEnd: days(-23), finalizedAt: days(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
+    const make = (driverId: string, number: string, status = "final") => prisma.settlement.create({ data: { workspaceId: W, number, driverId, status, workerType: "contractor", periodStart: days(-30), periodEnd: days(-23), finalizedAt: days(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
     const a = await make(ids.ready, "E4-ST-1");
     const b = await make(ids.ready, "E4-ST-2");
     const notSetUp = await make(ids.driver, "E4-ST-3");

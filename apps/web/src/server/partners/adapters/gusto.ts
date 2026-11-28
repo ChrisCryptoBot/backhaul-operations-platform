@@ -15,7 +15,7 @@ import { NotLive, type Adapter, type ProviderAdapter } from "./types";
  * `amount` is what the worker is paid (the statement's total). When the desk sends the parts, they ride along: `wages` (taxable for an employee), `reimbursement` (money back, never taxed as
  * wages) and `post_tax_adjustment` (fuel, deductions, escrow, advances, signed); they come to `amount`.
  */
-export type GustoPayment = { idempotency_key: string; worker_id: string; worker_kind: "contractor" | "employee"; amount: string; period_start: string; period_end: string; memo: string; wages?: string; reimbursement?: string; post_tax_adjustment?: string };
+export type GustoPayment = { idempotency_key: string; worker_id: string; worker_kind: "contractor" | "employee"; amount: string; period_start: string; period_end: string; memo: string; /** The day the worker is paid (Payroll plan Phase 5). */ check_date?: string; wages?: string; reimbursement?: string; post_tax_adjustment?: string };
 export type GustoBatch = { run_id: string; payments: Array<{ idempotency_key: string; state: "queued" | "rejected"; reason: string | null }> };
 
 /** A run as the company reports it when asked (the status poll, Wave 4 step 5): processing until it clears, then paid on a day; any payment in it can be refused with a reason. */
@@ -68,6 +68,7 @@ export function toGustoPayments(input: Extract<In, { statements: Array<{ total: 
       period_start: s.periodStart,
       period_end: s.periodEnd,
       memo: `Driver statement ${s.number}`,
+      ...(input.checkDate ? { check_date: input.checkDate } : {}),
       ...(s.parts ? { wages: money(s.parts.wages), reimbursement: money(s.parts.reimbursements), post_tax_adjustment: money(s.parts.other) } : {})
     });
   }

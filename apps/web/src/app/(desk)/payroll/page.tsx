@@ -31,7 +31,7 @@ const BASE_COLUMNS: Column[] = [
   { key: "statement", label: "Statement", sticky: true, width: 110, max: 180 },
   { key: "driver", label: "Driver" },
   { key: "period", label: "Period", priority: 2 },
-  { key: "total", label: "Total", align: "num" },
+  { key: "total", label: "Total", align: "num", max: 150 },
   { key: "worker", label: "Worker type", max: 200, priority: 2 },
   { key: "state", label: "Payroll", max: 380 }
 ];

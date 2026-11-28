@@ -334,7 +334,7 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
       process.env.GUSTO_CLIENT_ID = "a";
       process.env.GUSTO_CLIENT_SECRET = "b";
       await connectPartner("payroll", "gusto", null, new Date(), W);
-      const s = await prisma.settlement.create({ data: { workspaceId: W, number: "C-ST-3", driverId: driver1, status: "final", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
+      const s = await prisma.settlement.create({ data: { workspaceId: W, number: "C-ST-3", driverId: driver1, status: "final", workerType: "contractor", periodStart: day(-30), periodEnd: day(-23), finalizedAt: day(-20), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Load", amount: 800 }] }, total: 800, lines: [] } });
 
       let calls = 0;
       let fail: string | null = "bad_request";

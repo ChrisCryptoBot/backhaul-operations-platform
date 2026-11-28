@@ -1885,9 +1885,9 @@ export async function markPaidBatchAction(statementIds: string[], paidOn: string
   return out;
 }
 
-export async function sendToPayrollAction(statementIds: string[]): Promise<SendResult> {
+export async function sendToPayrollAction(statementIds: string[], checkDate?: string): Promise<SendResult> {
   await requireCan("payout");
-  const out = await sendToPayroll(Array.isArray(statementIds) ? statementIds.filter((i) => typeof i === "string") : []);
+  const out = await sendToPayroll(Array.isArray(statementIds) ? statementIds.filter((i) => typeof i === "string") : [], new Date(), currentWorkspaceId(), undefined, { checkDate: typeof checkDate === "string" ? checkDate : null });
   if (out.ok || out.code === "upstream_error" || out.code === "rejected") {
     refreshSettlements();
     revalidatePath("/payroll", "layout");

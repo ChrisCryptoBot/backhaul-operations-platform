@@ -8,6 +8,11 @@ import { num } from "@/server/tl/convert";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { allowedFor } from "@/server/tl/scope";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
+import { workspaceTimezone } from "@/server/tl/zone";
+import { toCentralLocal } from "@/lib/zoned";
+import { resolveProvider } from "@/truelane/partners/contract";
+import { keyMode } from "./adapters/sandbox";
+import { workspaceReader } from "./credentials";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { payrollParts } from "@/lib/settlement";
 import { LATE_DAYS, NO_WORD_DAYS, PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, daysWithPayroll, isPayrollInternalRef, payrollStateOf, unpaidAge, type AgeTone, type PayrollState } from "@/lib/statement-pay";
@@ -202,9 +207,25 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
 
 export type SendResult = { ok: true; sent: number; reference: string; refused?: number; refusedNote?: string } | { ok: false; error: string; code?: string };
 
-export async function sendToPayroll(statementIds: string[], now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SendResult> {
+/** How far ahead a check date may be set (Payroll plan Phase 5): a pay run is dated this week or next, not next quarter. */
+export const CHECK_DATE_MAX_DAYS = 31;
+
+/** The check date a send carries (Phase 5): the day typed, from today to CHECK_DATE_MAX_DAYS ahead in the workspace's zone; today when none is given. Null with a reason when it is not one. */
+export function checkDateOf(typed: string | null | undefined, today: string): { ok: true; day: string } | { ok: false; error: string } {
+  const day = (typed ?? "").trim() || today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(new Date(`${day}T00:00:00Z`).getTime())) return { ok: false, error: "Pick the check date: the day the drivers are paid." };
+  if (day < today) return { ok: false, error: "The check date has passed. Pick today or a day ahead." };
+  const last = new Date(new Date(`${today}T00:00:00Z`).getTime() + CHECK_DATE_MAX_DAYS * 86_400_000).toISOString().slice(0, 10);
+  if (day > last) return { ok: false, error: `The check date is more than ${CHECK_DATE_MAX_DAYS} days away.` };
+  return { ok: true, day };
+}
+
+export async function sendToPayroll(statementIds: string[], now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { checkDate?: string | null } = {}): Promise<SendResult> {
   const ids = [...new Set(statementIds)];
   if (ids.length < 1 || ids.length > PAYROLL_MAX_BATCH) return { ok: false, error: `Pick one to ${PAYROLL_MAX_BATCH} statements.` };
+  const today = toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10);
+  const check = checkDateOf(opts.checkDate, today);
+  if (!check.ok) return { ok: false, error: check.error, code: "check_date" };
   // Held to the person's terminal limit, as the payroll page is: a statement of a driver outside it reads as not there.
   const al = await allowedFor(workspaceId, allowed);
   const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
@@ -224,6 +245,14 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
     const tinHeld = held.has(s.id) ? tinBlockText(held.get(s.id)!) : null;
     const why = readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id), tinHeld }, now);
     if (why) return { ok: false, error: `${s.number} (${s.driver.name}): ${why}` };
+  }
+  // Rule E for a live company (Payroll plan Phase 5, Q5): a W-2 driver's pay goes through the payroll company's own scheduled run (hours, withholding), never a one-off
+  // send from the desk, so a live send refuses it and points to the payroll file. The simulator still takes it, for practice.
+  const sendTypes = await resolvedWorkerTypes(workspaceId, statements.filter((s) => !s.workerType).map((s) => s.driverId));
+  const payrollProvider = resolveProvider("payroll", undefined);
+  if (payrollProvider && keyMode(payrollProvider, await workspaceReader(payrollProvider, workspaceId)) === "live") {
+    const w2 = statements.find((s) => (s.workerType ?? sendTypes.get(s.driverId)) === "employee");
+    if (w2) return { ok: false, error: `${w2.number} (${w2.driver.name}) is a company driver (W-2): their pay goes through your payroll's own run, not a send from the desk. Use Download for payroll, then Mark paid.`, code: "employee" };
   }
   // A live send needs the money-moving switch (counsel's sign-off on the server and the fleet's own switch), checked before anything is claimed. The simulator passes.
   const gate = await checkMoneyMoving("payroll", workspaceId);
@@ -261,13 +290,13 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
       }
     });
   };
-  const sendTypes = await resolvedWorkerTypes(workspaceId, statements.filter((s) => !s.workerType).map((s) => s.driverId));
   let called;
   try {
     called = await callPartner(
       "payroll",
       null,
       {
+        checkDate: check.day,
         statements: statements.map((s) => ({
           id: s.id,
           idempotencyKey: `statement:${s.id}`,
@@ -315,9 +344,9 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
         {
           entity: "settlement",
           action: "payroll_sent",
-          summary: `${accepted.length} ${accepted.length === 1 ? "statement" : "statements"} ($${total.toFixed(2)}) sent to ${providerName(provider)} (reference ${reference})`,
+          summary: `${accepted.length} ${accepted.length === 1 ? "statement" : "statements"} ($${total.toFixed(2)}) sent to ${providerName(provider)} (reference ${reference}), check date ${check.day}`,
           before: null,
-          after: { Statements: accepted.map((s) => `${s.number} (${s.driver.name})`).join(", "), Reference: reference },
+          after: { Statements: accepted.map((s) => `${s.number} (${s.driver.name})`).join(", "), Reference: reference, "Check date": check.day },
           at: now,
           workspaceId
         },
