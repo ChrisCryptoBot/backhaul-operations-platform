@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/rateCon/types.ts @ 06678c59. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/rateCon/types.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Rate con extraction — the shape returned by the `rate-con-extract` Edge Function.
  * Keep in sync with supabase/functions/rate-con-extract/schema.ts (the JSON schema Claude fills).
