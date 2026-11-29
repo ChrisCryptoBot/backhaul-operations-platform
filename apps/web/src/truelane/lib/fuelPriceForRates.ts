@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/fuelPriceForRates.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/fuelPriceForRates.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Prefer fuel $/gal pinned at Accept when reopening a load (FINALIZATION §10m).
  * Live EIA / profile only win after the user confirms Repin this session.

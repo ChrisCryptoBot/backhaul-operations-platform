@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/calendarDays.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/calendarDays.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Shared local-calendar day arithmetic (M-22).
  *

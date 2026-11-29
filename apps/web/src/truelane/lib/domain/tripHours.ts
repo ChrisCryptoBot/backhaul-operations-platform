@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/tripHours.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/tripHours.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Trip hours — one rule for every per-hour number (RPH, hourly driver pay, the time-trap check).
  *

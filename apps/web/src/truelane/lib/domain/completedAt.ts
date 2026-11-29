@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/completedAt.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/completedAt.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * `loads.completed_at` (v45): when a load was finished. Node-safe, no I/O.
  *
