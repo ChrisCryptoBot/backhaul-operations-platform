@@ -17,5 +17,8 @@ export async function linkStall(workspaceId = currentWorkspaceId(), now = new Da
     orderBy: { nextAttemptAt: "asc" },
     select: { nextAttemptAt: true }
   });
-  return oldest ? { minutes: Math.floor((now.getTime() - oldest.nextAttemptAt.getTime()) / 60_000) } : null;
+  if (!oldest) return null;
+  // Whole minutes by remainder (no Math rounding in server code); it is overdue, so never below zero.
+  const overdue = now.getTime() - oldest.nextAttemptAt.getTime();
+  return { minutes: (overdue - (overdue % 60_000)) / 60_000 };
 }
