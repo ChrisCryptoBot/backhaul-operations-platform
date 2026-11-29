@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/quotedMiles.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/quotedMiles.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Quote-vs-actual: before the working mileage columns are overwritten with what was actually driven,
  * keep the planned (decision-time) miles once. Idempotent — never clobbers an existing snapshot.

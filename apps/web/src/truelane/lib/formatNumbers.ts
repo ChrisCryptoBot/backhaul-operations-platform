@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/formatNumbers.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/formatNumbers.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Shared numeric parsing and display rounding.
  * Use rounding for revenue/miles in UI to avoid floating-point display issues

@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/loadEconomics.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/loadEconomics.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * One load's money, miles and completion date — the single rule every aggregate uses (Analytics,
  * Loads/History, Profile, Tax, Maintenance, Last time on this lane). Node-safe, no I/O.

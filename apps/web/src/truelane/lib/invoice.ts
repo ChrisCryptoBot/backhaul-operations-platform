@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/invoice.ts @ a07007f7. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/invoice.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Broker invoice PDF (session 1 payment loop).
  *
