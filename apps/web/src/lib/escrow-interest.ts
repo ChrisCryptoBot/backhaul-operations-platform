@@ -8,6 +8,8 @@ import type { DeductionLine } from "./deductions";
  * that returns it. A day counts 1/365 of the year, so a leap year never pays less. Money is whole cents; a rate is thousandths of a percent.
  */
 export const INTEREST_1099_CENTS = 1000;
+/** How far back a rate can be entered, this quarter and the ones before it. Interest is worked out no further back: a quarter nobody can enter a rate for could never be paid. */
+export const RATE_QUARTERS = 8;
 /** A fleet types the rate; more than this is a slip (0.5 typed as 50). */
 export const MAX_RATE_MILLI = 25_000;
 
@@ -93,7 +95,9 @@ export function interestDue(i: { entries: readonly FundEntry[]; rates: ReadonlyM
   const first = i.entries.reduce<string | null>((a, e) => (a == null || e.day < a ? e.day : a), null);
   if (first == null) return { lines, missing };
   const current = quarterOf(i.today);
-  for (let q = quarterOf(first); q <= current; q = quarterOf(addDay(quarterBounds(q).end))) {
+  const earliest = recentInterestQuarters(i.today, RATE_QUARTERS).at(-1)!;
+  const begin = quarterOf(first) < earliest ? earliest : quarterOf(first);
+  for (let q = begin; q <= current; q = quarterOf(addDay(quarterBounds(q).end))) {
     if (q === current && !i.closing) break;
     const b = quarterBounds(q);
     const paid = i.claims.filter((c) => c.quarter === q).reduce<string | null>((a, c) => (a == null || c.through > a ? c.through : a), null);
@@ -112,4 +116,4 @@ export function interestDue(i: { entries: readonly FundEntry[]; rates: ReadonlyM
 
 /** The words on a draft when a quarter's rate is not entered, or null. */
 export const missingRateText = (quarters: readonly string[]): string | null =>
-  quarters.length === 0 ? null : `Escrow interest for ${quarters.map(quarterLabel).join(", ")} is owed and not on this statement: no rate is entered for ${quarters.length === 1 ? "it" : "them"}. An admin enters it in Settings, under Escrow interest.`;
+  quarters.length === 0 ? null : `Escrow interest for ${quarters.map(quarterLabel).join(", ")} is owed and not on this statement: no rate is entered for ${quarters.length === 1 ? "it" : "them"}. An admin enters it in Settings, Rules.`;

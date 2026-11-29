@@ -359,6 +359,7 @@ async function elseToSettle(driverId: string, period: { start: string; end: stri
   if (ded!.escrowHeldCents > 0) out.push(`${usd(ded!.escrowHeldCents / 100, 2)} escrow held`);
   const interest = owedInterest.get(driverId)?.lines ?? [];
   if (interest.length > 0) out.push(`${money(sum(interest))} escrow interest`);
+  else if ((owedInterest.get(driverId)?.missing.length ?? 0) > 0 && ded!.escrowHeldCents === 0) out.push("escrow interest owed, with no rate entered");
   if (owed > 0) out.push(`${usd(owed / 100, 2)} owed on advances`);
   if (tonu > 0) out.push(some(tonu, "TONU to decide", "TONUs to decide"));
   if (legs.length > 0) out.push(some(legs.length, "relay leg to decide", "relay legs to decide"));
@@ -1190,7 +1191,7 @@ export type Unsettled = {
   /** Their closed positioning legs with no rate or no miles, in the last 120 days. */
   legsNeedRate: number;
   /** They are out of service and the fleet still holds their escrow: how much, and when it is due back (settlements plan 3.3). */
-  escrow: { heldCents: number; back: EscrowReturn } | null;
+  escrow: { heldCents: number; back: EscrowReturn; interest: boolean } | null;
   oldest: Date;
   newest: Date;
   start: string;
@@ -1305,7 +1306,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     else g.needRate += 1;
     legsBy.set(l.driverId, g);
   }
-  const escrowBy = new Map(toReturn.map((e) => [e.driverId, { heldCents: e.heldCents, back: e.back }]));
+  const escrowBy = new Map(toReturn.map((e) => [e.driverId, { heldCents: e.heldCents, back: e.back, interest: e.interest }]));
   const legCounts = (driverId: string) => ({ escrow: escrowBy.get(driverId) ?? null, legsToDecide: legsBy.get(driverId)?.toDecide ?? 0, legsNeedRate: legsBy.get(driverId)?.needRate ?? 0 });
   const tonuByDriver = new Map(tonus.map((t) => [t.driverId, t.n]));
   const boundsCache = new Map<string, { from: Date; to: Date } | null>();

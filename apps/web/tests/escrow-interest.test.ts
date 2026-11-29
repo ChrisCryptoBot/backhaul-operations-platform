@@ -81,6 +81,10 @@ describe("what a driver is owed", () => {
     expect(due({ entries: [] })).toEqual({ lines: [], missing: [] });
   });
 
+  test("no further back than a rate can be entered for: an older quarter could never be paid", () => {
+    expect(due({ entries: [{ day: "2020-01-01", cents: 1000 }], rates: new Map(), today: "2026-11-29" }).missing).toEqual(["2025-Q1", "2025-Q2", "2025-Q3", "2025-Q4", "2026-Q1", "2026-Q2", "2026-Q3"]);
+  });
+
   test("over a year end the quarters keep their order", () => {
     expect(due({ entries: [{ day: "2025-11-01", cents: 1000 }], rates: new Map(), today: "2026-04-02" }).missing).toEqual(["2025-Q4", "2026-Q1"]);
   });

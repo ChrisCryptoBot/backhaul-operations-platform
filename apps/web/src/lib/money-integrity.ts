@@ -96,7 +96,7 @@ export type MoneyInput = {
   /** Statements sent to payroll and not paid (Payroll plan Phase 4), with the desk's clock; absent = not read. */
   payroll?: { now: number; sent: ReadonlyArray<{ id: string; number: string; driver: string; sentAt: number }> };
   /** Drivers out of service with escrow still held (settlements plan 3.3); absent = not read. */
-  escrow?: ReadonlyArray<{ driverId: string; driver: string; heldCents: number; back: EscrowReturn }>;
+  escrow?: ReadonlyArray<{ driverId: string; driver: string; heldCents: number; back: EscrowReturn; /** Interest on it is still owed. */ interest?: boolean }>;
 };
 
 export type MoneyExample = { id: string; label: string; detail: string; href: string };
@@ -309,10 +309,10 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
   else {
     const t = new Tally();
     for (const e of input.escrow)
-      t.see(e.back.state === "ok", () => ({
+      t.see(e.heldCents > 0 && e.back.state === "ok", () => ({
         id: e.driverId,
         label: e.driver,
-        detail: `${usdCents(e.heldCents)} of escrow ${e.back.state === "late" ? `overdue: it ${escrowReturnText(e.back)}, ${-(e.back.daysLeft ?? 0)} ${e.back.daysLeft === -1 ? "day" : "days"} ago` : e.back.state === "soon" ? `${escrowReturnText(e.back)}, ${e.back.daysLeft === 0 ? "today" : `in ${e.back.daysLeft} ${e.back.daysLeft === 1 ? "day" : "days"}`}` : escrowReturnText(e.back)}`,
+        detail: e.heldCents <= 0 ? "escrow returned, and the interest on it is not paid" : `${usdCents(e.heldCents)} of escrow ${e.back.state === "late" ? `overdue: it ${escrowReturnText(e.back)}, ${-(e.back.daysLeft ?? 0)} ${e.back.daysLeft === -1 ? "day" : "days"} ago` : e.back.state === "soon" ? `${escrowReturnText(e.back)}, ${e.back.daysLeft === 0 ? "today" : `in ${e.back.daysLeft} ${e.back.daysLeft === 1 ? "day" : "days"}`}` : escrowReturnText(e.back)}`,
         href: `/drivers/${e.driverId}`
       }));
     escrow = t.out("escrow_due_back");

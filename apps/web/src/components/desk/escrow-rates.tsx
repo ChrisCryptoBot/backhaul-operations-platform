@@ -16,9 +16,11 @@ export type EscrowRate = { quarter: string; label: string; rate: string | null; 
 export function EscrowRates({ rows }: { rows: EscrowRate[] }) {
   const router = useRouter();
   const toast = useToast();
-  const [{ typed }, setTyped, kept] = useDraft<{ typed: Record<string, string> }>("escrow-rates", { typed: {} });
+  const [{ typed }, setTyped, draft] = useDraft<{ typed: Record<string, string> }>("escrow-rates", { typed: {} });
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState<string | null>(null);
+  // What was just saved, shown until the page has read it back.
+  const [saved, setSaved] = React.useState<Record<string, string>>({});
 
   async function save(q: string) {
     if (busy) return;
@@ -28,8 +30,9 @@ export function EscrowRates({ rows }: { rows: EscrowRate[] }) {
       const got = await tried(() => setEscrowRateAction(q, typed[q] ?? ""));
       const error = !got.ok ? got.message : got.value.ok ? null : got.value.error;
       if (error) return setErrors({ [q]: error });
+      setSaved((s) => ({ ...s, [q]: typed[q] ?? "" }));
       const { [q]: _done, ...rest } = typed;
-      if (Object.keys(rest).length === 0) kept.discard();
+      if (Object.keys(rest).length === 0) draft.discard();
       else setTyped({ typed: rest });
       toast({ text: "Escrow interest rate saved.", tone: "ok" });
       router.refresh();
@@ -49,7 +52,8 @@ export function EscrowRates({ rows }: { rows: EscrowRate[] }) {
       </thead>
       <tbody>
         {rows.map((r) => {
-          const value = typed[r.quarter] ?? r.rate ?? "";
+          const kept = r.rate ?? saved[r.quarter] ?? "";
+          const value = typed[r.quarter] ?? kept;
           const locked = r.used > 0 && r.rate != null;
           return (
             <tr key={r.quarter}>
@@ -63,7 +67,7 @@ export function EscrowRates({ rows }: { rows: EscrowRate[] }) {
                       <span className="db-sr-only">Rate for {r.label}</span>
                       <input inputMode="decimal" value={value} placeholder="not set" autoComplete="off" aria-invalid={errors[r.quarter] ? true : undefined} onChange={(e) => setTyped((t) => ({ typed: { ...t.typed, [r.quarter]: e.target.value } }))} />
                     </label>
-                    {value.trim() !== "" && value.trim() !== (r.rate ?? "") ? (
+                    {value.trim() !== "" && value.trim() !== kept ? (
                       <button type="button" className="tl-btn sm" disabled={busy != null} aria-busy={busy === r.quarter || undefined} onClick={() => void save(r.quarter)}>
                         {busy === r.quarter ? "Saving…" : "Save"}
                       </button>

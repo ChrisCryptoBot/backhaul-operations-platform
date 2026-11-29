@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { interestDue, isQuarter, parseInterestRate, quarterLabel, quarterOf, rateText, recentInterestQuarters, type FundEntry, type InterestClaim, type InterestLine } from "@/lib/escrow-interest";
+import { interestDue, isQuarter, parseInterestRate, quarterLabel, quarterOf, RATE_QUARTERS, rateText, recentInterestQuarters, type FundEntry, type InterestClaim, type InterestLine } from "@/lib/escrow-interest";
 import { toCentralLocal } from "@/lib/zoned";
 import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
@@ -47,8 +47,6 @@ export async function interestOwed(db: Db, workspaceId: string, drivers: Readonl
 
 // ── The rates ─────────────────────────────────────────────────────────────────────────────────
 
-/** How many quarters the Settings card lists: this one and the ones before it. */
-export const RATE_QUARTERS = 8;
 export type EscrowRateRow = { quarter: string; label: string; rate: string | null; by: string | null; used: number };
 
 /** The quarters a rate can be entered for, newest first, with what is entered and on how many statements it has been paid. */

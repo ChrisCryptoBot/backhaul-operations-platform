@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { driverDeductions, escrowToReturn } from "@/server/tl/deductions";
+import { setEscrowRate } from "@/server/tl/escrow-interest";
 import { setDriverActive, setLeaseEnd } from "@/server/tl/fleet";
 import { finalizeSettlement, getSettlement, startSettlement, unsettledByDriver } from "@/server/tl/settlement";
 
@@ -70,6 +71,27 @@ describe.skipIf(!run)("escrow back when a lease ends", () => {
     expect(view.deductionOptions).toEqual([]);
     expect(view.escrowBack).toMatchObject({ endedOn: "2026-11-10", dueBy: "2026-12-25" });
     expect(await finalizeSettlement(s.id, { ...BLANK, deductions: { skips: {}, release: { amount: "1500.00", reason: "Lease ended Nov 10, 2026" } } }, NOW, W, 1500, false, null)).toMatchObject({ ok: true });
+    expect(await escrowToReturn(W, NOW)).toEqual([]);
+    expect(await owed(held)).toBeUndefined();
+  });
+
+  test("returned while interest had no rate: they stay listed until it is paid, on a statement with nothing else on it", async () => {
+    await prisma.driverLedgerEntry.updateMany({ where: { workspaceId: W }, data: { createdAt: new Date("2026-07-01T18:00:00Z") } });
+    await act(held, false, "2026-11-10");
+    const week = { driverId: held, start: "2026-11-09", end: "2026-11-15" };
+    const s = await startSettlement(week, NOW, W, null);
+    if (!s.ok) throw new Error(JSON.stringify(s));
+    expect(await finalizeSettlement(s.id, { ...BLANK, deductions: { skips: {}, release: { amount: "1500.00", reason: "Lease ended" } } }, NOW, W, null, false, null)).toMatchObject({ ok: true });
+    expect(await escrowToReturn(W, NOW)).toMatchObject([{ driverId: held, heldCents: 0, interest: true }]);
+    expect(await owed(held)).toMatchObject({ loads: 0, escrow: { heldCents: 0, interest: true } });
+    await setEscrowRate("2026-Q3", "5", "Pat", NOW, W);
+    expect(await escrowToReturn(W, NOW)).toHaveLength(1); // Q4 to the day it went back is still owed
+    await setEscrowRate("2026-Q4", "4", "Pat", NOW, W);
+    const last = await startSettlement(week, NOW, W, null);
+    if (!last.ok) throw new Error(JSON.stringify(last));
+    // Q3: 1500 x 5% x 92/365 = 18.90. Q4, Oct 1 to Nov 28 (it went back on the 29th): 1500 x 4% x 59/365 = 9.70.
+    expect((await getSettlement(last.id, W))!.statement.total).toBe(28.6);
+    expect(await finalizeSettlement(last.id, BLANK, NOW, W, null, false, null)).toMatchObject({ ok: true });
     expect(await escrowToReturn(W, NOW)).toEqual([]);
     expect(await owed(held)).toBeUndefined();
   });

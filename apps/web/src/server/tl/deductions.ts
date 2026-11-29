@@ -9,7 +9,8 @@ import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
 import { terminalFilter, type Terminals } from "@/lib/scope";
-import { resolvedWorkerType } from "./worker-type";
+import { interestOwed } from "./escrow-interest";
+import { resolvedWorkerType, resolvedWorkerTypes } from "./worker-type";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so a rule or an advance cannot be set or changed by id alone. */
 const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
@@ -71,17 +72,21 @@ export async function draftDeductionOptions(db: Db, workspaceId: string, drafts:
 
 // ── Escrow to give back (settlements plan 3.3) ────────────────────────────────────────────────
 
-export type EscrowToReturn = { driverId: string; driverName: string; heldCents: number; back: EscrowReturn };
+/** `interest`: their lease has ended and interest on the fund is still owed, whether or not the fund itself has gone back (a quarter had no rate when it did). */
+export type EscrowToReturn = { driverId: string; driverName: string; heldCents: number; back: EscrowReturn; interest: boolean };
 
-/** The drivers out of service that the fleet still holds escrow for, and when each fund is due back; the soonest first, one with no lease end date before them all. */
+/** The drivers out of service that the fleet still holds escrow for (or owes interest on it), and when each fund is due back; the soonest first, one with no lease end date before them all. */
 export async function escrowToReturn(workspaceId: string, now: Date, terminal: Terminals = null): Promise<EscrowToReturn[]> {
   const drivers = await prisma.driver.findMany({ where: { workspaceId, active: false, ...terminalIn(terminal), ledger: { some: { kind: "escrow" } } }, select: { id: true, name: true, leaseEndedOn: true } });
   if (drivers.length === 0) return [];
-  const [balances, tz] = await Promise.all([ledgerBalances(prisma, workspaceId, drivers.map((d) => d.id)), workspaceTimezone(workspaceId)]);
+  const ended = drivers.filter((d) => d.leaseEndedOn);
+  const types = await resolvedWorkerTypes(workspaceId, ended.map((d) => d.id));
+  const [balances, tz, owed] = await Promise.all([ledgerBalances(prisma, workspaceId, drivers.map((d) => d.id)), workspaceTimezone(workspaceId), interestOwed(prisma, workspaceId, ended.map((d) => ({ driverId: d.id, workerType: types.get(d.id) ?? null })), now)]);
+  const unpaid = (id: string) => (owed.get(id)?.lines.length ?? 0) + (owed.get(id)?.missing.length ?? 0) > 0;
   const today = toCentralLocal(now.getTime(), tz).slice(0, 10);
   return drivers
-    .map((d): EscrowToReturn => ({ driverId: d.id, driverName: d.name, heldCents: balances.get(d.id)?.escrowHeldCents ?? 0, back: escrowReturn(ymd(d.leaseEndedOn), today) }))
-    .filter((d) => d.heldCents > 0)
+    .map((d): EscrowToReturn => ({ driverId: d.id, driverName: d.name, heldCents: balances.get(d.id)?.escrowHeldCents ?? 0, back: escrowReturn(ymd(d.leaseEndedOn), today), interest: unpaid(d.id) }))
+    .filter((d) => d.heldCents > 0 || d.interest)
     .sort((a, b) => (a.back.dueBy ?? "").localeCompare(b.back.dueBy ?? "") || a.driverName.localeCompare(b.driverName));
 }
 

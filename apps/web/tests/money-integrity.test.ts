@@ -190,6 +190,8 @@ describe("money integrity", () => {
       ["Unknown", "$1,500.00 of escrow due back, lease end date not entered"]
     ]);
     expect(c.examples[0]!.href).toBe("/drivers/Soon");
+    const paidBack = check({ escrow: [{ driverId: "d", driver: "Paid back", heldCents: 0, back: escrowReturn("2026-11-20", "2026-11-29"), interest: true }] }, "escrow_due_back");
+    expect([paidBack.failed, paidBack.examples[0]!.detail]).toEqual([1, "escrow returned, and the interest on it is not paid"]);
     expect(check({ escrow: undefined }, "escrow_due_back").state).toBe("not_checked");
   });
 });
