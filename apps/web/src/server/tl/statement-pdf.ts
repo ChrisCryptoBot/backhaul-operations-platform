@@ -24,8 +24,8 @@ export async function statementYtd(driverId: string, upTo: Date, workspaceId: st
   const from = new Date(centralMidnight(year, 0, 1, zone));
   const finals = await prisma.settlement.findMany({ where: { workspaceId, driverId, status: "final", finalizedAt: { gte: from, lte: upTo } }, select: { id: true } });
   if (finals.length === 0) return null;
-  const rows = await prisma.settlementLine.findMany({ where: { workspaceId, settlementId: { in: finals.map((f) => f.id) } }, select: { kind: true, amount: true } });
-  return ytdFromRows(year, finals.length, rows.map((r) => ({ kind: r.kind, cents: cents(r.amount) })));
+  const rows = await prisma.settlementLine.findMany({ where: { workspaceId, settlementId: { in: finals.map((f) => f.id) } }, select: { kind: true, amount: true, adjustmentType: true } });
+  return ytdFromRows(year, finals.length, rows.map((r) => ({ kind: r.kind, cents: cents(r.amount), adjustmentType: r.adjustmentType })));
 }
 
 /**

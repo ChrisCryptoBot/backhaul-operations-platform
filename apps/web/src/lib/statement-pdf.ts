@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { DEDUCTION_ROW_LABEL, hasEscrow, type EscrowAccounting } from "./deductions";
+import { adjustmentText } from "./adjustments";
 import { classifyLine } from "./form1099";
 import { pdfSafe, usdText, wrap } from "./invoice-pdf";
 import { isNetPay, payNote, type Statement } from "./settlement";
@@ -60,11 +61,11 @@ export type StatementPdfData = {
 };
 
 /** The year to date from frozen statement rows: each row's kind and signed amount in cents. Net is every row; the rest split it, so they always add back up to net. */
-export function ytdFromRows(year: number, statements: number, rows: ReadonlyArray<{ kind: string; cents: number }>): StatementYtd {
+export function ytdFromRows(year: number, statements: number, rows: ReadonlyArray<{ kind: string; cents: number; adjustmentType?: string | null }>): StatementYtd {
   const y: StatementYtd = { year, statements, grossCents: 0, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: 0, advancesRepaidCents: 0, escrowReleasedCents: 0, reimbursedCents: 0, fuelRefundCents: 0, escrowInterestCents: 0, netCents: 0 };
   for (const r of rows) {
     y.netCents += r.cents;
-    if (classifyLine(r.kind, r.cents) === "gross") y.grossCents += r.cents;
+    if (classifyLine(r.kind, r.cents, r.adjustmentType ?? null) === "gross") y.grossCents += r.cents;
     else if (r.kind === "fuel") y.fuelCents += r.cents;
     else if (r.kind === "adjustment") y.adjustmentsOffCents += r.cents;
     else if (r.kind === "deduction" || r.kind === "escrow") y.deductionsCents += r.cents;
@@ -107,7 +108,7 @@ export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
     sections.push({ title: "Loads", rows: st.lines.map((l) => ({ label: `${l.loadNumber ?? "Load"}, ${l.lane}`, detail: [l.deliveredAt ? `Delivered ${day(l.deliveredAt, d.zone ?? DEFAULT_TZ)}` : null, l.basis].filter(Boolean).join(" | "), amount: l.amount ?? 0 })), totalLabel: "Pay for loads", total: st.loadsTotal });
   if (st.fuel.length > 0)
     sections.push({ title: "Fuel card", rows: st.fuel.map((f) => ({ label: `Fuel card${f.location ? `, ${f.location}` : ""}`, detail: [f.on, f.loadNumber ? `load ${f.loadNumber}` : null, f.gallons != null ? `${f.gallons} gal` : null].filter(Boolean).join(" | "), amount: -f.amount })), totalLabel: "Fuel card", total: -st.fuelTotal });
-  if (st.adjustments.length > 0) sections.push({ title: "Adjustments", rows: st.adjustments.map((a) => ({ label: a.label, detail: null, amount: a.amount })), totalLabel: "Adjustments", total: st.adjustmentsTotal });
+  if (st.adjustments.length > 0) sections.push({ title: "Adjustments", rows: st.adjustments.map((a) => ({ label: adjustmentText(a), detail: null, amount: a.amount })), totalLabel: "Adjustments", total: st.adjustmentsTotal });
   if (st.deductions.length > 0)
     sections.push({ title: "Deductions, escrow and advances", rows: st.deductions.map((x) => ({ label: x.label, detail: [DEDUCTION_ROW_LABEL[x.kind], x.kind === "escrow_release" || x.kind === "escrow_interest" ? x.basis : null].filter(Boolean).join(" | "), amount: x.amount })), totalLabel: "Deductions, escrow and advances", total: st.deductionsTotal });
 

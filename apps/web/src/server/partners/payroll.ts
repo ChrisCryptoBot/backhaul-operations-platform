@@ -122,11 +122,11 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
 
   const lateCut = (days: number) => new Date(now.getTime() - days * 86_400_000);
   const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state, paidOutside, lateEmployees, lateContractors, oldestUnpaid, stuck, conn] = await Promise.all([
-    prisma.settlement.findMany({ where, include: { driver: true, lineRows: { select: { kind: true, amount: true } } }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
+    prisma.settlement.findMany({ where, include: { driver: true, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
     prisma.settlement.count({ where }),
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere } }),
     prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere } }),
-    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, driverId: true, workerType: true, tinOverrideAt: true, payrollRejectedAt: true, driver: { select: { updatedAt: true } }, lineRows: { select: { kind: true, amount: true } } } }),
+    prisma.settlement.findMany({ where: readyWhere, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], take: PAYROLL_MAX_BATCH, select: { id: true, driverId: true, workerType: true, tinOverrideAt: true, payrollRejectedAt: true, driver: { select: { updatedAt: true } }, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } } }),
     opts.terminal ? prisma.settlement.count({ where: { workspaceId, status: "final" } }) : Promise.resolve(0),
     partnerState("payroll", null, workspaceId),
     prisma.settlement.count({ where: { ...baseFinal, ...paidOutsideWhere } }),
@@ -141,7 +141,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
   // Held for a missing TIN at the 1099 threshold (Payroll plan Phase 3): not ready, and said why on its row.
   const held = await tinBlocks(workspaceId, [...candidateReadyRows, ...rows.filter((s) => !s.paidAt && !s.payrollSentAt)], now);
   const readyIds = candidateReadyRows
-    .filter((r) => r.lineRows.length === 0 || payrollParts(r.lineRows.map((l) => ({ kind: l.kind, amount: num(l.amount) }))).wagesCents >= 0)
+    .filter((r) => r.lineRows.length === 0 || payrollParts(r.lineRows.map((l) => ({ kind: l.kind, amount: num(l.amount), adjustmentType: l.adjustmentType }))).wagesCents >= 0)
     .filter((r) => !held.has(r.id))
     // Refused by payroll and nothing changed on the driver since (Phase 4, P-21): not in "Tick all ready". It can still be ticked on its own.
     .filter((r) => !r.payrollRejectedAt || r.driver.updatedAt.getTime() > r.payrollRejectedAt.getTime())
@@ -159,7 +159,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
   const list: PayrollRow[] = rows.map((s) => {
     const pState = payrollStateOf(s, now);
     const hasRows = s.lineRows.length > 0;
-    const partsRaw = hasRows ? payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) }))) : null;
+    const partsRaw = hasRows ? payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount), adjustmentType: r.adjustmentType }))) : null;
     return {
       id: s.id,
       number: s.number,
@@ -229,13 +229,13 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
   if (!check.ok) return { ok: false, error: check.error, code: "check_date" };
   // Held to the person's terminal limit, as the payroll page is: a statement of a driver outside it reads as not there.
   const al = await allowedFor(workspaceId, allowed);
-  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
+  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } } });
   if (statements.length !== ids.length) return { ok: false, error: "A statement is not final or does not exist." };
   // Each statement in its parts (wages, receipts paid back, the rest), from its frozen rows: they must come to its total to the cent, and wages cannot be below zero.
   const partsOf = new Map<string, { wages: number; reimbursements: number; other: number }>();
   const wagesCentsOf = new Map<string, number>();
   for (const s of statements) {
-    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })));
+    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount), adjustmentType: r.adjustmentType })));
     const totalCents = new Prisma.Decimal(num(s.total)).times(100).toDecimalPlaces(0).toNumber();
     if (s.lineRows.length === 0 || p.wagesCents + p.reimbursementCents + p.otherCents !== totalCents) return { ok: false, error: `${s.number} (${s.driver.name}): its lines do not come to its total, so it cannot be split for payroll. Check it on Data health.` };
     partsOf.set(s.id, { wages: p.wagesCents / 100, reimbursements: p.reimbursementCents / 100, other: p.otherCents / 100 });
@@ -687,13 +687,13 @@ export async function payrollImportCsv(statementIds: string[], workspaceId = cur
   const al = await allowedFor(workspaceId, allowed);
   const rows = await prisma.settlement.findMany({
     where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) },
-    include: { driver: { select: { name: true, legalName: true, payrollEmployeeId: true } }, lineRows: { select: { kind: true, amount: true, payKind: true, hours: true } } },
+    include: { driver: { select: { name: true, legalName: true, payrollEmployeeId: true } }, lineRows: { select: { kind: true, amount: true, adjustmentType: true, payKind: true, hours: true } } },
     orderBy: [{ driver: { name: "asc" } }, { number: "asc" }]
   });
   const types = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
   const two = (c: number) => new Prisma.Decimal(c).div(100).toDecimalPlaces(2).toNumber();
   const out = rows.map((s) => {
-    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })));
+    const p = payrollParts(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount), adjustmentType: r.adjustmentType })));
     const hours = s.lineRows.filter((r) => r.payKind === "hourly" && r.hours != null).reduce((sum, r) => sum.plus(new Prisma.Decimal(r.hours!)), new Prisma.Decimal(0));
     const wt = s.workerType ?? types.get(s.driverId) ?? null;
     return [

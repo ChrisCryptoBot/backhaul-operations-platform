@@ -595,21 +595,23 @@ describe.skipIf(!run)("Phase 3: relay settlement, lifecycle, and board chip", ()
     await cancelLoad({ loadId: cancelled.id, reason: "broker_cancelled" } as never, base, W3, null);
     const leg = (await legsOfLoad(cancelled.id, W3))[0]!;
     const before = (await unsettledByDriver(W3, base)).find((u) => u.driverId === ids.dA)!;
-    expect(before.legsToDecide).toBeGreaterThanOrEqual(1);
+    expect(before.toDecide).toBeGreaterThanOrEqual(1);
     expect((await eligibleLoads(ids.dA, "2026-11-01", "2026-11-30", W3)).some((l) => l.loadLegId === leg.id)).toBe(false);
     await prisma.loadLeg.create({ data: { workspaceId: W3, loadId: cancelled.id, seq: 90, kind: "positioning", status: "closed", driverId: ids.dA, driverName: "A", endedAt: base, payKind: "cpm", payRate: 0.5 } });
     const bare = await prisma.loadLeg.create({ data: { workspaceId: W3, loadId: cancelled.id, seq: 91, kind: "positioning", status: "closed", driverId: ids.dA, driverName: "A", endedAt: base } });
     const after = (await unsettledByDriver(W3, base)).find((u) => u.driverId === ids.dA)!;
-    expect(after.legsNeedRate).toBe(before.legsNeedRate + 2);
+    // Three legs of one load are one decision.
+    expect(after.toDecide).toBe(before.toDecide);
     expect(after.amount).toBe(before.amount);
     const s = await startSettlement({ driverId: ids.dA, start: "2026-11-01", end: "2026-11-30" }, base, W3, null);
     if (!s.ok) throw new Error("no draft");
-    const mine = (await getSettlement(s.id, W3))!.openLegs.filter((l) => l.loadId === cancelled.id);
+    const legsOf = async () => (await getSettlement(s.id, W3))!.toDecide.find((i) => i.loadId === cancelled.id)!.legs;
+    const mine = await legsOf();
     expect(mine.map((l) => l.why).sort()).toEqual(["decide", "needs_miles", "needs_rate"]);
     // Its miles recorded (none here: the driver never rolled), the positioning leg is priced and off the list.
     const needs = mine.find((l) => l.why === "needs_miles")!;
     expect(await recordLegMiles(needs.id, "0", base, W3, null)).toMatchObject({ ok: true });
-    expect((await getSettlement(s.id, W3))!.openLegs.some((l) => l.id === needs.id)).toBe(false);
+    expect((await legsOf()).some((l) => l.id === needs.id)).toBe(false);
     expect((await eligibleLoads(ids.dA, "2026-11-01", "2026-11-30", W3)).some((l) => l.loadLegId === needs.id)).toBe(true);
     await prisma.loadLeg.deleteMany({ where: { id: { in: [needs.id, bare.id] } } });
   });

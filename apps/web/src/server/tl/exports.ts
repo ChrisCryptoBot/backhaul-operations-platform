@@ -38,6 +38,7 @@ import { inTerminal } from "./terminal-sql";
 import { notQuote } from "@/lib/quote-status";
 import { listSettlements } from "./settlement";
 import { DEDUCTION_ROW_LABEL } from "@/lib/deductions";
+import { adjustmentLabel } from "@/lib/adjustments";
 import { contractor1099, form1099Csv } from "./form1099";
 import { payrollImportCsv } from "@/server/partners/payroll";
 import { currentTerminal } from "./terminal";
@@ -335,7 +336,7 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
             break;
           }
           // Money back is named as what it is, as the frozen rows name it: an accountant importing the file must not book a receipt paid back as pay.
-          lines.push([...head, a.receiptId ? "Reimbursement" : a.fuelRefundId ? "Fuel card refund" : "Adjustment", null, null, null, a.label, two(a.amount)]);
+          lines.push([...head, a.receiptId ? "Reimbursement" : a.fuelRefundId ? "Fuel card refund" : "Adjustment", a.loadNumber ?? null, null, null, a.label, two(a.amount), adjustmentLabel(a.type)]);
         }
         if (cut) break;
         // Deductions, escrow and advances held are negative, an escrow release positive, as on the statement. The basis names the kind of deduction, or why escrow was released.
@@ -352,7 +353,7 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     }
     return {
       filename: cut ? name(`settlement-lines-first-${cap}`) : name("settlement-lines"),
-      csv: toCsv(["Statement", "Status", "Driver", "Period start", "Period end", "Kind", "Load", "Lane", "Delivered", "Basis", "Amount"], lines)
+      csv: toCsv(["Statement", "Status", "Driver", "Period start", "Period end", "Kind", "Load", "Lane", "Delivered", "Basis", "Amount", "Type"], lines.map((l) => (l.length === 11 ? [...l, null] : l)))
     };
   }
 

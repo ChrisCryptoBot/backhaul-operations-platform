@@ -23,14 +23,14 @@ const cents = (d: Prisma.Decimal | null): number => (d == null ? 0 : new Prisma.
 /** Box 1 gross of statements, from their rows: positive and negative summed apart (a typed adjustment is pay only when positive). */
 async function grossBy(where: Prisma.SettlementLineWhereInput, key: (settlementId: string) => string | null): Promise<Map<string, number>> {
   const [plus, minus] = await Promise.all([
-    prisma.settlementLine.groupBy({ by: ["settlementId", "kind"], where: { ...where, amount: { gt: 0 } }, _sum: { amount: true } }),
-    prisma.settlementLine.groupBy({ by: ["settlementId", "kind"], where: { ...where, amount: { lt: 0 } }, _sum: { amount: true } })
+    prisma.settlementLine.groupBy({ by: ["settlementId", "kind", "adjustmentType"], where: { ...where, amount: { gt: 0 } }, _sum: { amount: true } }),
+    prisma.settlementLine.groupBy({ by: ["settlementId", "kind", "adjustmentType"], where: { ...where, amount: { lt: 0 } }, _sum: { amount: true } })
   ]);
-  const rows = new Map<string, { kind: string; cents: number }[]>();
+  const rows = new Map<string, { kind: string; cents: number; adjustmentType: string | null }[]>();
   for (const g of [...plus, ...minus]) {
     const k = key(g.settlementId);
     if (!k) continue;
-    rows.set(k, [...(rows.get(k) ?? []), { kind: g.kind, cents: cents(g._sum.amount) }]);
+    rows.set(k, [...(rows.get(k) ?? []), { kind: g.kind, cents: cents(g._sum.amount), adjustmentType: g.adjustmentType }]);
   }
   return new Map([...rows].map(([k, r]) => [k, tallyLines(r).grossCents]));
 }

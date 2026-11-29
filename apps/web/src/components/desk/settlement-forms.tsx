@@ -7,8 +7,11 @@ import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAc
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
-import { computeStatement, lineKey, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
+import { computeStatement, lineKey, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
 import { DeductionLedger, FuelLedger, NetPay } from "./statement-fuel";
+import { adjustmentText, adjustmentTypesFor } from "@/lib/adjustments";
+import type { PayItem } from "@/server/tl/pay-decisions";
+import { NoPayOwed } from "./no-pay-owed";
 import { missingRateText, type InterestLine } from "@/lib/escrow-interest";
 import { escrowReturnText, leaseEndText, type EscrowReturn } from "@/lib/lease-end";
 import { deductionKindLabel, deductionLines, NO_CHOICES, type DeductionChoices, type DeductionOption } from "@/lib/deductions";
@@ -178,6 +181,7 @@ const BROKER: Record<string, string> = { paid: "Customer paid", paid_short: "Cus
 export function SettlementEditor({
   id,
   number,
+  driverId = "",
   driverName,
   company,
   periodLabel,
@@ -191,7 +195,8 @@ export function SettlementEditor({
   escrowHeldCents = 0,
   reimbursements = [],
   fuelRefunds = [],
-  openLegs = [],
+  toDecide = [],
+  adjustmentLoads = [],
   interest = { lines: [], missing: [] },
   escrowBack = null,
   canEdit = true,
@@ -201,6 +206,7 @@ export function SettlementEditor({
 }: {
   id: string;
   number: string;
+  driverId?: string;
   driverName: string;
   company: Company;
   periodLabel: string;
@@ -218,8 +224,9 @@ export function SettlementEditor({
   reimbursements?: { receiptId: string; label: string; amount: number }[];
   /** Fuel purchases the card voided after an earlier statement took them off: paid back on this one (settlements plan 1.3). */
   fuelRefunds?: { fuelId: string; label: string; amount: number }[];
-  /** Closed legs of theirs that no statement prices by itself (settlements plan 2.5). */
-  openLegs?: { id: string; loadId: string; loadNumber: string | null; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string }[];
+  /** Their TONUs, cancelled runs and legs whose pay a person decides (settlements plan 4.2), and the loads a typed line can be tied to (4.1). */
+  toDecide?: PayItem[];
+  adjustmentLoads?: AdjustmentLoad[];
   /** Interest on the escrow held that this statement pays, and the quarters owed with no rate entered (settlements plan 3.2). */
   interest?: { lines: InterestLine[]; missing: string[] };
   /** The driver is out of service: their escrow goes back, by when (settlements plan 3.3). */
@@ -237,7 +244,7 @@ export function SettlementEditor({
   React.useEffect(() => setVersion(savedVersion ?? null), [savedVersion]);
   const toast = useToast();
   // The hours and adjustments typed are kept until the draft is saved, finalized or started over.
-  const [form, setForm, kept] = useDraft<{ hours: typeof initialHours; rows: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices }>(`settlement:${id}`, { hours: initialHours, fuel: initialFuel, deductions: initialDeductions, rows: initialAdjustments.length > 0 ? initialAdjustments : [{ label: "", amount: "" }] });
+  const [form, setForm, kept] = useDraft<{ hours: typeof initialHours; rows: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices }>(`settlement:${id}`, { hours: initialHours, fuel: initialFuel, deductions: initialDeductions, rows: initialAdjustments.length > 0 ? initialAdjustments : [{ label: "", amount: "", type: "other" }] });
   const { hours, rows } = form;
   // Only purchases that are still on offer count: one picked in a kept draft that has since gone to another statement is left out, as the server leaves it out.
   const offered = new Set(fuelOptions.map((f) => f.id));
@@ -304,13 +311,13 @@ export function SettlementEditor({
   const choices = form.deductions ?? initialDeductions;
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
-  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: [...ded.lines, ...interest.lines], notes: [missingRateText(interest.missing)].filter((t): t is string => t != null), deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
+  const st = computeStatement({ adjustmentLoads, loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: [...ded.lines, ...interest.lines], notes: [missingRateText(interest.missing)].filter((t): t is string => t != null), deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
   const errors: Record<string, string> = { ...(tried ? st.errors : {}), ...serverErrors };
   const unrecorded = loads.filter((l) => l.loadLegId && typedMiles(l.loadLegId, l.legMiles) != null).map((l) => l.loadNumber ?? "a leg");
   const held = [...st.blockers, ...(unrecorded.length > 0 ? [`Record the miles you typed for ${unrecorded.join(", ")}.`] : [])];
   const draft = { hours, adjustments: rows, fuel: pickedFuel, deductions: choices, version };
   // A copy kept from before someone else saved this draft (plan 1.5): the lines they saved that are not in it are named, so saving never drops them unseen, and can be added back.
-  const same = (a: AdjustmentInput, b: AdjustmentInput) => a.label.trim() === b.label.trim() && a.amount.trim() === b.amount.trim();
+  const same = (a: AdjustmentInput, b: AdjustmentInput) => a.label.trim() === b.label.trim() && a.amount.trim() === b.amount.trim() && (a.type ?? "") === (b.type ?? "") && (a.loadId ?? "") === (b.loadId ?? "");
   const savedOnly = canEdit && kept.kept ? initialAdjustments.filter((a) => (a.label.trim() !== "" || a.amount.trim() !== "") && !rows.some((r) => same(r, a))) : [];
   const amountText = (raw: string) => {
     const n = Number(raw.replace(/[$,\s]/g, ""));
@@ -457,28 +464,46 @@ export function SettlementEditor({
             )}
           </section>
 
-          {openLegs.length > 0 ? (
+          {toDecide.length > 0 ? (
             <section className="tl-card">
-              <h2>{`Not on this statement · ${openLegs.length}`}</h2>
-              <p className="tl-note st-ded-note">Legs {driverName} drove that the desk cannot price. Nothing is paid for them by itself: record the miles, or add what is owed as an adjustment.</p>
-              <table className="tl-table" aria-label="Legs not on this statement">
+              <h2>{`To decide · ${toDecide.length}`}</h2>
+              <p className="tl-note st-ded-note">Runs of {driverName}&apos;s that nothing pays by itself. Pay one here, or say no driver pay is owed and why; either clears it.</p>
+              <table className="tl-table" aria-label="Pay to decide">
                 <thead>
                   <tr>
                     <th scope="col">Load</th>
-                    <th scope="col">Ended</th>
-                    <th scope="col">What is missing</th>
+                    <th scope="col">When</th>
+                    <th scope="col">What happened</th>
+                    <th scope="col" />
                   </tr>
                 </thead>
                 <tbody>
-                  {openLegs.map((l) => (
-                    <tr key={l.id}>
+                  {toDecide.map((i) => (
+                    <tr key={i.loadId}>
                       <td>
-                        <Link href={`/loads/${l.loadId}`}>{l.loadNumber ?? "—"}</Link>
-                        <div className="tl-sub">{l.label}</div>
+                        <Link href={`/loads/${i.loadId}`}>{i.loadNumber ?? "—"}</Link>
+                        <div className="tl-sub">{i.lane}</div>
                       </td>
-                      <td>{l.endedAt ? shortDate(new Date(l.endedAt)) : "—"}</td>
+                      <td>{shortDate(new Date(i.at))}</td>
                       <td>
-                        {l.why === "decide" ? (l.load === "tonu" ? "The load became a TONU: decide if they are owed for this leg" : "The load was cancelled: decide if they are owed for this leg") : l.why === "needs_rate" ? "No rate for this leg: add its pay as an adjustment if it is owed" : milesField(l.id, `${l.loadNumber ?? "this load"}, ${l.label}`, null)}
+                        {i.what === "tonu" ? "The load became a TONU" : i.what === "cancelled" ? "Cancelled after they took it" : "A leg they drove"}
+                        {i.legs.map((l) => (
+                          <div key={l.id} className="tl-sub">
+                            {l.label}: {l.why === "decide" ? "the load never finished" : l.why === "needs_rate" ? "no rate for it" : milesField(l.id, `${i.loadNumber ?? "this load"}, ${l.label}`, null)}
+                          </div>
+                        ))}
+                      </td>
+                      <td className="num">
+                        {rows.some((r) => r.loadId === i.loadId) ? (
+                          <span className="tl-sub">On this statement</span>
+                        ) : canEdit ? (
+                          <span className="rc-act">
+                            <button type="button" className="tl-btn sm" onClick={() => setRows((all) => [...all.filter((r) => r.label.trim() !== "" || r.amount.trim() !== ""), { label: "", amount: "", type: i.what === "tonu" ? "tonu" : "other", loadId: i.loadId }])}>
+                              Pay it
+                            </button>{" "}
+                            <NoPayOwed driverId={driverId} loadId={i.loadId} loadNumber={i.loadNumber} driverName={driverName} />
+                          </span>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
@@ -489,7 +514,7 @@ export function SettlementEditor({
 
           <section className="tl-card">
             <h2>Adjustments</h2>
-            <p className="tl-note" style={{ marginBottom: 10 }}>For anything that is not a load: an advance, a fuel card charge, a bonus, a share of detention. A deduction is a negative amount, for example -100.</p>
+            <p className="tl-note" style={{ marginBottom: 10 }}>For anything that is not a load: say what it is, and the load it belongs to when there is one. What comes off is a negative amount, for example -100.</p>
             {reimbursements.length > 0 ? (
               <ul className="st-back" aria-label="Receipts paid back on this statement">
                 {reimbursements.map((r) => (
@@ -509,20 +534,41 @@ export function SettlementEditor({
               </ul>
             ) : null}
             {rows.map((r, i) => (
-              <div key={i} className="dlg-two" style={{ alignItems: "end", marginBottom: 8, gridTemplateColumns: "1fr 160px auto" }}>
-                <Fld label={i === 0 ? "What for" : "What for (line " + (i + 1) + ")"} error={errors[`adj${i}.label`]}>
+              <div key={i} className="dlg-two" style={{ alignItems: "end", marginBottom: 8, gridTemplateColumns: "150px minmax(120px,190px) 1fr 130px auto" }}>
+                <Fld label="Type" error={errors[`adj${i}.type`]}>
+                  <select value={r.type ?? ""} onChange={(e) => setRow(i, { type: e.target.value || undefined })}>
+                    {r.type ? null : <option value="">Not set</option>}
+                    {adjustmentTypesFor(workerType).map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </Fld>
+                <Fld label="Load" error={errors[`adj${i}.load`]}>
+                  <select value={r.loadId ?? ""} onChange={(e) => setRow(i, { loadId: e.target.value || undefined })}>
+                    <option value="">None</option>
+                    {r.loadId && !adjustmentLoads.some((l) => l.loadId === r.loadId) ? <option value={r.loadId}>No longer offered</option> : null}
+                    {adjustmentLoads.map((l) => (
+                      <option key={l.loadId} value={l.loadId}>
+                        {l.loadNumber ?? "A load"} ({l.what})
+                      </option>
+                    ))}
+                  </select>
+                </Fld>
+                <Fld label={i === 0 ? (r.type && r.type !== "other" ? "Note (optional)" : "What for") : `${r.type && r.type !== "other" ? "Note, optional" : "What for"} (line ${i + 1})`} error={errors[`adj${i}.label`]}>
                   <input value={r.label} onChange={(e) => setRow(i, { label: e.target.value })} placeholder="Advance" autoComplete="off" />
                 </Fld>
                 <Fld label="Amount ($)" error={errors[`adj${i}.amount`]}>
                   <input value={r.amount} onChange={(e) => setRow(i, { amount: e.target.value })} inputMode="decimal" placeholder="-100.00" autoComplete="off" />
                 </Fld>
-                <button type="button" className="tl-btn sm" aria-label={`Remove line ${i + 1}`} onClick={() => setRows((all) => (all.length === 1 ? [{ label: "", amount: "" }] : all.filter((_, k) => k !== i)))}>
+                <button type="button" className="tl-btn sm" aria-label={`Remove line ${i + 1}`} onClick={() => setRows((all) => (all.length === 1 ? [{ label: "", amount: "", type: "other" }] : all.filter((_, k) => k !== i)))}>
                   Remove
                 </button>
               </div>
             ))}
             {errors.adjustments ? <p className="th-err" role="alert">{errors.adjustments}</p> : null}
-            <button type="button" className="tl-btn sm" disabled={rows.length >= MAX_ADJUSTMENTS} onClick={() => setRows((r) => [...r, { label: "", amount: "" }])}>
+            <button type="button" className="tl-btn sm" disabled={rows.length >= MAX_ADJUSTMENTS} onClick={() => setRows((r) => [...r, { label: "", amount: "", type: "other" }])}>
               Add a line
             </button>
           </section>
@@ -793,7 +839,7 @@ export function SettlementEditor({
               <tbody>
                 {st.adjustments.map((a, i) => (
                   <tr key={i}>
-                    <td>{a.label}</td>
+                    <td>{adjustmentText(a)}</td>
                     <td className={`num ${a.amount < 0 ? "rp-bad" : ""}`}>{usd(a.amount, 2)}</td>
                   </tr>
                 ))}

@@ -41,9 +41,10 @@ export const PASS_THROUGH_KINDS: readonly string[] = ["escrow_release", "advance
 
 export type LineClass = "gross" | "off" | "pass" | "unknown";
 
-export function classifyLine(kind: string, cents: number): LineClass {
+/** A negative correction of pay lowers gross (it was never earned); a chargeback, or a negative with no type, is money off what was. */
+export function classifyLine(kind: string, cents: number, adjustmentType: string | null = null): LineClass {
   if (GROSS_KINDS.includes(kind)) return "gross";
-  if (SIGNED_KINDS.includes(kind)) return cents > 0 ? "gross" : "off";
+  if (SIGNED_KINDS.includes(kind)) return cents > 0 || adjustmentType === "correction" ? "gross" : "off";
   if (MONEY_OFF_KINDS.includes(kind)) return "off";
   if (PASS_THROUGH_KINDS.includes(kind)) return "pass";
   return "unknown";
@@ -64,7 +65,7 @@ export const fromCents = (c: number): number => c / 100;
 export type Tally = { grossCents: number; netCents: number; offCents: number; passCents: number; unknownKinds: string[] };
 
 /** Gross and net for a set of rows. Net is the sum of every row; gross is the pay rows; off is the money taken off (zero or negative). */
-export function tallyLines(lines: ReadonlyArray<{ kind: string; cents: number }>): Tally {
+export function tallyLines(lines: ReadonlyArray<{ kind: string; cents: number; adjustmentType?: string | null }>): Tally {
   let grossCents = 0;
   let netCents = 0;
   let offCents = 0;
@@ -72,7 +73,7 @@ export function tallyLines(lines: ReadonlyArray<{ kind: string; cents: number }>
   const unknown = new Set<string>();
   for (const l of lines) {
     netCents += l.cents;
-    const c = classifyLine(l.kind, l.cents);
+    const c = classifyLine(l.kind, l.cents, l.adjustmentType ?? null);
     if (c === "gross") grossCents += l.cents;
     else if (c === "off") offCents += l.cents;
     else if (c === "pass") passCents += l.cents;

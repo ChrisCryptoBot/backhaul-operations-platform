@@ -1,4 +1,5 @@
 import { DEDUCTION_ROW_LABEL, type DeductionOption, type DeductionRowKind } from "./deductions";
+import { adjustmentLabel } from "./adjustments";
 import { paidMethodLabel } from "./pay-method";
 import { numberInText } from "./secret-text";
 import { statementRows, type Statement, type StatementLine } from "./settlement";
@@ -90,7 +91,7 @@ export function payLines(st: Pick<Statement, "lines" | "fuel" | "adjustments" | 
           ? [r.basis ? day(`${r.basis}T00:00:00Z`, "UTC") : null, r.gallons != null ? `${r.gallons} gal` : null].filter(Boolean).join(" · ")
           : r.kind in DEDUCTION_ROW_LABEL
             ? DEDUCTION_ROW_LABEL[r.kind as DeductionRowKind]
-            : null;
+            : adjustmentLabel(r.adjustmentType);
     return { kind: r.kind, label: cut(r.label), detail: detail ? cut(detail) : null, amount_cents: cents(r.amount), load_number: r.loadNumber };
   });
 }

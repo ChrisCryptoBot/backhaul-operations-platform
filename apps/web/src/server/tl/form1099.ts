@@ -127,19 +127,19 @@ export async function contractor1099(year: number, opts: { terminal?: Terminals 
   const driverIds = [...new Set(statements.map((s) => s.driverId))];
   const lineWhere = { workspaceId, settlement: paidWhere };
   const [plus, minus, drivers, advances] = await Promise.all([
-    statements.length === 0 ? Promise.resolve([]) : prisma.settlementLine.groupBy({ by: ["settlementId", "kind"], where: { ...lineWhere, amount: { gt: 0 } }, _sum: { amount: true } }),
-    statements.length === 0 ? Promise.resolve([]) : prisma.settlementLine.groupBy({ by: ["settlementId", "kind"], where: { ...lineWhere, amount: { lt: 0 } }, _sum: { amount: true } }),
+    statements.length === 0 ? Promise.resolve([]) : prisma.settlementLine.groupBy({ by: ["settlementId", "kind", "adjustmentType"], where: { ...lineWhere, amount: { gt: 0 } }, _sum: { amount: true } }),
+    statements.length === 0 ? Promise.resolve([]) : prisma.settlementLine.groupBy({ by: ["settlementId", "kind", "adjustmentType"], where: { ...lineWhere, amount: { lt: 0 } }, _sum: { amount: true } }),
     prisma.driver.findMany({ where: { workspaceId, id: { in: driverIds } } }),
     // Owed on advances at the end of the year: what was given less what came back, by ledger entries written before then (Q13).
     driverIds.length === 0 ? Promise.resolve([]) : prisma.driverLedgerEntry.groupBy({ by: ["driverId"], where: { workspaceId, driverId: { in: driverIds }, kind: { in: ["advance", "advance_repaid"] }, createdAt: { lt: to } }, _sum: { amount: true } })
   ]);
-  type Lines = { all: { kind: string; cents: number }[]; payroll: { kind: string; cents: number }[] };
+  type Lines = { all: { kind: string; cents: number; adjustmentType: string | null }[]; payroll: { kind: string; cents: number; adjustmentType: string | null }[] };
   const linesBy = new Map<string, Lines>();
   for (const g of [...plus, ...minus]) {
     const s = byStatement.get(g.settlementId);
     if (!s) continue; // an employee's statement (by its driver's resolved type) found by the line filter
     const l = linesBy.get(s.driverId) ?? { all: [], payroll: [] };
-    const row = { kind: g.kind, cents: cents(g._sum.amount) };
+    const row = { kind: g.kind, cents: cents(g._sum.amount), adjustmentType: g.adjustmentType };
     l.all.push(row);
     if (paidThroughPayroll(s.paidMethod)) l.payroll.push(row);
     linesBy.set(s.driverId, l);

@@ -26,6 +26,11 @@ model Workspace {
   name      String
   createdAt DateTime @default(now()) @map("created_at")
 
+  /// Hold a contractor's pay for a load delivered with no proof of delivery until one is in (settlements plan 4.6): off until an admin turns it on.
+  podHold       Boolean @default(false) @map("pod_hold")
+  /// The billed charges a percent of the load covers besides the rate and the fuel surcharge, comma separated ("" = none).
+  percentCovers String  @default("") @map("percent_covers")
+
   // Desk thresholds. Null means "use the default" (src/lib/thresholds.ts), so a fresh workspace needs no setup.
   emptyAmberPct         Decimal? @map("empty_amber_pct") @db.Decimal(5, 2)
   emptyRedPct           Decimal? @map("empty_red_pct") @db.Decimal(5, 2)
@@ -132,6 +137,9 @@ model Workspace {
   driverLedgerEntries DriverLedgerEntry[]
   escrowInterestRates  EscrowInterestRate[]
   escrowInterestClaims EscrowInterestClaim[]
+  driverPayDecisions   DriverPayDecision[]
+  podOverrides         PodOverride[]
+  payItemRates         PayItemRate[]
   driverReceipts      DriverReceipt[]
   customers           Customer[]
   invoices            Invoice[]
@@ -418,6 +426,8 @@ model Load {
   stops            Stop[]
   documents        LoadDocument[]
   claims           LoadClaim[]
+  payDecisions     DriverPayDecision[]
+  podOverride      PodOverride?
   receipts         DriverReceipt[]
   fuelTransactions FuelTransaction[]
   payments         LoadPayment[]
@@ -594,6 +604,8 @@ model Driver {
   leaseEndedOn       DateTime? @map("lease_ended_on") @db.Date
   /// A percent-paid contractor's statements carry the rated freight bill figures (49 CFR 376.12(g)): off until the billing office turns it on.
   freightFigures     Boolean   @default(false) @map("freight_figures")
+  /// The billed charges a percent of the load covers besides the rate and the fuel surcharge, comma separated; null = the fleet's choice (settlements plan 4.7).
+  percentCovers      String?   @map("percent_covers")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
@@ -607,6 +619,7 @@ model Driver {
   advances        DriverAdvance[]
   ledger          DriverLedgerEntry[]
   interestClaims  EscrowInterestClaim[]
+  payDecisions    DriverPayDecision[]
   receipts        DriverReceipt[]
   timeOff         DriverShiftException[]
   linkInvites     DriverLinkInvite[]
@@ -835,6 +848,9 @@ model Settlement {
   finalizedAt DateTime? @map("finalized_at")
   voidedAt    DateTime? @map("voided_at")
   voidReason  String?   @map("void_reason")
+  /// When the 15 days of 49 CFR 376.12(f) began for a contractor's statement, frozen at finalize (null counts from finalize), and the draft's per-line choice of what a percent covers.
+  payClockFrom        DateTime? @map("pay_clock_from")
+  percentChoices      Json?     @map("percent_choices")
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
@@ -942,6 +958,8 @@ model SettlementLine {
   deductionId       String?   @map("deduction_id")
   /// The advance a repayment row came from.
   advanceId         String?   @map("advance_id")
+  /// What a typed adjustment is for (lib/adjustments.ts); null = typed before there were types.
+  adjustmentType    String?   @map("adjustment_type")
   createdAt         DateTime  @default(now()) @map("created_at")
 
   workspace  Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -951,6 +969,56 @@ model SettlementLine {
   @@index([workspaceId, kind])
   @@index([loadId])
   @@map("settlement_lines")
+}
+
+/// "No driver pay owed" on a TONU, a run cancelled after the driver took it, or a leg nobody can price (settlements plan 4.2): one per driver and load.
+model DriverPayDecision {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  driverId    String   @map("driver_id")
+  loadId      String   @map("load_id")
+  reason      String
+  decidedBy   String?  @map("decided_by")
+  decidedAt   DateTime @default(now()) @map("decided_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  driver    Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  load      Load      @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@unique([driverId, loadId])
+  @@index([workspaceId])
+  @@map("driver_pay_decisions")
+}
+
+/// A load delivered with no proof of delivery that someone let onto a contractor's statement although the fleet holds those (settlements plan 4.6), with who and why.
+model PodOverride {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  loadId      String   @unique @map("load_id")
+  reason      String
+  allowedBy   String?  @map("allowed_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  load      Load      @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("pod_overrides")
+}
+
+/// What the fleet pays its drivers for an extra: detention an hour after some minutes, layover a day, an extra stop, a tarp (settlements plan 4.7). No row is the default (lib/pay-items.ts).
+model PayItemRate {
+  id           String   @id @default(cuid())
+  workspaceId  String   @map("workspace_id")
+  item         String
+  amount       Decimal  @db.Decimal(10, 2)
+  afterMinutes Int?     @map("after_minutes")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, item])
+  @@map("pay_item_rates")
 }
 
 /// The escrow interest rate for a calendar quarter ("2026-Q3"), a percent a year typed by an admin: at least the 91-day Treasury bill yield on the quarter's first day (49 CFR 376.12(k)(5)).

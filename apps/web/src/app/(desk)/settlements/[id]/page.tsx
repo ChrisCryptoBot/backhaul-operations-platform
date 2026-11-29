@@ -12,6 +12,7 @@ import { paidMethodLabel } from "@/lib/pay-method";
 import { can, whoCan } from "@/lib/roles";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { getSettlement } from "@/server/tl/settlement";
+import { adjustmentText } from "@/lib/adjustments";
 import { lineKey, payNote, totalLabel } from "@/lib/settlement";
 import { CARRIED_FORWARD, isNonCashMethod, isPayrollInternalRef, nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
 import { statementBalances } from "@/server/tl/statement-pdf";
@@ -62,6 +63,7 @@ export default async function StatementPage({ params }: { params: { id: string }
         <SettlementEditor
           id={s.id}
           number={s.number}
+          driverId={s.driver.id}
           driverName={s.driver.name}
           company={s.company}
           periodLabel={s.periodLabel}
@@ -75,7 +77,8 @@ export default async function StatementPage({ params }: { params: { id: string }
           escrowHeldCents={s.escrowHeldCents}
           reimbursements={s.reimbursements}
           fuelRefunds={s.fuelRefunds}
-          openLegs={s.openLegs}
+          toDecide={s.toDecide}
+          adjustmentLoads={s.adjustmentLoads}
           interest={s.interest}
           escrowBack={s.escrowBack}
           canEdit={canBill}
@@ -248,7 +251,7 @@ export default async function StatementPage({ params }: { params: { id: string }
               <tbody>
                 {st.adjustments.map((a, i) => (
                   <tr key={i}>
-                    <td>{a.label}</td>
+                    <td>{adjustmentText(a)}</td>
                     <td className={`num ${a.amount < 0 ? "rp-bad" : ""}`}>{usd(a.amount, 2)}</td>
                   </tr>
                 ))}

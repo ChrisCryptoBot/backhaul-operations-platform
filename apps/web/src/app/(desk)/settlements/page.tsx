@@ -14,6 +14,8 @@ import { statementPayBadge } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { periodPresets } from "@/lib/settlement";
 import { checkAccess, requirePage } from "@/server/tl/access";
+import { NoPayOwed } from "@/components/desk/no-pay-owed";
+import { payItems } from "@/server/tl/pay-decisions";
 import { receiptQueue } from "@/server/tl/receipts";
 import { listSettlements, settlementCounts, STATEMENTS_PAGE, unsettledByDriver } from "@/server/tl/settlement";
 import { currentTerminal } from "@/server/tl/terminal";
@@ -40,13 +42,23 @@ const STATEMENTS: Column[] = [
   { key: "when", label: "When", max: 250 }
 ];
 
+const DECIDE: Column[] = [
+  { key: "driver", label: "Driver", sticky: true, width: 200 },
+  { key: "load", label: "Load" },
+  { key: "when", label: "When" },
+  { key: "what", label: "What happened", max: 300 },
+  { key: "act", label: "", align: "num" }
+];
+
+/** Things to decide listed at a time. */
+const DECIDE_PAGE = 25;
 /** Drivers owed pay listed at a time. */
 const OWED_PAGE = 50;
 /** Draft statements listed at a time (each one is worked up from its loads as it is shown). */
 const DRAFT_PAGE = 25;
 
 /** Driver pay: what each driver is owed for loads they delivered, as statements you work up, finalize and print. */
-export default async function SettlementsPage({ searchParams }: { searchParams?: { page?: string; owed?: string; drafts?: string; voided?: string } }) {
+export default async function SettlementsPage({ searchParams }: { searchParams?: { page?: string; owed?: string; decide?: string; drafts?: string; voided?: string } }) {
   // Driver pay is the billing office's: a viewer, a dispatcher without the billing grant and a driver manager get the not-found page.
   await requirePage("billing_details");
   // A big fleet settles every driver every week, so each list is a page at a time: the drivers owed pay (the total above is for all of them), the drafts being
@@ -76,14 +88,16 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     listSettlements(undefined, { status: "final", terminal, skip: (page - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE }),
     listSettlements(undefined, { status: "void", terminal, skip: (voidPage - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE })
   ]);
+  const items = await payItems(currentWorkspaceId(), { terminal });
+  const decidePage = Math.min(asPage(searchParams?.decide), Math.max(1, Math.ceil(items.length / DECIDE_PAGE)));
   // "Last week" and "this month" are the workspace's own calendar, not the browser's.
   const presets = periodPresets(Date.now(), await workspaceTimezone(currentWorkspaceId()));
   const owed = unsettled.reduce((sum, u) => sum + u.amount, 0);
   const owedLoads = unsettled.reduce((sum, u) => sum + u.loads, 0);
   const owedPage = Math.min(asPage(searchParams?.owed), Math.max(1, Math.ceil(unsettled.length / OWED_PAGE)));
-  const href = (over: { page?: number; owed?: number; drafts?: number; voided?: number }) => {
+  const href = (over: { page?: number; owed?: number; decide?: number; drafts?: number; voided?: number }) => {
     const u = new URLSearchParams();
-    const pages = { page, owed: owedPage, drafts: draftPage, voided: voidPage, ...over };
+    const pages = { page, owed: owedPage, decide: decidePage, drafts: draftPage, voided: voidPage, ...over };
     for (const [k, v] of Object.entries(pages)) if (v > 1) u.set(k, String(v));
     const q = u.toString();
     return q ? `/settlements?${q}` : "/settlements";
@@ -92,7 +106,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
   const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => {
     // What else there is to know about this driver's row, on its one second line.
     const some = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
-    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.tonu, "TONU to decide", "TONUs to decide"), ...some(u.legsToDecide, "relay leg to decide", "relay legs to decide"), ...some(u.legsNeedRate, "leg needs a rate or miles", "legs need a rate or miles"), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
+    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.toDecide, "run to decide", "runs to decide"), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
     return {
     id: u.driverId,
     search: u.driverName,
@@ -108,7 +122,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
         <>
           {u.loads === 0 ? <span className="dim">—</span> : usd(u.amount, 2)}
           {notes.length > 0 ? (
-            <span className={`sub cut${u.paidShort > 0 || (u.escrow && (u.escrow.back.state === "late" || u.escrow.heldCents === 0)) ? " tone-neg" : ""}`} title={`${notes.join(". ")}.${u.tonu + u.legsToDecide > 0 ? " A TONU, or a leg of a load that was cancelled, is on no statement by itself: add the driver's share as an adjustment if one is owed." : ""}`}>
+            <span className={`sub cut${u.paidShort > 0 || (u.escrow && (u.escrow.back.state === "late" || u.escrow.heldCents === 0)) ? " tone-neg" : ""}`} title={`${notes.join(". ")}.${u.toDecide > 0 ? " A TONU, a cancelled run or a leg with no rate is on no statement by itself: pay it on one, or say none is owed." : ""}`}>
               {notes.join(" · ")}
             </span>
           ) : null}
@@ -190,6 +204,28 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
           Pay follows each load&apos;s own assignment: per loaded mile, a set amount, hourly, or a percent of the rate confirmation. Hourly loads need their hours on the statement.
         </p>
       </Card>
+      {items.length > 0 ? (
+        <Card title={`Pay to decide · ${items.length}`}>
+          <DataTable
+            id="settle-decide"
+            label="Pay to decide"
+            columns={DECIDE}
+            rows={items.slice((decidePage - 1) * DECIDE_PAGE, decidePage * DECIDE_PAGE).map((i) => ({
+              id: `${i.driverId}-${i.loadId}`,
+              search: [i.driverName, i.loadNumber].join(" "),
+              cells: {
+                driver: <Link href={`/drivers/${i.driverId}`}>{i.driverName}</Link>,
+                load: <Link href={`/loads/${i.loadId}`}>{i.loadNumber ?? "A load"}</Link>,
+                when: shortDate(new Date(i.at)),
+                what: i.what === "tonu" ? "The load became a TONU" : i.what === "cancelled" ? "Cancelled after they took it" : i.legs.some((l) => l.why === "decide") ? "Drove a leg of a load that never finished" : "A leg with no rate or miles",
+                act: canBill ? <NoPayOwed driverId={i.driverId} loadId={i.loadId} loadNumber={i.loadNumber} driverName={i.driverName} /> : null
+              }
+            }))}
+          />
+          <Pager page={decidePage} pageSize={DECIDE_PAGE} total={items.length} hrefFor={(n) => href({ decide: n })} newer="Previous" older="Next" />
+          <p className="tl-note">Nothing here is paid by itself. Pay one on the driver&apos;s statement, or say no driver pay is owed.</p>
+        </Card>
+      ) : null}
       <Card title={`Drafts · ${counts.draft}`}>
         <DataTable id="settle-drafts" label="Draft statements" columns={STATEMENTS} rows={drafts.map((s) => statementRow(s, `Started ${dayYear(s.createdAt)}`))} empty={<EmptyState icon="invoices" title="No drafts" />} />
         <Pager page={draftPage} pageSize={DRAFT_PAGE} total={counts.draft} hrefFor={(n) => href({ drafts: n })} newer="Newer" older="Older" />

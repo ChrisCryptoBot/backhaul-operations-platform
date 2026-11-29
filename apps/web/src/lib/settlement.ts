@@ -3,6 +3,7 @@ import { percentOf, percentText, type PayKind } from "./pay";
 import { milesGapSummary, type PayMilesBasis } from "./pay-arrangement";
 import { parseCentralLocal, toCentralLocal } from "./zoned";
 import { DEDUCTION_ROW_LABEL, needsNegativeConfirm, type DeductionLine } from "./deductions";
+import { adjustmentLabel, adjustmentProblem, isAdjustmentType, type AdjustmentType } from "./adjustments";
 
 /**
  * A driver's pay statement: the loads they delivered in a period, what each pays them under the pay it was assigned with, the typed hours for
@@ -60,10 +61,13 @@ export type StatementLine = {
 
 export type FuelLine = { id: string; on: string; location: string | null; gallons: number | null; pricePerGallon: number | null; discount: number | null; amount: number; loadNumber: string | null };
 
-export type AdjustmentInput = { label: string; amount: string };
+/** `type` and `loadId` (settlements plan 4.1): what it is for, and the load it belongs to. Left out on one typed before there were types. */
+export type AdjustmentInput = { label: string; amount: string; type?: string; loadId?: string };
+/** A load an adjustment can be tied to: on the statement, delivered in the period, or a TONU or cancelled run to decide. */
+export type AdjustmentLoad = { loadId: string; loadNumber: string | null; what: string };
 /** `receiptId`: a reimbursement of a receipt the driver sent (sync plan Step 5b): money back, never pay, listed with the adjustments. */
 /** `fuelRefundId`: a fuel card purchase the card voided after an earlier statement took it off (settlements plan 1.3), paid back here: money back, never pay. */
-export type Adjustment = { label: string; amount: number; receiptId?: string; fuelRefundId?: string };
+export type Adjustment = { label: string; amount: number; type?: AdjustmentType; loadId?: string; loadNumber?: string | null; receiptId?: string; fuelRefundId?: string };
 /** A fuel purchase owed back to the driver: deducted on a final statement, then voided by the card. */
 export type FuelRefund = { fuelId: string; label: string; amount: number };
 
@@ -155,7 +159,7 @@ export type Statement = {
  * What keeps a company driver's (W-2) statement from being finalized, marked paid or sent (settlements plan 2.1, Q5), from its rows: wages go through payroll, which cannot run nothing or less,
  * and a shortfall of wages cannot be taken from the driver on a statement. The same parts payroll is sent. Empty when it can go.
  */
-export function employeeBlockers(rows: ReadonlyArray<{ kind: string; amount: number }>): string[] {
+export function employeeBlockers(rows: ReadonlyArray<{ kind: string; amount: number; adjustmentType?: string | null }>): string[] {
   const p = payrollParts(rows);
   const total = p.wagesCents + p.reimbursementCents + p.otherCents;
   if (total <= 0) return ["A company driver's statement cannot come to nothing or less: their pay goes through payroll, which cannot run it. Take the deduction off, or carry it to a statement that covers it."];
@@ -178,7 +182,7 @@ function capCarried(lines: readonly DeductionLine[], otherCents: number): Deduct
   });
 }
 
-export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null; notes?: readonly string[] }): Statement {
+export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null; notes?: readonly string[]; adjustmentLoads?: readonly AdjustmentLoad[] }): Statement {
   const errors: Record<string, string> = { ...(input.deductionErrors ?? {}) };
   const blockers: string[] = [];
   const cautions: string[] = [];
@@ -218,11 +222,20 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
     const label = r.label.trim();
     if (label === "" && r.amount.trim() === "") return;
     const amount = parseAmount(r.amount);
-    if (label === "") errors[`adj${i}.label`] = "Say what it is for.";
+    const type = isAdjustmentType(r.type) ? r.type : undefined;
+    // A type says what it is for by itself; "Other", and one with no type, has to be said.
+    if (label === "" && (!type || type === "other")) errors[`adj${i}.label`] = "Say what it is for.";
     else if (label.length > 40) errors[`adj${i}.label`] = "40 characters at most.";
     if (amount.error) errors[`adj${i}.amount`] = amount.error;
     else if (amount.value == null) errors[`adj${i}.amount`] = "Type the amount. A deduction is negative.";
-    if (!errors[`adj${i}.label`] && !errors[`adj${i}.amount`] && amount.value != null) adjustments.push({ label, amount: amount.value });
+    else if (type) {
+      const problem = adjustmentProblem(type, amount.value, input.workerType === "employee" ? "employee" : "contractor");
+      if (problem) errors[`adj${i}.type`] = problem;
+    }
+    const load = r.loadId ? (input.adjustmentLoads ?? []).find((l) => l.loadId === r.loadId) : undefined;
+    if (r.loadId && !load) errors[`adj${i}.load`] = "Pick a load of theirs from the list, or none.";
+    if (!["label", "amount", "type", "load"].some((k) => errors[`adj${i}.${k}`]) && amount.value != null)
+      adjustments.push({ label: label || adjustmentLabel(type) || "", amount: amount.value, ...(type ? { type } : {}), ...(load ? { loadId: load.loadId, loadNumber: load.loadNumber } : {}) });
   });
 
   for (const r of input.reimbursements ?? []) adjustments.push({ label: r.label, amount: r.amount, receiptId: r.receiptId });
@@ -383,16 +396,17 @@ export type StatementRow = {
   gallons: number | null;
   deductionId: string | null;
   advanceId: string | null;
+  adjustmentType: AdjustmentType | null;
 };
 
-const none = { loadId: null, loadNumber: null, deliveredAt: null, payKind: null, payRate: null, hours: null, fuelTransactionId: null, gallons: null, deductionId: null, advanceId: null };
+const none = { loadId: null, loadNumber: null, deliveredAt: null, payKind: null, payRate: null, hours: null, fuelTransactionId: null, gallons: null, deductionId: null, advanceId: null, adjustmentType: null };
 
 /** A statement as the rows it is frozen into. Their amounts add up to `statement.total` to the cent. */
 export function statementRows(st: Pick<Statement, "lines" | "fuel" | "adjustments"> & { deductions?: DeductionLine[] }): StatementRow[] {
   return [
     ...st.lines.map((l, i): StatementRow => ({ ...none, sort: ROW_SORT.load + i, kind: "load", label: `${l.loadNumber ?? "Load"}, ${l.lane}`, basis: l.basis, amount: round2(l.amount ?? 0), loadId: l.loadId, loadNumber: l.loadNumber, deliveredAt: l.deliveredAt, payKind: l.payKind, payRate: l.payRate, hours: l.hours })),
     ...st.fuel.map((f, i): StatementRow => ({ ...none, sort: ROW_SORT.fuel + i, kind: "fuel", label: `Fuel card${f.location ? `, ${f.location}` : ""}`, basis: f.on, amount: -round2(f.amount), loadNumber: f.loadNumber, fuelTransactionId: f.id, gallons: f.gallons })),
-    ...st.adjustments.map((a, i): StatementRow => ({ ...none, sort: ROW_SORT.adjustment + i, kind: a.receiptId ? "reimbursement" : a.fuelRefundId ? "fuel_refund" : "adjustment", label: a.label, basis: null, amount: round2(a.amount), fuelTransactionId: a.fuelRefundId ?? null })),
+    ...st.adjustments.map((a, i): StatementRow => ({ ...none, sort: ROW_SORT.adjustment + i, kind: a.receiptId ? "reimbursement" : a.fuelRefundId ? "fuel_refund" : "adjustment", label: a.label, basis: null, amount: round2(a.amount), fuelTransactionId: a.fuelRefundId ?? null, loadId: a.loadId ?? null, loadNumber: a.loadNumber ?? null, adjustmentType: a.receiptId || a.fuelRefundId ? null : (a.type ?? null) })),
     // Deductions, escrow held and escrow released share one block, in the statement's order.
     ...(st.deductions ?? []).map((d, i): StatementRow => ({ ...none, sort: ROW_SORT[d.kind] + i, kind: d.kind, label: d.label, basis: d.basis, amount: round2(d.amount), deductionId: d.deductionId, advanceId: d.advanceId }))
   ];
@@ -407,7 +421,7 @@ export function statementFingerprint(st: Pick<Statement, "lines" | "adjustments"
   return [
     ...st.lines.map((l) => `L:${lineKey(l)}:${c(l.amount)}`),
     ...st.fuel.map((f) => `F:${f.id}:${c(f.amount)}`),
-    ...st.adjustments.map((a) => `A:${a.receiptId ?? a.fuelRefundId ?? a.label}:${c(a.amount)}`),
+    ...st.adjustments.map((a) => `A:${a.receiptId ?? a.fuelRefundId ?? [a.type ?? "", a.loadId ?? "", a.label].join("/")}:${c(a.amount)}`),
     ...(st.deductions ?? []).map((d) => `D:${d.kind}:${d.deductionId ?? d.advanceId ?? (d.kind === "escrow_interest" ? d.label : "")}:${c(d.amount)}`)
   ].join("|");
 }
@@ -420,13 +434,15 @@ export function statementFingerprint(st: Pick<Statement, "lines" | "adjustments"
  */
 export type PayrollParts = { wagesCents: number; reimbursementCents: number; otherCents: number };
 const WAGE_ROWS: ReadonlySet<string> = new Set(["load", "adjustment"]);
-export function payrollParts(rows: ReadonlyArray<{ kind: string; amount: number }>): PayrollParts {
+export function payrollParts(rows: ReadonlyArray<{ kind: string; amount: number; adjustmentType?: string | null }>): PayrollParts {
   let wagesCents = 0;
   let reimbursementCents = 0;
   let otherCents = 0;
   for (const r of rows) {
     const c = cents(r.amount);
-    if (WAGE_ROWS.has(r.kind)) wagesCents += c;
+    // A company driver's post-tax deduction comes off after wages (Payroll Q11): it never lowers what is taxed.
+    if (r.adjustmentType === "post_tax_deduction") otherCents += c;
+    else if (WAGE_ROWS.has(r.kind)) wagesCents += c;
     else if (r.kind === "reimbursement") reimbursementCents += c;
     else otherCents += c;
   }

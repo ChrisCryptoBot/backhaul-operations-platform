@@ -88,7 +88,7 @@ describe.skipIf(!run)("a statement with no loads", () => {
     const two = await start(co);
     if (!two.ok) throw new Error(JSON.stringify(two));
     const said = await started();
-    for (const bit of ["1 fuel refund ($75.00)", "$200.00 owed on advances", "1 TONU to decide", "1 relay leg to decide"]) expect(said).toContain(bit);
+    for (const bit of ["1 fuel refund ($75.00)", "$200.00 owed on advances", "2 runs to decide"]) expect(said).toContain(bit);
     // Never paid by itself: the statement has the refund, less the repayment, and nothing for the TONU or the leg.
     expect((await getSettlement(two.id, W))!.statement).toMatchObject({ lines: [], total: 25 });
   });

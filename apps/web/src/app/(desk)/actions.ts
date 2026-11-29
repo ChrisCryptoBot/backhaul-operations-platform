@@ -101,6 +101,7 @@ import { importFuelForLoad, saveFuelCard, type FuelCardResult, type SaveFuelCard
 import { vetDriverCarrier, type VetResult } from "@/server/partners/vetting";
 import { resolvePayrollStatus, sendToPayroll, type ResolvePayrollInput, type SendResult } from "@/server/partners/payroll";
 import { setWhoFiles1099 } from "@/server/tl/form1099";
+import { decideNoPay, undecidePay, type DecideResult } from "@/server/tl/pay-decisions";
 import { setEscrowRate } from "@/server/tl/escrow-interest";
 import { allowPayWithoutTin } from "@/server/tl/tin-block";
 import { markThreadRead, sendMessage, type SendResult as SendMessageResult } from "@/server/tl/messages";
@@ -1696,6 +1697,14 @@ export async function saveSettlementAction(id: string, draft: Draft): Promise<Se
   await requireCan("bill");
   const out = await saveDraft(id, draft);
   if (out.ok) refreshSettlements(id);
+  return out;
+}
+
+/** "No driver pay owed" on a TONU, a cancelled run or a leg, with why; or that taken back (bill: it decides what a driver is paid). */
+export async function decidePayAction(driverId: string, loadId: string, reason: string | null): Promise<DecideResult> {
+  const me = await requireCan("bill");
+  const out = reason == null ? await undecidePay(String(driverId), String(loadId)) : await decideNoPay(String(driverId), String(loadId), String(reason), me.name || me.email || "");
+  if (out.ok) refreshSettlements();
   return out;
 }
 

@@ -131,7 +131,7 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
       const short = await pay("2", { status: "completed", completedAt: daysAgo(2), paymentStatus: "paid", invoicedAmount: 1000, paidAmount: 900, writeOffAmount: 100, writeOffReason: "Damage claim" });
       await pay("3", { status: "tonu", cancelledAt: daysAgo(2), tonuRevenue: 150 });
       const u = (await unsettledByDriver(W, NOW)).find((x) => x.driverId === driverId)!;
-      expect(u).toMatchObject({ loads: 2, amount: 400, paidShort: 1, tonu: 1 });
+      expect(u).toMatchObject({ loads: 2, amount: 400, paidShort: 1, toDecide: 1 });
       const started = await startSettlement({ driverId, start: u.start, end: u.end }, NOW, W);
       if (!started.ok) throw new Error("setup");
       const view = (await getSettlement(started.id, W))!;
