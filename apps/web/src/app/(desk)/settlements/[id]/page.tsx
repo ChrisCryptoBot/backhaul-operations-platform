@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import React from "react";
 import { DocHead } from "@/components/desk/doc-head";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
-import { DeductionLedger, FuelLedger, NetPay } from "@/components/desk/statement-fuel";
+import { DeductionLedger, EscrowLedger, FuelLedger, NetPay } from "@/components/desk/statement-fuel";
 import { PrintButton } from "@/components/desk/kpi/print-button";
 import { AllowWithoutTin, MarkSettlementPaid, PayrollStatusModal, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
 import { PageHead } from "@/components/desk/ui";
@@ -14,6 +14,7 @@ import { checkAccess, requirePage } from "@/server/tl/access";
 import { getSettlement } from "@/server/tl/settlement";
 import { lineKey, payNote, totalLabel } from "@/lib/settlement";
 import { CARRIED_FORWARD, isNonCashMethod, isPayrollInternalRef, nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
+import { statementBalances } from "@/server/tl/statement-pdf";
 import { currentTerminal } from "@/server/tl/terminal";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { currentWorkspaceId } from "@/server/tl/workspace";
@@ -266,6 +267,7 @@ export default async function StatementPage({ params }: { params: { id: string }
         <DeductionLedger deductions={st.deductions} total={st.deductionsTotal} />
 
         <NetPay driverName={s.driver.name} loadsTotal={st.loadsTotal} fuelTotal={st.fuelTotal} adjustmentsTotal={st.adjustmentsTotal} deductionsTotal={st.deductionsTotal} total={st.total} hasFuel={st.fuel.length > 0} hasDeductions={st.deductions.length > 0} />
+        {s.status === "final" ? <EscrowLedger escrow={(await statementBalances(s)).escrow} /> : null}
         <p className="rp-foot">
           {payNote(st)} Taxes and payroll withholding are not worked out here.
         </p>

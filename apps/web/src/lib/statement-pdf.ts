@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from "pdf-lib";
-import { DEDUCTION_ROW_LABEL } from "./deductions";
+import { DEDUCTION_ROW_LABEL, hasEscrow, type EscrowAccounting } from "./deductions";
 import { classifyLine } from "./form1099";
 import { pdfSafe, usdText, wrap } from "./invoice-pdf";
 import { isNetPay, payNote, type Statement } from "./settlement";
@@ -7,7 +7,7 @@ import { DEFAULT_TZ } from "./tz";
 
 /**
  * A driver's pay statement as a PDF (docs/MONEY_PLAN.md, Wave 4 step 6), made on the server as bytes (rule H): never a browser, never a disk file. The figures are the statement the page shows
- * (the same `Statement`, the same payNote / isNetPay), plus the driver's escrow held and advances owed today, and the year to date from the frozen rows of their finalized statements. US
+ * (the same `Statement`, the same payNote / isNetPay), plus the driver's escrow held and advances owed as that statement left them, and the year to date from the frozen rows of their finalized statements. US
  * Letter, Helvetica, black on white. Pure: data in, bytes out. `statementPdfModel` is what is drawn, so the totals can be checked without reading the PDF back.
  */
 export type StatementYtd = {
@@ -41,8 +41,8 @@ export type StatementPdfData = {
   voidedOn: string | null;
   voidReason: string | null;
   statement: Pick<Statement, "lines" | "adjustments" | "fuel" | "deductions" | "loadsTotal" | "fuelTotal" | "adjustmentsTotal" | "deductionsTotal" | "total">;
-  /** The driver's balances today (cents), and the day they are as of. */
-  balances: { escrowHeldCents: number; advanceOwedCents: number; asOf: string };
+  /** The driver's balances (cents) and the day they are as of: a final statement's are as it left them, a draft's or a void one's are today's. `escrow` is the statement's own escrow accounting. */
+  balances: { escrowHeldCents: number; advanceOwedCents: number; asOf: string; escrow?: EscrowAccounting | null };
   /** The year to date, or null when there is nothing finalized in the year yet. */
   ytd: StatementYtd | null;
   /** The workspace's own zone: the day a load was delivered is the fleet's day, not UTC's. */
@@ -117,6 +117,13 @@ export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
     net: { label: `${net ? "Net pay" : "Total"} to ${d.driver.name}`, amount: st.total, owes: st.total < 0 },
     note: `${payNote(st)} Taxes and payroll withholding are not worked out here.`,
     balances: [
+      ...(hasEscrow(d.balances.escrow)
+        ? [
+            { label: "Escrow held before this statement", amount: c2d(d.balances.escrow.beforeCents) },
+            { label: "Added to escrow on this statement", amount: c2d(d.balances.escrow.heldCents) },
+            { label: "Escrow released on this statement", amount: c2d(0 - d.balances.escrow.releasedCents) }
+          ]
+        : []),
       { label: "Escrow held for the driver", amount: c2d(d.balances.escrowHeldCents) },
       { label: "Advances still owed", amount: c2d(d.balances.advanceOwedCents) }
     ],
@@ -269,7 +276,7 @@ export async function buildStatementPdf(d: StatementPdfData): Promise<Uint8Array
   }
   y -= 10;
 
-  // Balances today, and the year to date.
+  // Balances, and the year to date.
   const two = (title: string, rows: Array<{ label: string; amount: number | null; count?: number }>) => {
     ensure(30 + rows.length * 13);
     text(title, M, 8, bold, DIM);

@@ -25,7 +25,8 @@ const UNSETTLED_DAYS = 180;
 /** Bumped when what is sent changes shape, so every row is written again once. */
 /** Bumped to 2 when the revision stopped following updatedAt (Payroll plan Phase 4): every statement is re-sent once, then only what the phone shows moves it. */
 /** 3: a delivery is dated in the workspace's zone, and a statement with nothing to pay says so (settlements plan 2.2, 2.4): re-sent once. */
-const SHAPE = 3;
+/** 4: a statement's PDF shows its balances as it left them, with its escrow accounting (settlements plan 3.1). */
+const SHAPE = 4;
 
 /**
  * A driver's pay, mirrored to their own phone (sync plan Step 5a) the way the HOS clocks and the load documents are: worked out from the desk as it stands, compared, and only the

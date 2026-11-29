@@ -185,6 +185,20 @@ export function typedChoices(v: unknown): DeductionChoices {
 /** Rule K: a statement that comes to less than zero, whatever took it there (a deduction, fuel, a typed line), is finalized only when a person confirms it (settlements plan 2.2). */
 export const needsNegativeConfirm = (totalCents: number): boolean => totalCents < 0;
 
+/**
+ * The accounting of the escrow fund a settlement carries (49 CFR 376.12(k)(3)(i)): what was held before this statement, what it added and gave back, and what is held after it. `afterCents` is
+ * the balance with this statement's own lines in it. Cents, all as positive amounts.
+ */
+export type EscrowAccounting = { beforeCents: number; heldCents: number; releasedCents: number; afterCents: number };
+export function escrowAccounting(lines: ReadonlyArray<Pick<DeductionLine, "kind" | "amount">>, afterCents: number): EscrowAccounting {
+  const sum = (kind: DeductionRowKind) => lines.reduce((n, l) => (l.kind === kind ? n + Math.round(Math.abs(l.amount) * 100) : n), 0);
+  const heldCents = sum("escrow");
+  const releasedCents = sum("escrow_release");
+  return { beforeCents: afterCents - heldCents + releasedCents, heldCents, releasedCents, afterCents };
+}
+/** Whether there is anything to say about escrow on a statement. */
+export const hasEscrow = (e: EscrowAccounting | null | undefined): e is EscrowAccounting => !!e && (e.beforeCents !== 0 || e.heldCents !== 0 || e.releasedCents !== 0 || e.afterCents !== 0);
+
 // ── Recording an advance ──────────────────────────────────────────────────────────────────────
 
 export type AdvanceValues = { amount: string; givenOn: string; method: string; repay: string; note: string };

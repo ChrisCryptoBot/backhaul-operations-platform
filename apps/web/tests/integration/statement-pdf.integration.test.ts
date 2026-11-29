@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { prisma } from "@/lib/db";
-import { recordAdvance, saveDeduction } from "@/server/tl/deductions";
+import { ledgerBalances, recordAdvance, saveDeduction } from "@/server/tl/deductions";
 import { finalizeSettlement, startSettlement, voidSettlement, type Draft } from "@/server/tl/settlement";
 import { statementPdf, statementPdfData } from "@/server/tl/statement-pdf";
+import { statementPdfModel } from "@/lib/statement-pdf";
 
 /**
  * The statement PDF on real statements (docs/MONEY_PLAN.md, Wave 4 step 6): the year to date from the frozen rows of the driver's finalized statements in the calendar year (through this one;
@@ -46,6 +47,8 @@ describe.skipIf(!run)("the statement PDF", () => {
       await prisma.load.create({ data: { workspaceId: W, loadNumber: n, status: "completed", completedAt: noon(d), quotedRevenue: 2000, loadedMiles: 800, originAddress: "Dallas, TX", destinationAddress: "Austin, TX", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } });
     expect(await saveDeduction({ kind: "escrow", label: "Escrow", amount: "100", goal: "500" }, driverId, null, NOW, W)).toMatchObject({ ok: true });
     expect(await recordAdvance({ amount: "500", givenOn: "2026-10-01", method: "cash", repay: "150" }, driverId, NOW, W)).toMatchObject({ ok: true });
+    // Recorded the day it was given, before any of these statements.
+    await prisma.driverLedgerEntry.updateMany({ where: { workspaceId: W, kind: "advance" }, data: { createdAt: noon("2026-10-01") } });
     // Last year's statement: never in this year's totals.
     await prisma.settlement.create({ data: { workspaceId: W, driverId, number: "ST-2025", status: "final", periodStart: new Date("2025-12-08"), periodEnd: new Date("2025-12-14"), total: 999, finalizedAt: noon("2025-12-20"), lineRows: { create: [{ workspaceId: W, sort: 0, kind: "load", label: "Old load", amount: 999 }] } } });
     const week = async (key: string, start: string, end: string, finalizeAt: string | null) => {
@@ -69,14 +72,26 @@ describe.skipIf(!run)("the statement PDF", () => {
     await wipe();
   });
 
-  test("a final statement: its own figures, balances today, and the year to date through it", async () => {
+  test("a final statement: its own figures, the balances it left, and the year to date through it", async () => {
     const d = (await statementPdfData(st.w2!, W, null, NOW))!;
     expect(d).toMatchObject({ number: expect.stringMatching(/^ST-/), status: "final", driver: { name: "Ana Ruiz", code: "ARUI" }, issuer: { name: "PDF Fleet LLC", mc: "123456" } });
     expect(d.statement).toMatchObject({ loadsTotal: 400, deductionsTotal: -250, total: 150 });
     expect(d.statement.deductions.map((x) => x.kind)).toEqual(["escrow", "advance_repaid"]);
     // Two finalized statements in 2026 (week 3 was voided; last year's does not count): $800 gross, $200 escrow, $300 repaid, $300 net.
     expect(d.ytd).toEqual({ year: 2026, statements: 2, grossCents: 80000, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: -20000, advancesRepaidCents: -30000, escrowReleasedCents: 0, reimbursedCents: 0, fuelRefundCents: 0, netCents: 30000 });
-    expect(d.balances).toEqual({ escrowHeldCents: 20000, advanceOwedCents: 20000, asOf: "Nov 12, 2026" });
+    expect(d.balances).toEqual({ escrowHeldCents: 20000, advanceOwedCents: 20000, asOf: "Oct 20, 2026", escrow: { beforeCents: 10000, heldCents: 10000, releasedCents: 0, afterCents: 20000 } });
+    // Settlements plan 3.1: printed today, week 1 still says what it left, not what later statements added and repaid.
+    expect((await statementPdfData(st.w1!, W, null, NOW))!.balances).toEqual({ escrowHeldCents: 10000, advanceOwedCents: 35000, asOf: "Oct 13, 2026", escrow: { beforeCents: 0, heldCents: 10000, releasedCents: 0, afterCents: 10000 } });
+    const model = statementPdfModel(d);
+    expect(model.balances.map((b) => [b.label, b.amount])).toEqual([["Escrow held before this statement", 100], ["Added to escrow on this statement", 100], ["Escrow released on this statement", -0], ["Escrow held for the driver", 200], ["Advances still owed", 200]].map(([l, a]) => [l, expect.closeTo(a as number, 5)]));
+    // An advance recorded later is not in the balances of a statement from before it; today's balances have it.
+    const late = await recordAdvance({ amount: "75", givenOn: "2026-11-10", method: "cash", repay: "75" }, driverId, NOW, W);
+    expect((await statementPdfData(st.w2!, W, null, NOW))!.balances.advanceOwedCents).toBe(20000);
+    expect((await ledgerBalances(prisma, W, [driverId])).get(driverId)!.owedByAdvance).toMatchObject({ [late.ok ? late.id : ""]: 7500 });
+    if (late.ok) {
+      await prisma.driverLedgerEntry.deleteMany({ where: { advanceId: late.id } });
+      await prisma.driverAdvance.delete({ where: { id: late.id } });
+    }
     // The first week's year to date stops at itself.
     expect((await statementPdfData(st.w1!, W, null, NOW))!.ytd).toMatchObject({ statements: 1, grossCents: 40000, netCents: 15000 });
   });
@@ -86,10 +101,13 @@ describe.skipIf(!run)("the statement PDF", () => {
     expect(v.filename).toMatch(/-VOID\.pdf$/);
     expect(v.data).toMatchObject({ status: "void", voidReason: "Wrong week" });
     expect(v.data.ytd).toMatchObject({ statements: 2 });
+    // A void statement did nothing to the fund in the end: today's balances, and no accounting of its own.
+    expect(v.data.balances).toEqual({ escrowHeldCents: 20000, advanceOwedCents: 20000, asOf: "Nov 12, 2026", escrow: null });
     const dr = (await statementPdf(st.draft!, W, null, NOW))!;
     expect(dr.filename).toMatch(/-DRAFT\.pdf$/);
     expect(dr.data.status).toBe("draft");
     expect(dr.data.ytd).toMatchObject({ statements: 2, netCents: 30000 });
+    expect(dr.data.balances.escrow).toEqual({ beforeCents: 20000, heldCents: 10000, releasedCents: 0, afterCents: 30000 });
     expect(Buffer.from(dr.bytes.slice(0, 5)).toString("latin1")).toBe("%PDF-");
   });
 

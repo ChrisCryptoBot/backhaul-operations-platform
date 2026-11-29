@@ -25,11 +25,14 @@ const ymd = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 type RuleRow = Prisma.DriverDeductionGetPayload<object>;
 export const toRule = (r: RuleRow): DeductionRule => ({ id: r.id, kind: isDeductionKind(r.kind) ? r.kind : "other", label: r.label, amountCents: cents(r.amount), goalCents: r.goal == null ? null : cents(r.goal), startsOn: ymd(r.startsOn), endsOn: ymd(r.endsOn), active: r.active });
 
-/** Per driver, what the ledger says: taken per non-escrow rule, the escrow held, and what is owed on each advance. */
-export async function ledgerBalances(db: Db, workspaceId: string, driverIds: readonly string[]): Promise<Map<string, Required<LedgerBalances>>> {
+/**
+ * Per driver, what the ledger says: taken per non-escrow rule, the escrow held, and what is owed on each advance. `upTo` is the ledger as it stood when a statement was finalized (settlements
+ * plan 3.1): the entries of final statements finalized by then, and the ones made outside a statement by then. A voided statement's entries are gone, so it drops out by itself.
+ */
+export async function ledgerBalances(db: Db, workspaceId: string, driverIds: readonly string[], upTo?: Date): Promise<Map<string, Required<LedgerBalances>>> {
   const out = new Map<string, Required<LedgerBalances>>(driverIds.map((d) => [d, { takenByRule: {}, escrowHeldCents: 0, owedByAdvance: {} }]));
   if (driverIds.length === 0) return out;
-  const sums = await db.driverLedgerEntry.groupBy({ by: ["driverId", "deductionId", "advanceId", "kind"], where: { workspaceId, driverId: { in: [...driverIds] } }, _sum: { amount: true } });
+  const sums = await db.driverLedgerEntry.groupBy({ by: ["driverId", "deductionId", "advanceId", "kind"], where: { workspaceId, driverId: { in: [...driverIds] }, ...(upTo ? { OR: [{ settlement: { is: { status: "final", finalizedAt: { lte: upTo } } } }, { settlementId: null, createdAt: { lte: upTo } }] } : {}) }, _sum: { amount: true } });
   for (const g of sums) {
     const b = out.get(g.driverId)!;
     const c = cents(g._sum.amount);

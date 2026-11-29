@@ -1,18 +1,19 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { escrowAccounting, type EscrowAccounting } from "@/lib/deductions";
 import { paidMethodLabel } from "@/lib/pay-method";
 import type { Terminals } from "@/lib/scope";
 import { CARRIED_FORWARD, isPayrollInternalRef, nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
 import { buildStatementPdf, ytdFromRows, type StatementPdfData, type StatementYtd } from "@/lib/statement-pdf";
 import { centralMidnight, centralParts } from "@/lib/zoned";
 import { ledgerBalances } from "./deductions";
-import { getSettlement } from "./settlement";
+import { getSettlement, type SettlementView } from "./settlement";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 
 /**
  * What goes on a statement's PDF (docs/MONEY_PLAN.md, Wave 4 step 6): the statement exactly as the page reads it (getSettlement: live for a draft, frozen for a final or void one), the driver's
- * escrow held and advances owed today (their ledger), and the year to date from the frozen rows (SettlementLine) of their finalized statements in the calendar year, by the workspace's own
+ * escrow held and advances owed (their ledger, as a final statement left it), and the year to date from the frozen rows (SettlementLine) of their finalized statements in the calendar year, by the workspace's own
  * zone. Null when the statement does not exist or is outside the person's terminals: the same answer as the page.
  */
 const cents = (d: Prisma.Decimal) => new Prisma.Decimal(d).times(100).toDecimalPlaces(0).toNumber();
@@ -27,13 +28,24 @@ export async function statementYtd(driverId: string, upTo: Date, workspaceId: st
   return ytdFromRows(year, finals.length, rows.map((r) => ({ kind: r.kind, cents: cents(r.amount) })));
 }
 
+/**
+ * The driver's balances a statement shows (settlements plan 3.1). A final one's are as it left them, so a statement printed again later reads what it read then, with its own escrow accounting
+ * (what was held before, added, released: 49 CFR 376.12(k)(3)). A draft shows today's, and what it would do to them; a void one shows today's and no accounting (it did nothing in the end).
+ */
+export async function statementBalances(s: Pick<SettlementView, "status" | "finalizedAt" | "driver" | "statement">, workspaceId = currentWorkspaceId(), now = new Date()): Promise<{ escrowHeldCents: number; advanceOwedCents: number; at: Date; escrow: EscrowAccounting | null }> {
+  const at = s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now;
+  const b = (await ledgerBalances(prisma, workspaceId, [s.driver.id], s.status === "final" ? at : undefined)).get(s.driver.id)!;
+  const mine = escrowAccounting(s.statement.deductions, 0);
+  const escrow = s.status === "void" ? null : escrowAccounting(s.statement.deductions, s.status === "final" ? b.escrowHeldCents : b.escrowHeldCents + mine.heldCents - mine.releasedCents);
+  return { escrowHeldCents: escrow?.afterCents ?? b.escrowHeldCents, advanceOwedCents: Object.values(b.owedByAdvance).reduce((n, c) => n + c, 0), at, escrow };
+}
+
 export async function statementPdfData(id: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null, now = new Date()): Promise<StatementPdfData | null> {
   const s = await getSettlement(id, workspaceId, terminal);
   if (!s) return null;
   const zone = await workspaceTimezone(workspaceId);
   const day = (iso: string | null) => (iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: zone }).format(new Date(iso)) : null);
-  const [balances, ytd] = await Promise.all([ledgerBalances(prisma, workspaceId, [s.driver.id]), statementYtd(s.driver.id, s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now, workspaceId, zone)]);
-  const b = balances.get(s.driver.id)!;
+  const [b, ytd] = await Promise.all([statementBalances(s, workspaceId, now), statementYtd(s.driver.id, s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now, workspaceId, zone)]);
   const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const settled = nonCashLabel(s.paidMethod);
@@ -57,7 +69,7 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
     voidedOn: day(s.voidedAt),
     voidReason: s.voidReason,
     statement: s.statement,
-    balances: { escrowHeldCents: b.escrowHeldCents, advanceOwedCents: Object.values(b.owedByAdvance).reduce((n, c) => n + c, 0), asOf: day(now.toISOString())! },
+    balances: { escrowHeldCents: b.escrowHeldCents, advanceOwedCents: b.advanceOwedCents, asOf: day(b.at.toISOString())!, escrow: b.escrow },
     ytd,
     zone
   };

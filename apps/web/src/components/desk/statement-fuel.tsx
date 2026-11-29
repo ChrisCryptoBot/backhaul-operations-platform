@@ -1,7 +1,7 @@
 import React from "react";
 import { dayYear, gallons, usd } from "@/lib/desk-format";
 import type { FuelLine } from "@/lib/settlement";
-import { DEDUCTION_ROW_LABEL, type DeductionLine } from "@/lib/deductions";
+import { DEDUCTION_ROW_LABEL, hasEscrow, type DeductionLine, type EscrowAccounting } from "@/lib/deductions";
 
 /** A purchase's day is a calendar date: read it at noon UTC so no clock moves it to a neighbouring day. */
 const dayOf = (on: string) => dayYear(new Date(`${on}T12:00:00Z`), "UTC");
@@ -77,6 +77,39 @@ export function DeductionLedger({ deductions, total }: { deductions: DeductionLi
             </td>
             <td className={`num ${total < 0 ? "rp-bad" : ""}`}>
               <b>{usd(total, 2)}</b>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+/** The escrow fund as this statement found and left it (49 CFR 376.12(k)(3)): nothing here for a driver with no escrow. */
+export function EscrowLedger({ escrow }: { escrow: EscrowAccounting | null }) {
+  if (!hasEscrow(escrow)) return null;
+  const rows: Array<[string, number]> = [
+    ["Held before this statement", escrow.beforeCents],
+    ["Added on this statement", escrow.heldCents],
+    ["Released on this statement", 0 - escrow.releasedCents]
+  ];
+  return (
+    <>
+      <h2>Escrow held for the driver</h2>
+      <table aria-label="Escrow held for the driver">
+        <tbody>
+          {rows.map(([label, c]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td className="num">{usd(c / 100, 2)}</td>
+            </tr>
+          ))}
+          <tr>
+            <td>
+              <b>Held after this statement</b>
+            </td>
+            <td className="num">
+              <b>{usd(escrow.afterCents / 100, 2)}</b>
             </td>
           </tr>
         </tbody>
