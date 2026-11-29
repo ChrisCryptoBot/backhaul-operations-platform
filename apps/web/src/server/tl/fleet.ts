@@ -15,6 +15,10 @@ import { currentWorkspace, currentWorkspaceId } from "./workspace";
 import { allocateDriverCode } from "./driver-codes";
 import { canonicalTerminals, cleanTerminalName } from "./terminal-list";
 import { allowedFor } from "./scope";
+import { ledgerBalances } from "./deductions";
+import { workspaceTimezone } from "./zone";
+import { checkLeaseEnd, ESCROW_RETURN_DAYS, escrowDueBy } from "@/lib/lease-end";
+import { toCentralLocal } from "@/lib/zoned";
 import { terminalFilter, type Terminals } from "@/lib/scope";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so it cannot be changed by id alone. */
@@ -28,7 +32,8 @@ const driverInScope = (al: Terminals): Prisma.DriverWhereInput => (al == null ? 
  */
 export type FieldErrors<K extends string> = Partial<Record<K, string>>;
 export type SaveResult<K extends string> = { ok: true; id: string; changed: boolean } | { ok: false; errors?: FieldErrors<K>; error?: string };
-export type ActResult = { ok: true } | { ok: false; error: string };
+/** `code` "lease_end": the act needs the day the driver's lease ended, which the form then asks for (settlements plan 3.3). */
+export type ActResult = { ok: true } | { ok: false; error: string; code?: "lease_end" };
 
 const OPEN_LOAD = ["draft", "accepted", "in_progress"];
 const OPEN_ASSIGNMENT = ["draft", "dispatched", "accepted", "in_progress"];
@@ -157,14 +162,25 @@ export async function saveDriverTax(raw: Record<string, unknown>, id: string, no
   return { ok: true, id, changed: true };
 }
 
-/** Take a driver out of service, or bring them back. A driver on an open load cannot be taken out until they are off it. */
-export async function setDriverActive(id: string, active: boolean, now = new Date()): Promise<ActResult> {
-  const d = await prisma.driver.findFirst({ where: { id, workspaceId: currentWorkspaceId() }, include: { assignments: { where: { status: { in: OPEN_ASSIGNMENT }, load: { deletedAt: null, status: { in: OPEN_LOAD } } }, include: { load: true } } } });
+/**
+ * Take a driver out of service, or bring them back. A driver on an open load cannot be taken out until they are off it. One the fleet holds escrow for is taken out only with the day their lease
+ * ended: the fund is due back within 45 days of it (49 CFR 376.12(k)(6)). Held to the person's terminals, as every other change to a driver is.
+ */
+export async function setDriverActive(id: string, active: boolean, now = new Date(), opts: { leaseEndedOn?: string | null; allowed?: Terminals; workspaceId?: string } = {}): Promise<ActResult> {
+  const workspaceId = opts.workspaceId ?? currentWorkspaceId();
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, opts.allowed)) }, include: { assignments: { where: { status: { in: OPEN_ASSIGNMENT }, load: { deletedAt: null, status: { in: OPEN_LOAD } } }, include: { load: true } } } });
   if (!d) return { ok: false, error: "That driver does not exist." };
   if (d.active === active) return { ok: true };
   if (!active && d.assignments.length > 0) {
     const nums = d.assignments.map((a) => a.load.loadNumber ?? "a load");
     return { ok: false, error: `${d.name} is on ${list(nums)}. Take them off ${d.assignments.length === 1 ? "it" : "those"} first.` };
+  }
+  let leaseEndedOn: string | null = null;
+  if (!active && ((await ledgerBalances(prisma, workspaceId, [id])).get(id)?.escrowHeldCents ?? 0) > 0) {
+    if (opts.leaseEndedOn == null) return { ok: false, code: "lease_end", error: `Escrow is held for ${d.name}. Enter the day their lease ended: it is due back within ${ESCROW_RETURN_DAYS} days of it.` };
+    const check = checkLeaseEnd(opts.leaseEndedOn, toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10));
+    if (!check.ok) return { ok: false, code: "lease_end", error: check.error };
+    leaseEndedOn = check.day;
   }
   const refused = await prisma.$transaction(async (tx) => {
     // Bringing a driver back is adding one to the plan's count.
@@ -173,11 +189,30 @@ export async function setDriverActive(id: string, active: boolean, now = new Dat
       const room = await roomFor("driver", 1, d.workspaceId, tx);
       if (!room.ok) return room.message;
     }
-    await tx.driver.update({ where: { id }, data: { active } });
-    await recordAudit({ entity: "fleet", action: active ? "driver_reactivated" : "driver_deactivated", summary: `${d.name} ${active ? "brought back" : "taken out of service"}`, before: { Status: d.active ? "Active" : "Deactivated" }, after: { Status: active ? "Active" : "Deactivated" }, at: now }, tx);
+    await tx.driver.update({ where: { id }, data: { active, deactivatedAt: active ? null : now, leaseEndedOn: leaseEndedOn ? new Date(`${leaseEndedOn}T00:00:00Z`) : null } });
+    await recordAudit({ entity: "fleet", action: active ? "driver_reactivated" : "driver_deactivated", summary: `${d.name} ${active ? "brought back" : "taken out of service"}${leaseEndedOn ? `, lease ended ${leaseEndedOn}: escrow due back by ${escrowDueBy(leaseEndedOn)}` : ""}`, before: { Status: d.active ? "Active" : "Deactivated" }, after: { Status: active ? "Active" : "Deactivated", ...(leaseEndedOn ? { "Lease ended": leaseEndedOn, "Escrow due back by": escrowDueBy(leaseEndedOn) } : {}) }, at: now, workspaceId }, tx);
     return null;
   });
   return refused ? { ok: false, error: refused } : { ok: true };
+}
+
+/** Enter or correct the day a driver's lease ended (the billing office's): only for a driver out of service. Audited; the date escrow is due back moves with it. */
+export async function setLeaseEnd(id: string, typed: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<ActResult> {
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) }, select: { name: true, active: true, leaseEndedOn: true } });
+  if (!d) return { ok: false, error: "That driver does not exist." };
+  if (d.active) return { ok: false, error: `${d.name} is in service. Take them out of service first.` };
+  const check = checkLeaseEnd(typed, toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10));
+  if (!check.ok) return { ok: false, error: check.error };
+  // A calendar date, read as it is stored: no clock moves it.
+  const was = d.leaseEndedOn ? d.leaseEndedOn.toISOString().slice(0, 10) : null;
+  if (was === check.day) return { ok: true };
+  const done = await prisma.$transaction(async (tx) => {
+    const out = await tx.driver.updateMany({ where: { id, workspaceId, active: false }, data: { leaseEndedOn: new Date(`${check.day}T00:00:00Z`) } });
+    if (out.count !== 1) return false;
+    await recordAudit({ entity: "fleet", action: "lease_end_set", summary: `${d.name}: lease ended ${check.day}${was ? ` (was ${was})` : ""}, escrow due back by ${escrowDueBy(check.day)}`, before: { "Lease ended": was }, after: { "Lease ended": check.day, "Escrow due back by": escrowDueBy(check.day) }, at: now, workspaceId }, tx);
+    return true;
+  });
+  return done ? { ok: true } : { ok: false, error: `${d.name} was just brought back into service.` };
 }
 
 // ── Trucks ─────────────────────────────────────────────────────────────────────────────────────

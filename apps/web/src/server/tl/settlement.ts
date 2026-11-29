@@ -16,7 +16,8 @@ import type { WorkerType } from "@/lib/pay-arrangement";
 import { resolvedWorkerType, resolvedWorkerTypes } from "./worker-type";
 import { tinBlockText, tinBlocks } from "./tin-block";
 import { emitStatement } from "@/server/webhooks/emit";
-import { draftDeductionOptions } from "./deductions";
+import { draftDeductionOptions, escrowToReturn } from "./deductions";
+import { escrowReturn, type EscrowReturn } from "@/lib/lease-end";
 import { interestOwed, NO_INTEREST, type InterestOwed } from "./escrow-interest";
 import { missingRateText, type InterestLine } from "@/lib/escrow-interest";
 import { openReimbursements, type Reimbursement } from "./receipts";
@@ -905,6 +906,8 @@ export type SettlementView = {
   openLegs: OpenLeg[];
   /** Draft only: escrow interest this statement pays, and the quarters owed that have no rate entered (settlements plan 3.2). */
   interest: InterestOwed;
+  /** Draft only: the driver is out of service, so their escrow goes back; by when (settlements plan 3.3). Null for a driver in service. */
+  escrowBack: EscrowReturn | null;
   /** The totals: live for a draft, as frozen for a final or void statement. */
   statement: Statement;
   finalizedAt: string | null;
@@ -955,13 +958,14 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     // Theirs of the last 120 days (what the owed list counts) and any in the period, whatever the statement's own dates: the dates offered cover deliveries, and these are not deliveries.
     const lately = new Date(Date.now() - TONU_DAYS * 86_400_000);
     const waiting = await openLegs(workspaceId, { driverId: s.driverId, since: bounds && bounds.from < lately ? bounds.from : lately });
-    return { ...base, status: "draft", openLegs: waiting, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
+    const escrowBack = s.driver.active ? null : escrowReturn(s.driver.leaseEndedOn ? ymd(s.driver.leaseEndedOn) : null, dallasDay(Date.now(), await workspaceTimezone(workspaceId)));
+    return { ...base, status: "draft", openLegs: waiting, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];
   const adjustments = (Array.isArray(s.adjustments) ? s.adjustments : []) as unknown as Adjustment[];
   const fuel = (Array.isArray(s.fuel) ? s.fuel : []) as unknown as FuelLine[];
   const deductions = (await frozenDeductions([s.id])).get(s.id) ?? [];
-  return { ...base, status: s.status as "final" | "void", openLegs: [], interest: NO_INTEREST, loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], fuelRefunds: [], statement: statementOf(lines, adjustments, fuel, deductions) };
+  return { ...base, status: s.status as "final" | "void", openLegs: [], interest: NO_INTEREST, escrowBack: null, loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], fuelRefunds: [], statement: statementOf(lines, adjustments, fuel, deductions) };
 }
 
 export type SettlementRow = {
@@ -1185,6 +1189,8 @@ export type Unsettled = {
   legsToDecide: number;
   /** Their closed positioning legs with no rate or no miles, in the last 120 days. */
   legsNeedRate: number;
+  /** They are out of service and the fleet still holds their escrow: how much, and when it is due back (settlements plan 3.3). */
+  escrow: { heldCents: number; back: EscrowReturn } | null;
   oldest: Date;
   newest: Date;
   start: string;
@@ -1254,7 +1260,7 @@ export async function recordLegMiles(loadLegId: string, typed: string, now = new
 /** Per driver, the delivered loads and closed relay/positioning legs not on any final statement, what they come to, and a period that would cover them. */
 export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now = new Date(), terminal: Terminals = null): Promise<Unsettled[]> {
   // Read as plain columns (whole loads without haul legs, plus closed unsettled relay/positioning legs): a fleet has thousands of these.
-  const [[loads, legRows, tonus], tz, payMilesBasis, waiting] = await Promise.all([
+  const [[loads, legRows, tonus], tz, payMilesBasis, waiting, toReturn] = await Promise.all([
     Promise.all([
       prisma.$queryRaw<
         Array<{ driverId: string; driverName: string; completedAt: Date; loadedMiles: number; quotedLoadedMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
@@ -1289,7 +1295,8 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     ]),
     workspaceTimezone(workspaceId),
     workspacePayBasis(workspaceId),
-    openLegs(workspaceId, { since: new Date(now.getTime() - TONU_DAYS * 86_400_000), terminal })
+    openLegs(workspaceId, { since: new Date(now.getTime() - TONU_DAYS * 86_400_000), terminal }),
+    escrowToReturn(workspaceId, now, terminal)
   ]);
   const legsBy = new Map<string, { name: string; toDecide: number; needRate: number }>();
   for (const l of waiting) {
@@ -1298,7 +1305,8 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     else g.needRate += 1;
     legsBy.set(l.driverId, g);
   }
-  const legCounts = (driverId: string) => ({ legsToDecide: legsBy.get(driverId)?.toDecide ?? 0, legsNeedRate: legsBy.get(driverId)?.needRate ?? 0 });
+  const escrowBy = new Map(toReturn.map((e) => [e.driverId, { heldCents: e.heldCents, back: e.back }]));
+  const legCounts = (driverId: string) => ({ escrow: escrowBy.get(driverId) ?? null, legsToDecide: legsBy.get(driverId)?.toDecide ?? 0, legsNeedRate: legsBy.get(driverId)?.needRate ?? 0 });
   const tonuByDriver = new Map(tonus.map((t) => [t.driverId, t.n]));
   const boundsCache = new Map<string, { from: Date; to: Date } | null>();
   const getBounds = (start: string, end: string) => {
@@ -1337,7 +1345,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     });
   }
   // A driver whose only unsettled thing is a TONU, or a leg to decide or price, still shows, so it is seen.
-  const alone = new Map<string, string>([...tonus.map((t): [string, string] => [t.driverId, t.driverName]), ...[...legsBy].map(([id, g]): [string, string] => [id, g.name])]);
+  const alone = new Map<string, string>([...tonus.map((t): [string, string] => [t.driverId, t.driverName]), ...[...legsBy].map(([id, g]): [string, string] => [id, g.name]), ...toReturn.map((e): [string, string] => [e.driverId, e.driverName])]);
   for (const [driverId, driverName] of alone) if (!byDriver.has(driverId)) out.push({ driverId, driverName, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, tonu: tonuByDriver.get(driverId) ?? 0, ...legCounts(driverId), oldest: now, newest: now, start: "", end: "" });
   return out.sort((a, b) => a.driverName.localeCompare(b.driverName));
 }

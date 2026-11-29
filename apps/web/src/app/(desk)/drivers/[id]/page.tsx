@@ -18,6 +18,7 @@ import { getDriverDetail } from "@/server/tl/driver-detail";
 import { workspacePaySettings } from "@/server/tl/dispatch";
 import { PAY_ARRANGEMENT_LABEL, WORKER_TYPE_LABEL, resolvePayArrangement, workerTypeOf } from "@/lib/pay-arrangement";
 import { totalLabel } from "@/lib/settlement";
+import { escrowReturn } from "@/lib/lease-end";
 import { listDriverSettlements } from "@/server/tl/settlement";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { DriverCodeEdit } from "@/components/desk/driver-code-edit";
@@ -339,6 +340,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
 
       {seeTax ? (
       <DriverDeductions
+        escrowBack={p.active ? null : escrowReturn(p.leaseEndedOn ? p.leaseEndedOn.toISOString().slice(0, 10) : null, deductions.today)}
         driverId={p.id}
         employee={deductions.employee}
         escrowHeldCents={deductions.escrowHeldCents}

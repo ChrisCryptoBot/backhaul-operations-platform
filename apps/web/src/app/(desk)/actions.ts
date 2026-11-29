@@ -48,7 +48,7 @@ import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-in
 import { applySchedule, clearSchedule, removeTimeOff, saveSchedule, saveTimeOff, type ShiftResult, type TimeOffInput } from "@/server/tl/shifts";
 import { addTerminal, archiveTerminal, renameTerminal, setDriverCode, setDriversHome, type TerminalResult } from "@/server/tl/terminal-list";
 import { recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive, type AdvanceSave, type DeductionSave } from "@/server/tl/deductions";
-import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
+import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
 import type { DriverTaxValues, DriverValues, ProfileKey, TruckValues } from "@/lib/fleet-forms";
 import type { Thresholds } from "@/lib/thresholds";
 import type { PayKind } from "@/server/tl/projector";
@@ -887,9 +887,17 @@ export async function removeLoadClaimAction(claimId: string): Promise<ClaimResul
   return out;
 }
 
-export async function setDriverActiveAction(id: string, active: boolean): Promise<ActResult> {
+export async function setDriverActiveAction(id: string, active: boolean, leaseEndedOn: string | null = null): Promise<ActResult> {
   await requireCan("dispatch");
-  const out = await setDriverActive(id, active);
+  const out = await setDriverActive(id, active, new Date(), { leaseEndedOn: typeof leaseEndedOn === "string" ? leaseEndedOn : null });
+  if (out.ok) refreshFleet();
+  return out;
+}
+
+/** The day a driver's lease ended: it sets when their escrow is due back, so it is the billing office's to correct (bill). */
+export async function setLeaseEndAction(id: string, day: string): Promise<ActResult> {
+  await requireCan("bill");
+  const out = await setLeaseEnd(String(id), String(day ?? ""));
   if (out.ok) refreshFleet();
   return out;
 }

@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { recordAdvanceAction, saveDeductionAction, setAdvanceActiveAction, setDeductionActiveAction } from "@/app/(desk)/actions";
+import { recordAdvanceAction, saveDeductionAction, setAdvanceActiveAction, setDeductionActiveAction, setLeaseEndAction } from "@/app/(desk)/actions";
 import { ADVANCE_METHODS, advanceLabel, BLANK_ADVANCE, BLANK_DEDUCTION, DEDUCTION_KINDS, deductionKindLabel, LEDGER_KIND_LABEL, validateAdvance, validateDeduction, type AdvanceRecord, type AdvanceValues, type DeductionRule, type DeductionValues } from "@/lib/deductions";
 import { dayYear, usd } from "@/lib/desk-format";
+import { escrowReturnText, leaseEndText, type EscrowReturn } from "@/lib/lease-end";
+import { DateInput } from "./date-input";
 import { Modal } from "./kit/modal";
 import { useToast } from "./kit/toast";
 import { DraftNote, useDraft } from "./kit/use-draft";
@@ -273,7 +275,55 @@ function StopStart({ rule }: { rule: DeductionRule }) {
   );
 }
 
-export function DriverDeductions({ driverId, employee, escrowHeldCents, owedCents = 0, rules, advances = [], ledger, canEdit, canRecordAdvance = false, today = "" }: { driverId: string; employee: boolean; escrowHeldCents: number; owedCents?: number; rules: DeductionCardRule[]; advances?: AdvanceCardRow[]; ledger: DeductionCardEntry[]; canEdit: boolean; canRecordAdvance?: boolean; today?: string }) {
+/** Escrow to give back to a driver out of service: by when, and the lease end date it is counted from, which the billing office enters or corrects. */
+function EscrowBack({ driverId, back, today, canEdit }: { driverId: string; back: EscrowReturn; today: string; canEdit: boolean }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [pending, start] = React.useTransition();
+  const [open, setOpen] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [day, setDay, kept] = useDraft(`lease-end-fix:${driverId}`, back.endedOn ?? today);
+  return (
+    <div className={`tl-note${back.state === "ok" ? "" : " warn"}`}>
+      {back.endedOn ? `${leaseEndText(back.endedOn)}. ` : ""}
+      {`The escrow held ${back.state === "late" ? "" : "is "}${escrowReturnText(back)}: release it on a statement. `}
+      {canEdit ? (
+        <button type="button" className="tl-btn ghost sm" onClick={() => { setError(""); setOpen(true); }}>
+          {back.endedOn ? "Change the date" : "Enter the date"}
+        </button>
+      ) : null}
+      <Modal open={open} onClose={() => !pending && setOpen(false)} eyebrow="Escrow" title="The day the lease ended">
+        <form
+          className="dlg-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            start(async () => {
+              const out = await setLeaseEndAction(driverId, day);
+              if (!out.ok) return setError(out.error);
+              kept.saved();
+              setOpen(false);
+              toast({ text: "Lease end date saved.", tone: "ok" });
+              router.refresh();
+            });
+          }}>
+          <Fld label="Lease ended on" error={error || undefined} hint="Escrow is due back within 45 days of it.">
+            <DateInput type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+          </Fld>
+          <div className="dlg-actions">
+            <button type="button" className="tl-btn" disabled={pending} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="tl-btn primary" disabled={pending} aria-busy={pending || undefined}>
+              {pending ? "Saving…" : "Save"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+export function DriverDeductions({ escrowBack = null, driverId, employee, escrowHeldCents, owedCents = 0, rules, advances = [], ledger, canEdit, canRecordAdvance = false, today = "" }: { escrowBack?: EscrowReturn | null; driverId: string; employee: boolean; escrowHeldCents: number; owedCents?: number; rules: DeductionCardRule[]; advances?: AdvanceCardRow[]; ledger: DeductionCardEntry[]; canEdit: boolean; canRecordAdvance?: boolean; today?: string }) {
   return (
     <section className="tl-card f1099-gap">
       <div className="ded-head">
@@ -285,6 +335,7 @@ export function DriverDeductions({ driverId, employee, escrowHeldCents, owedCent
           {canEdit && !employee ? <EditDeduction driverId={driverId} /> : null}
         </div>
       </div>
+      {escrowBack && escrowHeldCents > 0 ? <EscrowBack driverId={driverId} back={escrowBack} today={today} canEdit={canEdit} /> : null}
       {employee ? (
         <p className="tl-note">A W-2 employee&apos;s deductions and advances run through payroll, not the driver statement.</p>
       ) : rules.length === 0 ? (

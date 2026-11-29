@@ -23,6 +23,7 @@ import { useToast } from "./kit/toast";
 import { LiveFuelPrice } from "./live-fuel-price";
 import { DraftNote, useDraft } from "./kit/use-draft";
 import { DateInput } from "./date-input";
+import { activeTz } from "@/lib/tz";
 import { useTerminalNames } from "./terminal-names";
 import { TERMINAL_LIST_ID, TERMINAL_MAX_LENGTH } from "@/lib/terminal";
 import { POSTAL_STATES, TAX_CLASSIFICATIONS, TIN_STATUSES, TIN_TYPES } from "@/lib/form1099";
@@ -403,13 +404,24 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
   const [open, setOpen] = React.useState(false);
   const [pending, start] = React.useTransition();
   const locked = driver.active && driver.onLoads > 0;
-  const toggle = (active: boolean) =>
+  // Asked only when the fleet holds escrow for them (settlements plan 3.3): the day the lease ended, from which it is due back. Kept until it is used.
+  const [leaseOpen, setLeaseOpen] = React.useState(false);
+  const [leaseError, setLeaseError] = React.useState("");
+  const [leaseEnd, setLeaseEnd, leaseKept] = useDraft(`lease-end:${driver.id}`, new Date().toLocaleDateString("en-CA", { timeZone: activeTz() }));
+  const toggle = (active: boolean, leaseEndedOn: string | null = null) =>
     start(async () => {
-      const out = await setDriverActiveAction(driver.id, active);
+      const out = await setDriverActiveAction(driver.id, active, leaseEndedOn);
       if (!out.ok) {
+        if (out.code === "lease_end") {
+          setLeaseError(leaseEndedOn == null ? "" : out.error);
+          setLeaseOpen(true);
+          return;
+        }
         toast({ text: out.error, tone: "bad" });
         return;
       }
+      if (leaseEndedOn != null) leaseKept.saved();
+      setLeaseOpen(false);
       router.refresh();
       toast({
         text: active ? `${driver.name} is back in service.` : `${driver.name} taken out of service.`,
@@ -417,7 +429,8 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
         action: {
           label: "Undo",
           run: async () => {
-            await setDriverActiveAction(driver.id, !active);
+            const undone = await setDriverActiveAction(driver.id, !active, leaseEndedOn);
+            if (!undone.ok) toast({ text: undone.error, tone: "bad" });
             router.refresh();
           }
         }
@@ -444,6 +457,27 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
           Reactivate
         </button>
       )}
+      <Modal open={leaseOpen} onClose={() => !pending && setLeaseOpen(false)} eyebrow="Take out of service" title={driver.name}>
+        <form
+          className="dlg-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            toggle(false, leaseEnd);
+          }}>
+          <p className="tl-note">Escrow is held for {driver.name}. It is due back within 45 days of the day their lease ended (49 CFR 376.12(k)(6)).</p>
+          <Field label="Lease ended on" error={leaseError || undefined}>
+            <DateInput type="date" value={leaseEnd} onChange={(e) => setLeaseEnd(e.target.value)} />
+          </Field>
+          <div className="dlg-actions">
+            <button type="button" className="tl-btn" disabled={pending} onClick={() => setLeaseOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="tl-btn primary" disabled={pending} aria-busy={pending || undefined}>
+              {pending ? "Saving…" : "Deactivate"}
+            </button>
+          </div>
+        </form>
+      </Modal>
       <DriverDialog open={open} onClose={() => setOpen(false)} driver={driver} defaultArrangement={defaultArrangement} seesPay={seesPay} />
     </div>
   );

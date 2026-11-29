@@ -10,6 +10,7 @@ import { paidMethodLabel } from "@/lib/pay-method";
 import { computeStatement, lineKey, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
 import { DeductionLedger, FuelLedger, NetPay } from "./statement-fuel";
 import { missingRateText, type InterestLine } from "@/lib/escrow-interest";
+import { escrowReturnText, leaseEndText, type EscrowReturn } from "@/lib/lease-end";
 import { deductionKindLabel, deductionLines, NO_CHOICES, type DeductionChoices, type DeductionOption } from "@/lib/deductions";
 
 import { DateInput } from "./date-input";
@@ -192,6 +193,7 @@ export function SettlementEditor({
   fuelRefunds = [],
   openLegs = [],
   interest = { lines: [], missing: [] },
+  escrowBack = null,
   canEdit = true,
   who = "Accounting or Admin",
   workerType = "contractor",
@@ -220,6 +222,8 @@ export function SettlementEditor({
   openLegs?: { id: string; loadId: string; loadNumber: string | null; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string }[];
   /** Interest on the escrow held that this statement pays, and the quarters owed with no rate entered (settlements plan 3.2). */
   interest?: { lines: InterestLine[]; missing: string[] };
+  /** The driver is out of service: their escrow goes back, by when (settlements plan 3.3). */
+  escrowBack?: EscrowReturn | null;
   canEdit?: boolean;
   who?: string;
   /** W-2 or 1099, as the driver is classified now: a company driver's statement cannot come to nothing or less (settlements plan 2.1). */
@@ -639,6 +643,16 @@ export function SettlementEditor({
                     </li>
                   ))}
                 </ul>
+              ) : null}
+              {escrowHeldCents > 0 && escrowBack ? (
+                <p className={`tl-note${escrowBack.state === "ok" ? "" : " warn"} st-ded-note`}>
+                  {`${usd(escrowHeldCents / 100, 2)} of escrow ${escrowReturnText(escrowBack)}. `}
+                  {canEdit ? (
+                    <button type="button" className="tl-btn sm" onClick={() => setChoices((c) => ({ ...c, release: { amount: (escrowHeldCents / 100).toFixed(2), reason: escrowBack.endedOn ? leaseEndText(escrowBack.endedOn) : "Lease ended" } }))}>
+                      Release all escrow
+                    </button>
+                  ) : null}
+                </p>
               ) : null}
               {escrowHeldCents > 0 ? (
                 <div className="dlg-two st-ded-release">

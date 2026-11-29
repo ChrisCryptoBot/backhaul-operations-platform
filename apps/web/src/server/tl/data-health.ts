@@ -13,6 +13,7 @@ import { answerCache, clockBucket } from "./answer-cache";
 import { ALL_TIME_DAYS } from "./kpi";
 import { terminalSetSql } from "./terminal-sql";
 import { currentWorkspaceId } from "./workspace";
+import { escrowToReturn } from "./deductions";
 import { workspaceTimezone } from "./zone";
 
 /**
@@ -207,6 +208,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     // With payroll and not paid, whenever it was sent (Payroll plan Phase 4): a run payroll never answered is the point, so no date window.
     prisma.settlement.findMany({ where: { workspaceId, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { id: true, number: true, payrollSentAt: true, driver: { select: { name: true } } }, orderBy: [{ payrollSentAt: "asc" }, { id: "asc" }], take: MAX_MONEY_INVOICES })
   ]);
+  const escrow = await escrowToReturn(workspaceId, new Date());
   const truncated = invRows.length > MAX_MONEY_INVOICES || stRows.length > MAX_MONEY_INVOICES;
   const invs = invRows.slice(0, MAX_MONEY_INVOICES);
   const sts = stRows.slice(0, MAX_MONEY_INVOICES);
@@ -251,7 +253,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
   const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, // A relay leg paid on it counts as its load (settlements plan 2.5), once however many of its legs are here.
     loads: [...new Map([...s.loads, ...s.legs].map(({ load: l }) => [l.id, l])).values()].map((l) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
   const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null, ...(fuelNow.get(r.fuelTransactionId!) ?? {}) })));
-  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) } });
+  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) }, escrow: escrow.map((e) => ({ driverId: e.driverId, driver: e.driverName, heldCents: e.heldCents, back: e.back })) });
 }
 
 export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceId = currentWorkspaceId()): Promise<HealthRead> {

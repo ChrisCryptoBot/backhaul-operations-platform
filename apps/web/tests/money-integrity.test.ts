@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { checkLeaseEnd, escrowDueBy, escrowReturn } from "../src/lib/lease-end";
 import { decimalCents, expectedProjection, factorProblem, MONEY_CHECKS, MONEY_EXAMPLES, moneyIntegrity, type MoneyInput, type MoneyInvoice, type MoneyLoad } from "@/lib/money-integrity";
 import { projectToLoads } from "@/lib/invoice-records";
 
@@ -25,13 +26,22 @@ const inv = (o: Partial<MoneyInvoice> & { id: string }): MoneyInvoice => ({
   inQbo: true,
   ...o
 });
-const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] } };
+const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] }, escrow: [] };
 const run = (o: Partial<MoneyInput>) => moneyIntegrity({ ...base, ...o });
 const check = (o: Partial<MoneyInput>, key: string) => run(o).checks.find((c) => c.key === key)!;
 
+describe("the day a lease ended", () => {
+  it("is a real day that has come; escrow is due back 45 days after it", () => {
+    expect(escrowDueBy("2026-11-10")).toBe("2026-12-25");
+    expect(escrowDueBy("2027-12-31")).toBe("2028-02-14");
+    expect(checkLeaseEnd(" 2026-11-29 ", "2026-11-29")).toEqual({ ok: true, day: "2026-11-29" });
+    for (const bad of ["", null, undefined, "11/29/2026", "2026-02-30", "2026-11-30", "1999-12-31"]) expect(checkLeaseEnd(bad, "2026-11-29"), String(bad)).toMatchObject({ ok: false });
+  });
+});
+
 describe("money integrity", () => {
-  it("has the nine checks, in order, each with a label and a reason", () => {
-    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck"]);
+  it("has the ten checks, in order, each with a label and a reason", () => {
+    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck", "escrow_due_back"]);
     expect(run({}).checks.map((c) => c.key)).toEqual(MONEY_CHECKS.map((c) => c.key));
     expect(run({}).checks.every((c) => c.label && c.why)).toBe(true);
   });
@@ -167,5 +177,19 @@ describe("money integrity", () => {
     expect([c.checked, c.passed, c.failed]).toEqual([2, 1, 1]);
     expect(c.examples[0]).toMatchObject({ label: "ST-2", href: "/settlements/s2", detail: "Lee: with payroll 9 days with no word" });
     expect(check({ payroll: undefined }, "payroll_run_stuck").state).toBe("not_checked");
+  });
+
+  it("escrow_due_back: fails from ten days before it is due, after it, and while no lease end date is entered (settlements plan 3.3)", () => {
+    const e = (driver: string, endedOn: string | null) => ({ driverId: driver, driver, heldCents: 150000, back: escrowReturn(endedOn, "2026-11-29") });
+    const c = check({ escrow: [e("Ok", "2026-10-26"), e("Soon", "2026-10-25"), e("Today", "2026-10-15"), e("Late", "2026-10-13"), e("Unknown", null)] }, "escrow_due_back");
+    expect([c.checked, c.passed, c.failed]).toEqual([5, 1, 4]);
+    expect(c.examples.map((x) => [x.label, x.detail])).toEqual([
+      ["Soon", "$1,500.00 of escrow due back by Dec 9, 2026, in 10 days"],
+      ["Today", "$1,500.00 of escrow due back by Nov 29, 2026, today"],
+      ["Late", "$1,500.00 of escrow overdue: it was due back by Nov 27, 2026, 2 days ago"],
+      ["Unknown", "$1,500.00 of escrow due back, lease end date not entered"]
+    ]);
+    expect(c.examples[0]!.href).toBe("/drivers/Soon");
+    expect(check({ escrow: undefined }, "escrow_due_back").state).toBe("not_checked");
   });
 });

@@ -9,6 +9,7 @@ import { StartStatement } from "@/components/desk/settlement-forms";
 import { Card, PageHead, Stat } from "@/components/desk/ui";
 import { dayYear, shortDate, usd } from "@/lib/desk-format";
 import { asPage } from "@/lib/paging";
+import { escrowReturnText } from "@/lib/lease-end";
 import { statementPayBadge } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { periodPresets } from "@/lib/settlement";
@@ -91,7 +92,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
   const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => {
     // What else there is to know about this driver's row, on its one second line.
     const some = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
-    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.tonu, "TONU to decide", "TONUs to decide"), ...some(u.legsToDecide, "relay leg to decide", "relay legs to decide"), ...some(u.legsNeedRate, "leg needs a rate or miles", "legs need a rate or miles")];
+    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.tonu, "TONU to decide", "TONUs to decide"), ...some(u.legsToDecide, "relay leg to decide", "relay legs to decide"), ...some(u.legsNeedRate, "leg needs a rate or miles", "legs need a rate or miles"), ...(u.escrow ? [`${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}`] : [])];
     return {
     id: u.driverId,
     search: u.driverName,
@@ -107,7 +108,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
         <>
           {u.loads === 0 ? <span className="dim">—</span> : usd(u.amount, 2)}
           {notes.length > 0 ? (
-            <span className={`sub cut${u.paidShort > 0 ? " tone-neg" : ""}`} title={`${notes.join(". ")}.${u.tonu + u.legsToDecide > 0 ? " A TONU, or a leg of a load that was cancelled, is on no statement by itself: add the driver's share as an adjustment if one is owed." : ""}`}>
+            <span className={`sub cut${u.paidShort > 0 || u.escrow?.back.state === "late" ? " tone-neg" : ""}`} title={`${notes.join(". ")}.${u.tonu + u.legsToDecide > 0 ? " A TONU, or a leg of a load that was cancelled, is on no statement by itself: add the driver's share as an adjustment if one is owed." : ""}`}>
               {notes.join(" · ")}
             </span>
           ) : null}

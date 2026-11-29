@@ -1,4 +1,5 @@
 import { toCents } from "./form1099";
+import { escrowReturnText, type EscrowReturn } from "./lease-end";
 import { projectToLoads } from "./invoice-records";
 import { NO_WORD_DAYS } from "./statement-pay";
 
@@ -16,10 +17,11 @@ import { NO_WORD_DAYS } from "./statement-pay";
  *   qbo_mismatch          with QuickBooks connected, every invoice and credit memo made before the last finished sync: one not void is in QuickBooks, one voided before it is not.
  *                         What was changed inside QuickBooks is not compared (the desk keeps no copy of QuickBooks' side), nor are payments.
  *   payroll_run_stuck     every statement sent to payroll and not paid: payroll has said something about it within NO_WORD_DAYS (Payroll plan Phase 4).
+ *   escrow_due_back       every driver out of service whose escrow the fleet still holds: its return is more than ESCROW_SOON_DAYS away (45 days from the lease's end, 49 CFR 376.12(k)(6)).
  *   factor_mismatch       every invoice (not void) that has been with a factor: its factoring figures agree with each other, with its own state and with its loads.
  *                         The factor's own figures (its statement or status file) are applied, not kept, so they are not compared.
  */
-export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck";
+export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck" | "escrow_due_back";
 
 export type MoneyLoad = {
   loadId: string;
@@ -93,6 +95,8 @@ export type MoneyInput = {
   truncated: boolean;
   /** Statements sent to payroll and not paid (Payroll plan Phase 4), with the desk's clock; absent = not read. */
   payroll?: { now: number; sent: ReadonlyArray<{ id: string; number: string; driver: string; sentAt: number }> };
+  /** Drivers out of service with escrow still held (settlements plan 3.3); absent = not read. */
+  escrow?: ReadonlyArray<{ driverId: string; driver: string; heldCents: number; back: EscrowReturn }>;
 };
 
 export type MoneyExample = { id: string; label: string; detail: string; href: string };
@@ -126,6 +130,7 @@ export const MONEY_CHECKS: ReadonlyArray<{ key: MoneyCheckKey; label: string; wh
   { key: "qbo_mismatch", label: "QuickBooks holds what the desk holds", why: "An invoice the sync could not send, or a void it could not carry across, leaves the books and the desk apart.", limits: "Changes made inside QuickBooks, and payments, are not compared: the desk keeps no copy of QuickBooks' side." },
   { key: "factor_mismatch", label: "Factoring figures agree", why: "Advance, reserve, fee, release and chargeback drive the journal, the reconciliation and cash; figures that disagree book the wrong cash.", limits: "The factor's own figures (its statement or status file) are applied, not kept on the desk, so they are not compared." },
   { key: "payroll_run_stuck", label: "Payroll answers about every run", why: "A statement with payroll and no word for over a week may be a lost or cancelled run: the driver may be unpaid, and nothing else will say so.", limits: "Payroll's own records are not read; a run it cleared without telling the desk shows here until the status check finds it." },
+  { key: "escrow_due_back", label: "Escrow returned when a lease ends", why: "Escrow is the driver's money: it is due back within 45 days of the lease ending (49 CFR 376.12(k)(6)), with the interest it earned.", limits: "The lease end date is what a person typed; a lease that ended while the driver is still in service on the desk is not seen." },
 ];
 
 const META = new Map(MONEY_CHECKS.map((c) => [c.key, c]));
@@ -299,6 +304,20 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     payroll = t.out("payroll_run_stuck");
   }
 
-  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll];
+  let escrow: MoneyCheck;
+  if (!input.escrow) escrow = notChecked("escrow_due_back", "Escrow was not read.");
+  else {
+    const t = new Tally();
+    for (const e of input.escrow)
+      t.see(e.back.state === "ok", () => ({
+        id: e.driverId,
+        label: e.driver,
+        detail: `${usdCents(e.heldCents)} of escrow ${e.back.state === "late" ? `overdue: it ${escrowReturnText(e.back)}, ${-(e.back.daysLeft ?? 0)} ${e.back.daysLeft === -1 ? "day" : "days"} ago` : e.back.state === "soon" ? `${escrowReturnText(e.back)}, ${e.back.daysLeft === 0 ? "today" : `in ${e.back.daysLeft} ${e.back.daysLeft === 1 ? "day" : "days"}`}` : escrowReturnText(e.back)}`,
+        href: `/drivers/${e.driverId}`
+      }));
+    escrow = t.out("escrow_due_back");
+  }
+
+  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll, escrow];
   return { checks, failed: checks.reduce((s, c) => s + c.failed, 0), notChecked: checks.filter((c) => c.state === "not_checked").length, truncated: input.truncated };
 }

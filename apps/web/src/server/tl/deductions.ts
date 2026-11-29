@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { advanceLabel, deductionKindLabel, isDeductionKind, proposeAdvances, proposeDeductions, validateAdvance, validateDeduction, type AdvanceRecord, type AdvanceValues, type DeductionOption, type DeductionRule, type DeductionValues, type LedgerBalances } from "@/lib/deductions";
+import { escrowReturn, type EscrowReturn } from "@/lib/lease-end";
 import { workspaceTimezone } from "./zone";
 import { toCentralLocal } from "@/lib/zoned";
 import { usd } from "@/lib/desk-format";
@@ -51,18 +52,37 @@ export const toAdvance = (a: AdvanceRow): AdvanceRecord => ({ id: a.id, amountCe
 /** What a draft for this driver and period is offered, and the escrow held before it. Employees: nothing (rule E). */
 export async function draftDeductionOptions(db: Db, workspaceId: string, drafts: ReadonlyArray<{ driverId: string; start: string; end: string; workerType: string | null }>): Promise<Array<{ options: DeductionOption[]; escrowHeldCents: number }>> {
   const driverIds = [...new Set(drafts.filter((d) => d.workerType !== "employee").map((d) => d.driverId))];
-  const [rules, advances, balances] = await Promise.all([
+  const [rules, advances, balances, ended] = await Promise.all([
     driverIds.length === 0 ? Promise.resolve([] as RuleRow[]) : db.driverDeduction.findMany({ where: { workspaceId, driverId: { in: driverIds }, active: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     driverIds.length === 0 ? Promise.resolve([] as AdvanceRow[]) : db.driverAdvance.findMany({ where: { workspaceId, driverId: { in: driverIds }, active: true }, orderBy: [{ givenOn: "asc" }, { createdAt: "asc" }, { id: "asc" }] }),
-    ledgerBalances(db, workspaceId, driverIds)
+    ledgerBalances(db, workspaceId, driverIds),
+    driverIds.length === 0 ? Promise.resolve([]) : db.driver.findMany({ where: { workspaceId, id: { in: driverIds }, leaseEndedOn: { not: null } }, select: { id: true } })
   ]);
+  // A lease that has ended takes no more escrow (settlements plan 3.3): what is held goes back.
+  const closed = new Set(ended.map((d) => d.id));
   return drafts.map((d) => {
     if (d.workerType === "employee") return { options: [], escrowHeldCents: 0 };
     const b = balances.get(d.driverId) ?? { takenByRule: {}, escrowHeldCents: 0, owedByAdvance: {} };
     // Deductions first, then advance repayments, oldest advance first.
-    const options = [...proposeDeductions(rules.filter((r) => r.driverId === d.driverId).map(toRule), b, d.start, d.end), ...proposeAdvances(advances.filter((a) => a.driverId === d.driverId).map(toAdvance), b, d.end)];
+    const options = [...proposeDeductions(rules.filter((r) => r.driverId === d.driverId && !(r.kind === "escrow" && closed.has(d.driverId))).map(toRule), b, d.start, d.end), ...proposeAdvances(advances.filter((a) => a.driverId === d.driverId).map(toAdvance), b, d.end)];
     return { options, escrowHeldCents: b.escrowHeldCents };
   });
+}
+
+// ── Escrow to give back (settlements plan 3.3) ────────────────────────────────────────────────
+
+export type EscrowToReturn = { driverId: string; driverName: string; heldCents: number; back: EscrowReturn };
+
+/** The drivers out of service that the fleet still holds escrow for, and when each fund is due back; the soonest first, one with no lease end date before them all. */
+export async function escrowToReturn(workspaceId: string, now: Date, terminal: Terminals = null): Promise<EscrowToReturn[]> {
+  const drivers = await prisma.driver.findMany({ where: { workspaceId, active: false, ...terminalIn(terminal), ledger: { some: { kind: "escrow" } } }, select: { id: true, name: true, leaseEndedOn: true } });
+  if (drivers.length === 0) return [];
+  const [balances, tz] = await Promise.all([ledgerBalances(prisma, workspaceId, drivers.map((d) => d.id)), workspaceTimezone(workspaceId)]);
+  const today = toCentralLocal(now.getTime(), tz).slice(0, 10);
+  return drivers
+    .map((d): EscrowToReturn => ({ driverId: d.id, driverName: d.name, heldCents: balances.get(d.id)?.escrowHeldCents ?? 0, back: escrowReturn(ymd(d.leaseEndedOn), today) }))
+    .filter((d) => d.heldCents > 0)
+    .sort((a, b) => (a.back.dueBy ?? "").localeCompare(b.back.dueBy ?? "") || a.driverName.localeCompare(b.driverName));
 }
 
 // ── The driver page ───────────────────────────────────────────────────────────────────────────
