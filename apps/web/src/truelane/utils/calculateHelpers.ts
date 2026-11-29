@@ -1,4 +1,4 @@
-// VENDORED from TrueLane utils/calculateHelpers.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane utils/calculateHelpers.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Pure helpers and constants for the Rate Calculator (§8.1).
  * Shared by CalculateScreen and MetricsDisplay.

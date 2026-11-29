@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/contractorLoads.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/contractorLoads.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * A contractor's loads from a company's desk (finalization plan F2, sync plan Step 5c; Chris 2026-11-23). The desk sends `contractor: { gross, fee_pct }` only on a contractor's link
  * (an employee's load never carries it); the bridge pull stores it on the load (v62, local-only) with whether the link runs under the company's authority.

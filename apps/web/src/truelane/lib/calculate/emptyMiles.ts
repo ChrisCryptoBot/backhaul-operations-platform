@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/calculate/emptyMiles.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/calculate/emptyMiles.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Empty miles (pickup + return deadhead) on the Rate Calculator — pure state rules.
  *

@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/calculate/afterDelivery.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/calculate/afterDelivery.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * "After delivery" wording: one source for the Calculator's mileage-basis line, the trip screen's row and the wrap-up line.
  *

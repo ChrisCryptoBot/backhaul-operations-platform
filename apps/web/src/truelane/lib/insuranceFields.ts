@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/insuranceFields.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/insuranceFields.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Cost Profile insurance: one total, or five categories (math audit C2).
  *

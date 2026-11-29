@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/costProfileSnapshot.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/costProfileSnapshot.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Snapshot values frozen at load/decision time — pure helpers, no DB imports from domain.
  */

@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/eiaRegion.ts @ 377b2c37. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/eiaRegion.ts @ 2dd2c654. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Map a US address string to an EIA PADD region for on-highway fuel prices.
  * Prefer origin (where the trip starts / fuel often bought first); fall back to destination.
