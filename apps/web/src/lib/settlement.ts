@@ -391,7 +391,7 @@ export function statementFingerprint(st: Pick<Statement, "lines" | "adjustments"
   return [
     ...st.lines.map((l) => `L:${lineKey(l)}:${c(l.amount)}`),
     ...st.fuel.map((f) => `F:${f.id}:${c(f.amount)}`),
-    ...st.adjustments.map((a) => `A:${a.receiptId ?? a.label}:${c(a.amount)}`),
+    ...st.adjustments.map((a) => `A:${a.receiptId ?? a.fuelRefundId ?? a.label}:${c(a.amount)}`),
     ...(st.deductions ?? []).map((d) => `D:${d.kind}:${d.deductionId ?? d.advanceId ?? ""}:${c(d.amount)}`)
   ].join("|");
 }

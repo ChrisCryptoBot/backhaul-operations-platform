@@ -1,8 +1,8 @@
 import { inflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, test } from "vitest";
-import { buildStatementPdf, statementPdfModel, ytdFromRows, type StatementPdfData } from "../src/lib/statement-pdf";
-import { payNote } from "../src/lib/settlement";
+import { buildStatementPdf, statementPdfModel, ytdFromRows, ytdParts, type StatementPdfData } from "../src/lib/statement-pdf";
+import { payNote, ROW_SORT } from "../src/lib/settlement";
 
 /**
  * The driver statement PDF (docs/MONEY_PLAN.md, Wave 4 step 6, rule H): what it draws (the model) matches the statement page's figures and words, the year to date always adds back up, drafts and
@@ -70,6 +70,30 @@ async function drawnText(bytes: Uint8Array): Promise<string> {
   }
   return out.join("\n");
 }
+
+describe("the year to date (settlements plan 2.4)", () => {
+  test("every kind of statement row is in one of its parts, so the parts always come to net", () => {
+    for (const kind of Object.keys(ROW_SORT))
+      for (const cents of [12345, -6789]) {
+        const y = ytdFromRows(2026, 1, [{ kind, cents }]);
+        expect([kind, ytdParts(y), y.netCents]).toEqual([kind, cents, cents]);
+      }
+    expect(ytdFromRows(2026, 1, [{ kind: "load", cents: 100 }, { kind: "fuel_refund", cents: 40 }])).toMatchObject({ grossCents: 100, fuelRefundCents: 40, netCents: 140 });
+  });
+
+  test("the sheet's lines add up to its net pay, a fuel refund among them", () => {
+    const m = statementPdfModel({ ...base, ytd: ytdFromRows(2026, 1, [{ kind: "load", cents: 80000 }, { kind: "fuel", cents: -30000 }, { kind: "fuel_refund", cents: 30000 }, { kind: "reimbursement", cents: 4000 }]) });
+    const money = m.ytd.filter((r) => r.amount != null);
+    expect(money.map((r) => r.label)).toEqual(["Gross pay (loads and bonuses)", "Fuel card", "Receipts paid back", "Fuel card refunds", "Net pay"]);
+    expect(money.slice(0, -1).reduce((n, r) => n + r.amount!, 0)).toBe(money.at(-1)!.amount);
+  });
+
+  test("a load delivered at 10 p.m. Central on Sunday says Sunday, not UTC's Monday", () => {
+    const late = { ...base.statement, lines: [{ ...base.statement.lines[0]!, deliveredAt: "2026-11-09T04:00:00Z" }] };
+    expect(statementPdfModel({ ...base, statement: late, zone: "America/Chicago" }).sections[0]!.rows[0]!.detail).toContain("Delivered Nov 8, 2026");
+    expect(statementPdfModel({ ...base, statement: late, zone: "UTC" }).sections[0]!.rows[0]!.detail).toContain("Delivered Nov 9, 2026");
+  });
+});
 
 describe("what the statement PDF says", () => {
   test("every section with its total, the same bottom line and footnote as the statement page", () => {

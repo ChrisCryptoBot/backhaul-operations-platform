@@ -58,7 +58,8 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
     voidReason: s.voidReason,
     statement: s.statement,
     balances: { escrowHeldCents: b.escrowHeldCents, advanceOwedCents: Object.values(b.owedByAdvance).reduce((n, c) => n + c, 0), asOf: day(now.toISOString())! },
-    ytd
+    ytd,
+    zone
   };
 }
 

@@ -74,17 +74,17 @@ export function phoneRev(s: { status: string; finalizedAt: Date | null; voidedAt
   return [s.status, state, iso(s.finalizedAt), iso(s.voidedAt), iso(s.paidAt), s.paidMethod ?? "", s.total == null ? "" : s.total.toString()].join("|");
 }
 
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const day = (iso: string, zone: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: zone });
 
-/** A statement's lines in its own order. They add up to its total to the cent, or the statement is not sent. */
-export function payLines(st: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions">): PayLine[] {
+/** A statement's lines in its own order. They add up to its total to the cent, or the statement is not sent. A delivery is dated in the workspace's own zone, as the PDF is. */
+export function payLines(st: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions">, tz: string = DEFAULT_TZ): PayLine[] {
   const safe = driverSafeStatement(st);
   return statementRows(safe).map((r): PayLine => {
     const detail =
       r.kind === "load"
-        ? [r.deliveredAt ? `Delivered ${day(r.deliveredAt)}` : null, r.basis].filter(Boolean).join(" · ")
+        ? [r.deliveredAt ? `Delivered ${day(r.deliveredAt, tz)}` : null, r.basis].filter(Boolean).join(" · ")
         : r.kind === "fuel"
-          ? [r.basis ? day(`${r.basis}T00:00:00Z`) : null, r.gallons != null ? `${r.gallons} gal` : null].filter(Boolean).join(" · ")
+          ? [r.basis ? day(`${r.basis}T00:00:00Z`, "UTC") : null, r.gallons != null ? `${r.gallons} gal` : null].filter(Boolean).join(" · ")
           : r.kind in DEDUCTION_ROW_LABEL
             ? DEDUCTION_ROW_LABEL[r.kind as DeductionRowKind]
             : null;
@@ -127,7 +127,7 @@ export function toStatementRow(i: {
     period_start: i.s.start,
     period_end: i.s.end,
     total_cents: cents(i.s.statement.total),
-    lines: payLines(i.s.statement),
+    lines: payLines(i.s.statement, i.tz),
     finalized_at: i.s.finalizedAt,
     paid_on: state === "paid" && i.s.paidAt ? toCentralLocal(new Date(i.s.paidAt).getTime(), i.tz ?? DEFAULT_TZ).slice(0, 10) : null,
     paid_method: state === "paid" && i.s.paidMethod ? cut(paidMethodLabel(i.s.paidMethod), 40) : null,

@@ -167,6 +167,9 @@ export function StartStatement({ presets, initial, label = "Start a statement", 
 
 // ── The draft ──────────────────────────────────────────────────────────────────────────────────
 
+/** What a line with no pay yet is waiting on: an hourly one its hours, a relay leg its miles. */
+const needsWhat = (l: { payKind: string }) => (l.payKind === "hourly" ? "needs hours" : "needs miles");
+
 const BROKER: Record<string, string> = { paid: "Customer paid", paid_short: "Customer paid short", invoiced: "Invoice out", not_invoiced: "Not invoiced" };
 
 /** The draft: each load with what it pays, hours for hourly loads, adjustments, and the total as you type, with the same sums the server freezes. */
@@ -381,7 +384,7 @@ export function SettlementEditor({
                             <span className="dim">—</span>
                           )}
                         </td>
-                        <td className="num">{l.amount == null ? <span className="dim">needs hours</span> : usd(l.amount, 2)}</td>
+                        <td className="num">{l.amount == null ? <span className="dim">{needsWhat(l)}</span> : usd(l.amount, 2)}</td>
                       </tr>
                     );
                   })}
@@ -657,7 +660,7 @@ export function SettlementEditor({
                     {l.basis}
                     {l.milesGap ? <div className="rp-meta">{l.milesGap}</div> : null}
                   </td>
-                  <td className="num">{l.amount == null ? "needs hours" : usd(l.amount, 2)}</td>
+                  <td className="num">{l.amount == null ? needsWhat(l) : usd(l.amount, 2)}</td>
                 </tr>
               ))}
               <tr>

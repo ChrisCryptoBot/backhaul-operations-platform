@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { advanceLabel, CARRIED_METHOD, deductionLines, proposeAdvances, validateAdvance, type AdvanceRecord } from "../src/lib/deductions";
 import { buildJournal } from "../src/lib/journal";
-import { computeStatement, employeeBlockers, rowsTotalCents, statementRows, type SettlementLoad } from "../src/lib/settlement";
+import { computeStatement, employeeBlockers, rowsTotalCents, statementFingerprint, statementRows, type SettlementLoad } from "../src/lib/settlement";
 import { nonCashLabel, statementPayBadge } from "../src/lib/statement-pay";
 
 /** Settlements plan 2.1 and 2.2: statements that come to nothing or less. */
@@ -88,5 +88,12 @@ describe("the books", () => {
     expect(statementPayBadge({ paidAt: at, paidMethod: "carried_forward", payrollSentAt: null, payrollReference: null })).toMatchObject({ label: "Carried forward" });
     expect(statementPayBadge({ paidAt: at, paidMethod: "settled_zero", payrollSentAt: null, payrollReference: null })).toMatchObject({ label: "Settled ($0.00)" });
     expect(nonCashLabel("check")).toBeNull();
+  });
+});
+
+describe("two fuel refunds with the same words (settlements plan 2.4)", () => {
+  test("are told apart by the purchase, so swapping one for the other is seen", () => {
+    const st = (fuelId: string) => computeStatement({ loads: [load(100)], hours: {}, adjustments: [], fuelRefunds: [{ fuelId, label: "Fuel card refund, 2026-10-03", amount: 40 }] });
+    expect(statementFingerprint(st("f1"))).not.toBe(statementFingerprint(st("f2")));
   });
 });

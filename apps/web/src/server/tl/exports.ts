@@ -334,7 +334,8 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
             cut = true;
             break;
           }
-          lines.push([...head, "Adjustment", null, null, null, a.label, two(a.amount)]);
+          // Money back is named as what it is, as the frozen rows name it: an accountant importing the file must not book a receipt paid back as pay.
+          lines.push([...head, a.receiptId ? "Reimbursement" : a.fuelRefundId ? "Fuel card refund" : "Adjustment", null, null, null, a.label, two(a.amount)]);
         }
         if (cut) break;
         // Deductions, escrow and advances held are negative, an escrow release positive, as on the statement. The basis names the kind of deduction, or why escrow was released.

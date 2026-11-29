@@ -24,6 +24,9 @@ describe("a statement for the phone", () => {
     expect(row.lines.reduce((n, l) => n + l.amount_cents, 0)).toBe(25750);
     expect(row.lines[0]).toEqual({ kind: "load", label: "DM-1, Dallas, TX to Reno, NV", detail: "Delivered Nov 10 · $0.65 a mile × 400 mi", amount_cents: 26000, load_number: "DM-1" });
     expect(row.lines[1]!.detail).toBe(`Delivered Nov 10 · ${SHARE_OF_LOAD}`);
+    // Settlements plan 2.4: the day is the fleet's own. 10 p.m. Central on Nov 8 is Nov 9 in UTC; a fuel purchase's day is a calendar date and never moves.
+    const late = payLines({ lines: [line({ deliveredAt: "2026-11-09T04:00:00Z" })], fuel: [{ id: "f", on: "2026-11-09", location: null, gallons: null, pricePerGallon: null, discount: null, amount: 1, loadNumber: null }], adjustments: [], deductions: [] }, "America/Chicago");
+    expect(late.map((l) => l.detail)).toEqual([expect.stringContaining("Delivered Nov 8 "), "Nov 9"]);
     expect(JSON.stringify(row)).not.toMatch(/1,?150|25%|paid_short|brokerStatus/);
     expect(() => assertStatementSafe(row, [1150, 1.19])).not.toThrow();
   });
@@ -71,7 +74,7 @@ describe("balances", () => {
     advances: [{ label: "Advance of $500.00", owedCents: 20000 }, { label: "Cleared", owedCents: 0 }],
     options: [{ deductionId: "x", source: "rule", kind: "lease", label: "Truck lease", perStatementCents: 30000, proposedCents: 30000, goalCents: null, soFarCents: 0, note: null }, { deductionId: "y", source: "rule", kind: "eld", label: "ELD", perStatementCents: 1, proposedCents: 0, goalCents: 1, soFarCents: 1, note: null }],
     unsettled: { cents: 54000, loads: 2, unpriced: 1 },
-    ytd: { year: 2026, statements: 3, grossCents: 900000, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: 0, advancesRepaidCents: 0, escrowReleasedCents: 0, reimbursedCents: 0, netCents: 800000 }
+    ytd: { year: 2026, statements: 3, grossCents: 900000, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: 0, advancesRepaidCents: 0, escrowReleasedCents: 0, reimbursedCents: 0, fuelRefundCents: 0, netCents: 800000 }
   });
   test("what is owed, held and coming off; a cleared advance and a met cap are left out", () => {
     expect(b).toMatchObject({ escrow_cents: 50000, advances: [{ label: "Advance of $500.00", owed_cents: 20000 }], next_off: [{ label: "Truck lease", amount_cents: 30000 }], unsettled_cents: 54000, unsettled_loads: 2, unsettled_unpriced: 1, ytd: { year: 2026, statements: 3, pay_cents: 900000, net_cents: 800000 } });
