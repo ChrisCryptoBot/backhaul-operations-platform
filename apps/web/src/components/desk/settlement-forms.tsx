@@ -214,7 +214,7 @@ export function SettlementEditor({
   reimbursements?: { receiptId: string; label: string; amount: number }[];
   /** Fuel purchases the card voided after an earlier statement took them off: paid back on this one (settlements plan 1.3). */
   fuelRefunds?: { fuelId: string; label: string; amount: number }[];
-  /** Closed legs of theirs in the period that no statement prices by itself (settlements plan 2.5). */
+  /** Closed legs of theirs that no statement prices by itself (settlements plan 2.5). */
   openLegs?: { id: string; loadId: string; loadNumber: string | null; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string }[];
   canEdit?: boolean;
   who?: string;
@@ -423,7 +423,7 @@ export function SettlementEditor({
                           {l.basis}
                           {l.milesGap ? <div className="tl-sub">{l.milesGap}</div> : null}
                         </td>
-                        <td style={{ width: 130 }}>
+                        <td style={{ width: src.loadLegId ? 170 : 130 }}>
                           {l.payKind === "hourly" ? (
                             <label>
                               <span className="db-sr-only">Hours for {l.loadNumber}</span>
@@ -452,7 +452,7 @@ export function SettlementEditor({
           {openLegs.length > 0 ? (
             <section className="tl-card">
               <h2>{`Not on this statement · ${openLegs.length}`}</h2>
-              <p className="tl-note st-ded-note">Legs {driverName} drove in this period that the desk cannot price. Nothing is paid for them by itself: record the miles, or add what is owed as an adjustment.</p>
+              <p className="tl-note st-ded-note">Legs {driverName} drove that the desk cannot price. Nothing is paid for them by itself: record the miles, or add what is owed as an adjustment.</p>
               <table className="tl-table" aria-label="Legs not on this statement">
                 <thead>
                   <tr>
@@ -595,10 +595,10 @@ export function SettlementEditor({
                           <td>
                             {o.label}
                             <div className="tl-sub">
-                              {o.capToPay ? "Carried forward" : `${o.source === "advance" ? "Advance" : deductionKindLabel(o.kind)} · ${usd(o.perStatementCents / 100, 2)} a statement`}
+                              {o.capToPay ? o.note : `${o.source === "advance" ? "Advance" : deductionKindLabel(o.kind)} · ${usd(o.perStatementCents / 100, 2)} a statement`}
                               {o.source === "rule" && o.goalCents != null ? ` · ${o.kind === "escrow" ? "goal" : "cap"} ${usd(o.goalCents / 100, 2)}` : ""}
                             </div>
-                            {o.note ? <div className="tl-sub">{o.note}</div> : null}
+                            {o.note && !o.capToPay ? <div className="tl-sub">{o.note}</div> : null}
                           </td>
                           <td>{`${usd(o.soFarCents / 100, 2)} ${o.source === "advance" ? "owed" : o.kind === "escrow" ? "held" : "taken"}`}</td>
                           <td className="num">{skipped || takes === 0 ? <span className="dim">—</span> : usd(-takes, 2)}</td>

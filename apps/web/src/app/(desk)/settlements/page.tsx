@@ -27,7 +27,7 @@ const UNSETTLED: Column[] = [
   { key: "driver", label: "Driver", sticky: true, width: 200 },
   { key: "loads", label: "Loads", align: "num" },
   { key: "range", label: "Delivered" },
-  { key: "amount", label: "Comes to", align: "num", max: 340 },
+  { key: "amount", label: "Comes to", align: "num", max: 240 },
   { key: "act", label: "", align: "num" }
 ];
 const STATEMENTS: Column[] = [
@@ -36,7 +36,7 @@ const STATEMENTS: Column[] = [
   { key: "period", label: "Period" },
   { key: "loads", label: "Loads", align: "num", priority: 2 },
   { key: "total", label: "Total", align: "num" },
-  { key: "when", label: "When" }
+  { key: "when", label: "When", max: 250 }
 ];
 
 /** Drivers owed pay listed at a time. */
@@ -88,7 +88,11 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     return q ? `/settlements?${q}` : "/settlements";
   };
 
-  const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => ({
+  const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => {
+    // What else there is to know about this driver's row, on its one second line.
+    const some = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
+    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.tonu, "TONU to decide", "TONUs to decide"), ...some(u.legsToDecide, "relay leg to decide", "relay legs to decide"), ...some(u.legsNeedRate, "leg needs a rate or miles", "legs need a rate or miles")];
+    return {
     id: u.driverId,
     search: u.driverName,
     cells: {
@@ -102,25 +106,9 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
       amount: (
         <>
           {u.loads === 0 ? <span className="dim">—</span> : usd(u.amount, 2)}
-          {u.paidShort > 0 ? <span className="sub tone-neg">{u.paidShort} paid short by the customer</span> : null}
-          {u.tonu > 0 ? (
-            <span className="sub" title="Add the driver's share as an adjustment if one is owed">
-              {u.tonu} TONU {u.tonu === 1 ? "load is" : "loads are"} on no statement
-            </span>
-          ) : null}
-          {u.legsToDecide > 0 ? (
-            <span className="sub" title="The load was cancelled or became a TONU after they drove. Add their share as an adjustment if one is owed">
-              {u.legsToDecide} relay {u.legsToDecide === 1 ? "leg" : "legs"} to decide
-            </span>
-          ) : null}
-          {u.legsNeedRate > 0 ? (
-            <span className="sub" title="Open a statement for the period to record the miles, or add the pay as an adjustment">
-              {u.legsNeedRate} {u.legsNeedRate === 1 ? "leg needs" : "legs need"} a rate or miles
-            </span>
-          ) : null}
-          {u.hourlyWithoutHours > 0 ? (
-            <span className="sub">
-              + {u.hourlyWithoutHours} {u.hourlyWithoutHours === 1 ? "line needs" : "lines need"} hours or miles
+          {notes.length > 0 ? (
+            <span className={`sub cut${u.paidShort > 0 ? " tone-neg" : ""}`} title={`${notes.join(". ")}.${u.tonu + u.legsToDecide > 0 ? " A TONU, or a leg of a load that was cancelled, is on no statement by itself: add the driver's share as an adjustment if one is owed." : ""}`}>
+              {notes.join(" · ")}
             </span>
           ) : null}
         </>
@@ -130,7 +118,8 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
           <StartStatement presets={presets} initial={{ driverId: u.driverId, driverName: u.driverName, start: u.start || undefined, end: u.end || undefined }} label="Start statement" primary={false} />
         )
     }
-  }));
+    };
+  });
   const statementRow = (s: (typeof drafts)[number], when: React.ReactNode): Row => ({
     id: s.id,
     href: `/settlements/${s.id}`,
@@ -149,7 +138,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     return badge ? (
       <>
         <span className="t-st say" data-tone={badge.tone} title={badge.detail ?? undefined}>{badge.label}</span>
-        <span className="sub">{badge.detail}</span>
+        <span className="sub cut" title={badge.detail ?? undefined}>{badge.detail}</span>
       </>
     ) : (
       `Finalized ${dayYear(s.finalizedAt)}`

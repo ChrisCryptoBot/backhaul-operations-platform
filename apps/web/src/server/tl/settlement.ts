@@ -884,7 +884,7 @@ export type SettlementView = {
   reimbursements: Reimbursement[];
   /** Draft only: fuel purchases the card voided after an earlier statement took them off, paid back on this one (plan 1.3). */
   fuelRefunds: FuelRefund[];
-  /** Draft only: closed legs of this driver's in the period that the statement cannot price by itself (settlements plan 2.5). */
+  /** Draft only: closed legs of this driver's that no statement can price by itself (settlements plan 2.5): the last 120 days', and any in the period. */
   openLegs: OpenLeg[];
   /** The totals: live for a draft, as frozen for a final or void statement. */
   statement: Statement;
@@ -933,7 +933,9 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     const fuelPicked = typedFuelIds(s.fuelIds);
     const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements, fuelRefunds } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices) });
     const bounds = periodBounds(base.start, base.end, await workspaceTimezone(workspaceId));
-    const waiting = bounds ? await openLegs(workspaceId, { driverId: s.driverId, since: bounds.from, before: bounds.to }) : [];
+    // Theirs of the last 120 days (what the owed list counts) and any in the period, whatever the statement's own dates: the dates offered cover deliveries, and these are not deliveries.
+    const lately = new Date(Date.now() - TONU_DAYS * 86_400_000);
+    const waiting = await openLegs(workspaceId, { driverId: s.driverId, since: bounds && bounds.from < lately ? bounds.from : lately });
     return { ...base, status: "draft", openLegs: waiting, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];
@@ -1176,13 +1178,13 @@ export const TONU_DAYS = 120;
 export type OpenLeg = { id: string; driverId: string; driverName: string; loadId: string; loadNumber: string | null; kind: string; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string };
 
 /** The closed legs on no statement that cannot be priced by themselves (settlements plan 2.5), oldest first. They are listed, never paid by themselves. */
-async function openLegs(workspaceId: string, q: { driverId?: string; since: Date; before?: Date; terminal?: Terminals }): Promise<OpenLeg[]> {
+async function openLegs(workspaceId: string, q: { driverId?: string; since: Date; terminal?: Terminals }): Promise<OpenLeg[]> {
   const rows = await prisma.loadLeg.findMany({
     where: {
       workspaceId,
       status: "closed",
       driverId: q.driverId ?? { not: null },
-      endedAt: { gte: q.since, ...(q.before ? { lt: q.before } : {}) },
+      endedAt: { gte: q.since },
       settlementLeg: { is: null },
       load: { deletedAt: null, status: { not: "quote" } },
       OR: [{ kind: "haul", load: { status: { in: ["cancelled", "tonu"] } } }, { kind: "positioning", OR: [{ payKind: null }, { payRate: null }, { milesDriven: null }] }, { kind: "haul", load: { status: "completed" }, OR: [{ payKind: null }, { payRate: null }] }]

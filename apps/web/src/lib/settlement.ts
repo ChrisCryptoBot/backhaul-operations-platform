@@ -449,11 +449,12 @@ export function statementOf(lines: StatementLine[], adjustments: Adjustment[], f
 export const isNetPay = (st: Pick<Statement, "fuel" | "deductions">): boolean => st.fuel.length > 0 || st.deductions.length > 0;
 
 /**
- * The word over a statement's total: "Net pay" when something came off, "Total" when money paid back (a receipt, a fuel card refund) is in it, which is never pay, and "Gross pay"
- * otherwise. The page, the editor and the PDF ("Total to ...") say the same.
+ * The word over a statement's total: "Net pay" when something came off, "Total" when money paid back (a receipt, a fuel card refund) is in it, which is never pay, or when it
+ * comes to less than nothing, which is not pay either, and "Gross pay" otherwise. The page, the editor and the PDF ("Total to ...") say the same.
  */
-export function totalLabel(st: Pick<Statement, "fuel" | "deductions"> & { adjustments?: readonly Adjustment[] }): string {
+export function totalLabel(st: Pick<Statement, "fuel" | "deductions"> & { adjustments?: readonly Adjustment[]; total?: number }): string {
   if (isNetPay(st)) return "Net pay";
+  if (st.total != null && st.total < 0) return "Total";
   return (st.adjustments ?? []).some((a) => a.receiptId || a.fuelRefundId) ? "Total" : "Gross pay";
 }
 

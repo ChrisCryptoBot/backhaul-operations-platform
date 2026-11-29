@@ -64,6 +64,7 @@ describe("the statement shows its fuel, and the sheet prints it", () => {
 
   it("with no fuel and no deductions the sheet still says Gross pay and one total line", () => {
     expect(totalLabel(computeStatement({ loads: [load(1)], hours: {}, adjustments: [] }))).toBe("Gross pay");
+    expect(totalLabel(computeStatement({ loads: [load(1)], hours: {}, adjustments: [{ label: "Damage", amount: "-900" }] }))).toBe("Total");
     expect(totalLabel(computeStatement({ loads: [load(1)], hours: {}, adjustments: [], fuel: [fuel(1, 10)] }))).toBe("Net pay");
     expect(src("src/lib/settlement.ts")).toContain("st.fuel.length > 0 || st.deductions.length > 0");
     expect(src("src/components/desk/statement-fuel.tsx")).toContain("Total to ${driverName}");

@@ -156,10 +156,11 @@ describe("every money write path queues its event, inside its own transaction", 
     const text = src(file);
     const at = text.indexOf(fnStart);
     expect(at, `${file}: ${fnStart}`).toBeGreaterThan(-1);
-    const body = text.slice(at, at + 12_000);
+    // The function itself, to the brace that closes it: however long it is, and never into the next one.
+    const body = text.slice(at, at + text.slice(at).search(/\r?\n}\r?\n/));
     const c = body.indexOf(call);
     expect(c, `${fnStart} queues ${call}`).toBeGreaterThan(-1);
-    if (before) expect(c, `${call} comes before ${before} in ${fnStart}`).toBeLessThan(body.indexOf(before));
+    if (before) expect(c, `${call} comes before ${before} in ${fnStart}`).toBeLessThan(text.slice(at).indexOf(before));
   };
 
   test("the choke points", () => {
