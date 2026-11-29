@@ -118,7 +118,8 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
     // The frozen rows (Wave 4 step 1), never the statement's JSON: every kind of line the statement carries is booked.
     rows: s.lineRows.map((r) => ({ kind: r.kind, amount: cents(r.amount)! })),
     paidAt: s.paidAt,
-    paidMethod: s.paidMethod
+    paidMethod: s.paidMethod,
+    paidReference: s.paidReference
   }));
   const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, note: a.note }) }));
 

@@ -8,7 +8,8 @@ const GROUPS: Array<{ kind: SearchHit["kind"]; label: string }> = [
   { kind: "load", label: "Loads" },
   { kind: "driver", label: "Drivers" },
   { kind: "broker", label: "Customers" },
-  { kind: "city", label: "Cities" }
+  { kind: "city", label: "Cities" },
+  { kind: "statement", label: "Pay statements" }
 ];
 
 /** The header search. "/" focuses it from anywhere; arrows move, Enter opens, Esc closes. Results come from /search. */

@@ -8,7 +8,7 @@ import type { AuditSnapshot } from "@/lib/audit-diff";
 import { rateConTotal, type PayKind } from "@/lib/pay";
 import { milesGapSummary, type PayMilesBasis } from "@/lib/pay-arrangement";
 import { legPayEstimate, positioningPayEstimate } from "@/lib/relay";
-import { computeStatement, dallasDay, employeeBlockers, lineKey, linePay, percentBase, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type FuelRefund, type PercentChoices, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
+import { addDays, computeStatement, dallasDay, employeeBlockers, lineKey, linePay, percentBase, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type FuelRefund, type PercentChoices, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
 import { CARRIED_FORWARD, isNonCashMethod, nonCashLabel, payrollStateOf, SETTLED_ZERO } from "@/lib/statement-pay";
 import { advanceLabel, CARRIED_METHOD, DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
@@ -29,6 +29,7 @@ import { adjustmentText, isAdjustmentType } from "@/lib/adjustments";
 import { num, numOrNull } from "./convert";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
+import type { StatementFilter } from "@/lib/statement-filter";
 import { allowedFor } from "./scope";
 
 /**
@@ -238,10 +239,21 @@ export function splitHeld(loads: readonly SettlementLoad[], podHold: boolean, wo
 
 /** Loads and closed relay/positioning legs a driver completed between two carrier calendar dates that are not on a final statement. */
 export async function eligibleLoads(driverId: string, start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<SettlementLoad[]> {
-  const [tz, rules, driver] = await Promise.all([workspaceTimezone(workspaceId), payRules(workspaceId, db), db.driver.findFirst({ where: { id: driverId, workspaceId }, select: { percentCovers: true } })]);
+  return (await eligibleLoadsFor([driverId], start, end, workspaceId, db)).get(driverId) ?? [];
+}
+
+/**
+ * Settlements plan 5.3 (N-11): `eligibleLoads` for many drivers over one period, in a fixed number of queries whatever the number of drivers (the phone pay copy reads every linked driver each
+ * run). Each driver's list is exactly what `eligibleLoads` gives them: it is the one implementation.
+ */
+export async function eligibleLoadsFor(driverIds: readonly string[], start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<Map<string, SettlementLoad[]>> {
+  const out = new Map<string, SettlementLoad[]>(driverIds.map((d) => [d, []]));
+  if (driverIds.length === 0) return out;
+  const ids = [...new Set(driverIds)];
+  const [tz, rules, drivers] = await Promise.all([workspaceTimezone(workspaceId), payRules(workspaceId, db), db.driver.findMany({ where: { id: { in: ids }, workspaceId }, select: { id: true, percentCovers: true } })]);
   const { payMilesBasis } = rules;
   const bounds = periodBounds(start, end, tz);
-  if (!bounds) return [];
+  if (!bounds) return out;
   const [loads, legs] = await Promise.all([
     db.load.findMany({
       where: {
@@ -251,7 +263,7 @@ export async function eligibleLoads(driverId: string, start: string, end: string
         completedAt: { gte: bounds.from, lt: bounds.to },
         settlement: { is: null },
         legs: { none: { kind: "haul" } },
-        assignment: { is: { driverId, status: "completed" } }
+        assignment: { is: { driverId: { in: ids }, status: "completed" } }
       },
       include: { assignment: true, ...papersInclude },
       orderBy: [{ completedAt: "asc" }, { loadNumber: "asc" }]
@@ -259,7 +271,7 @@ export async function eligibleLoads(driverId: string, start: string, end: string
     db.loadLeg.findMany({
       where: {
         workspaceId,
-        driverId,
+        driverId: { in: ids },
         status: "closed",
         endedAt: { gte: bounds.from, lt: bounds.to },
         settlementLeg: { is: null },
@@ -276,11 +288,18 @@ export async function eligibleLoads(driverId: string, start: string, end: string
     db,
     [...new Set(legs.filter((l) => l.kind === "haul").map((l) => l.loadId))]
   );
-  const items: Array<{ at: number; num: string; sl: SettlementLoad }> = [
-    ...loads.map((l) => ({ at: l.completedAt?.getTime() ?? 0, num: l.loadNumber ?? "", sl: toSettlementLoad(l, payMilesBasis) })),
-    ...legs.map((lg) => ({ at: lg.endedAt?.getTime() ?? 0, num: `${lg.load.loadNumber ?? ""}:${String(lg.seq).padStart(4, "0")}`, sl: toSettlementLeg(lg, hauls.get(lg.loadId) ?? []) }))
-  ];
-  return withCharges(db, workspaceId, items.sort((a, b) => a.at - b.at || a.num.localeCompare(b.num)).map((x) => x.sl), driver?.percentCovers, rules.percentCovers);
+  const items = new Map<string, Array<{ at: number; num: string; sl: SettlementLoad }>>(ids.map((d) => [d, []]));
+  for (const l of loads) if (l.assignment) items.get(l.assignment.driverId)?.push({ at: l.completedAt?.getTime() ?? 0, num: l.loadNumber ?? "", sl: toSettlementLoad(l, payMilesBasis) });
+  for (const lg of legs) if (lg.driverId) items.get(lg.driverId)?.push({ at: lg.endedAt?.getTime() ?? 0, num: `${lg.load.loadNumber ?? ""}:${String(lg.seq).padStart(4, "0")}`, sl: toSettlementLeg(lg, hauls.get(lg.loadId) ?? []) });
+  // What each percent covers is read once for every driver's percent loads together.
+  const percentIds = [...new Set([...items.values()].flatMap((list) => list.filter((x) => x.sl.payKind === "percent").map((x) => x.sl.loadId)))];
+  const billed = percentIds.length > 0 ? await billedCharges(db, workspaceId, percentIds) : new Map<string, BilledCharge[]>();
+  const coversOf = new Map(drivers.map((d) => [d.id, d.percentCovers]));
+  for (const [driverId, list] of items) {
+    const sorted = list.sort((a, b) => a.at - b.at || a.num.localeCompare(b.num)).map((x) => x.sl);
+    out.set(driverId, await withCharges(db, workspaceId, sorted, coversOf.get(driverId), rules.percentCovers, billed));
+  }
+  return out;
 }
 
 /** The next statement number: a counter on the workspace, so a discarded draft's number is never given again and numbering does not read every statement. Inside the caller's transaction. */
@@ -319,10 +338,59 @@ const toFuelLine = (r: Prisma.FuelTransactionGetPayload<{ include: { load: { sel
   loadNumber: r.load?.loadNumber ?? null
 });
 
+/** A purchase this long before a run starts or after it ends still counts as that run's fuel (filling up before pickup, or after the drop). */
+const FUEL_PAD_MS = 12 * 3_600_000;
+
+type TruckRun = { driverId: string; driverName: string; vehicleId: string; from: number; to: number };
+
 /**
- * The fuel card purchases that could come off this driver's pay for the period: bought in it (on the workspace's calendar), on the truck the driver is assigned to or on a load the driver ran, and
- * not already deducted on another statement. Only settled purchases: a pending one may still change, and a declined or voided one was never charged. They are offered, never taken: a
- * dispatcher picks which come off. A company driver (W-2) is offered none (settlements plan 2.1, Q5): the fleet's fuel is never taken out of wages.
+ * Settlements plan 5.6: who had which truck when, for the period (padded a day each side): each load a driver ran on a truck (dispatched, or made, to delivered or cancelled; a run still open
+ * goes to now) and each relay leg (started to ended). Read for the given trucks, or for one driver's own runs.
+ */
+async function truckRuns(db: Db, workspaceId: string, bounds: { from: Date; to: Date }, by: { vehicleIds?: readonly string[]; driverId?: string }, now = Date.now()): Promise<TruckRun[]> {
+  if (by.vehicleIds && by.vehicleIds.length === 0) return [];
+  const lo = new Date(bounds.from.getTime() - 86_400_000);
+  const hi = new Date(bounds.to.getTime() + 86_400_000);
+  const [loads, legs] = await Promise.all([
+    db.load.findMany({
+      where: {
+        workspaceId,
+        deletedAt: null,
+        status: { not: "quote" },
+        vehicleId: by.vehicleIds ? { in: [...by.vehicleIds] } : { not: null },
+        assignment: by.driverId ? { is: { driverId: by.driverId } } : { isNot: null },
+        createdAt: { lt: hi },
+        OR: [{ completedAt: { gte: lo } }, { cancelledAt: { gte: lo } }, { completedAt: null, cancelledAt: null }]
+      },
+      select: { vehicleId: true, createdAt: true, completedAt: true, cancelledAt: true, assignment: { select: { driverId: true, dispatchedAt: true, driver: { select: { name: true } } } } }
+    }),
+    db.loadLeg.findMany({
+      where: { workspaceId, vehicleId: by.vehicleIds ? { in: [...by.vehicleIds] } : { not: null }, ...(by.driverId ? { driverId: by.driverId } : { driverId: { not: null } }), startedAt: { lt: hi }, OR: [{ endedAt: { gte: lo } }, { endedAt: null }] },
+      select: { vehicleId: true, driverId: true, startedAt: true, endedAt: true, driverName: true }
+    })
+  ]);
+  const out: TruckRun[] = [];
+  for (const l of loads) {
+    if (!l.vehicleId || !l.assignment) continue;
+    out.push({ driverId: l.assignment.driverId, driverName: l.assignment.driver.name, vehicleId: l.vehicleId, from: (l.assignment.dispatchedAt ?? l.createdAt).getTime(), to: (l.completedAt ?? l.cancelledAt)?.getTime() ?? now });
+  }
+  for (const g of legs) {
+    if (!g.vehicleId || !g.driverId || !g.startedAt) continue;
+    out.push({ driverId: g.driverId, driverName: g.driverName ?? "Another driver", vehicleId: g.vehicleId, from: g.startedAt.getTime(), to: g.endedAt?.getTime() ?? now });
+  }
+  return out;
+}
+
+const runCovers = (r: TruckRun, at: number) => at >= r.from - FUEL_PAD_MS && at <= r.to + FUEL_PAD_MS;
+
+/**
+ * The fuel card purchases that could come off this driver's pay for the period: bought in it (on the workspace's calendar), settled, and not already deducted on another statement. Only settled
+ * purchases: a pending one may still change, and a declined or voided one was never charged. They are offered, never taken: a dispatcher picks which come off. A company driver (W-2) is offered
+ * none (settlements plan 2.1, Q5): the fleet's fuel is never taken out of wages.
+ *
+ * Settlements plan 5.6: offered when it is tied to a load this driver ran (or a load they ran a relay leg of), or was bought on a truck while this driver had it (a run of theirs on that truck,
+ * give or take half a day), or is on the truck they have now and on nobody else's load. A purchase on a truck another driver also had then says so, so it is never taken off two drivers without
+ * someone seeing it.
  */
 export async function eligibleFuel(driverId: string, start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma, workerType?: WorkerType | null): Promise<FuelLine[]> {
   if ((workerType === undefined ? await resolvedWorkerType(workspaceId, driverId, db) : workerType) === "employee") return [];
@@ -330,12 +398,35 @@ export async function eligibleFuel(driverId: string, start: string, end: string,
   if (!bounds) return [];
   const driver = await db.driver.findFirst({ where: { id: driverId, workspaceId }, select: { assignedVehicleId: true } });
   if (!driver) return [];
-  const rows = await db.fuelTransaction.findMany({
-    where: { workspaceId, settlementId: null, status: "settled", postedAt: { gte: bounds.from, lt: bounds.to }, OR: [...(driver.assignedVehicleId ? [{ vehicleId: driver.assignedVehicleId }] : []), { load: { assignment: { is: { driverId } } } }] },
-    include: { load: { select: { loadNumber: true } } },
-    orderBy: [{ postedAt: "asc" }, { id: "asc" }]
-  });
-  return rows.map(toFuelLine);
+  const [mine, myLegs] = await Promise.all([
+    truckRuns(db, workspaceId, bounds, { driverId }),
+    db.loadLeg.findMany({ where: { workspaceId, driverId, startedAt: { lt: bounds.to }, OR: [{ endedAt: { gte: bounds.from } }, { endedAt: null }] }, select: { loadId: true } })
+  ]);
+  const trucks = [...new Set([...mine.map((r) => r.vehicleId), ...(driver.assignedVehicleId ? [driver.assignedVehicleId] : [])])];
+  const legLoads = new Set(myLegs.map((l) => l.loadId));
+  const [rows, everyone] = await Promise.all([
+    db.fuelTransaction.findMany({
+      where: { workspaceId, settlementId: null, status: "settled", postedAt: { gte: bounds.from, lt: bounds.to }, OR: [...(trucks.length > 0 ? [{ vehicleId: { in: trucks } }] : []), { load: { assignment: { is: { driverId } } } }, ...(legLoads.size > 0 ? [{ loadId: { in: [...legLoads] } }] : [])] },
+      include: { load: { select: { loadNumber: true, assignment: { select: { driverId: true } } } } },
+      orderBy: [{ postedAt: "asc" }, { id: "asc" }]
+    }),
+    truckRuns(db, workspaceId, bounds, { vehicleIds: trucks })
+  ]);
+  const others = everyone.filter((r) => r.driverId !== driverId);
+  const out: FuelLine[] = [];
+  for (const r of rows) {
+    const at = r.postedAt.getTime();
+    const loadDriver = r.load?.assignment?.driverId ?? null;
+    const onMyLoad = loadDriver === driverId || (r.loadId != null && legLoads.has(r.loadId));
+    // Tied to someone else's load (and not one this driver ran a leg of): it is theirs, wherever the truck was.
+    if (r.loadId != null && loadDriver != null && !onMyLoad) continue;
+    const whileMine = r.vehicleId != null && mine.some((m) => m.vehicleId === r.vehicleId && runCovers(m, at));
+    const onCurrent = r.vehicleId != null && r.vehicleId === driver.assignedVehicleId;
+    if (!onMyLoad && !whileMine && !onCurrent) continue;
+    const also = r.vehicleId == null ? [] : [...new Set(others.filter((o) => o.vehicleId === r.vehicleId && runCovers(o, at)).map((o) => o.driverName))];
+    out.push({ ...toFuelLine(r), ...(also.length > 0 ? { note: `${also.join(" and ")} also ran this truck then` } : {}) });
+  }
+  return out;
 }
 
 /**
@@ -394,6 +485,55 @@ export async function startSettlement(input: { driverId: string; start: string; 
     }
   }
   return { ok: false, error: "Could not number the statement. Try again." };
+}
+
+/** Settlements plan 5.1: at most this many drivers are started in one call; the page calls again with the next cursor until it is done, so a big fleet never times out one request. */
+export const START_ALL_CHUNK = 100;
+
+export type StartAllResult =
+  | { ok: true; started: Array<{ id: string; number: string; driverName: string }>; skipped: Array<{ driverName: string; why: string }>; next: number | null; total: number }
+  | { ok: false; error?: string; errors?: Record<string, string> };
+
+/**
+ * Settlements plan 5.1 (Q-C: start only): a draft for every driver in the person's terminals who delivered a load, or closed a relay or positioning leg, in the period and has it on no
+ * statement. Each is started exactly as one at a time is (`startSettlement`: the driver lock, one draft per stretch of dates, the terminal fence, its own audit entry), so a driver who already
+ * has a draft over these dates is skipped with that reason. Nothing is finalized here: a person opens and finalizes each one. Drivers are taken in name order, `cursor` drivers in, at most
+ * START_ALL_CHUNK at a time; the list does not move between calls, because a draft claims nothing.
+ */
+export async function startSettlementsFor(input: { start: string; end: string; cursor?: number }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<StartAllResult> {
+  const period = validatePeriod(input.start, input.end);
+  if (!period.ok) return { ok: false, errors: period.errors };
+  const al = await allowedFor(workspaceId, allowed);
+  const bounds = periodBounds(period.start, period.end, await workspaceTimezone(workspaceId));
+  if (!bounds) return { ok: false, errors: { start: "A real date." } };
+  const inScope = al == null ? {} : { terminal: terminalFilter(al) };
+  const [fromLoads, fromLegs] = await Promise.all([
+    prisma.assignment.findMany({
+      where: { status: "completed", driver: { workspaceId, ...inScope }, load: { workspaceId, deletedAt: null, status: "completed", completedAt: { gte: bounds.from, lt: bounds.to }, settlement: { is: null }, legs: { none: { kind: "haul" } } } },
+      select: { driverId: true },
+      distinct: ["driverId"]
+    }),
+    prisma.loadLeg.findMany({
+      where: { workspaceId, status: "closed", endedAt: { gte: bounds.from, lt: bounds.to }, settlementLeg: { is: null }, payKind: { not: null }, payRate: { not: null }, driverId: { not: null }, load: { deletedAt: null, status: { not: "quote" } } },
+      select: { driverId: true },
+      distinct: ["driverId"]
+    })
+  ]);
+  const ids = [...new Set([...fromLoads.map((a) => a.driverId), ...fromLegs.flatMap((l) => (l.driverId ? [l.driverId] : []))])];
+  const drivers = ids.length === 0 ? [] : await prisma.driver.findMany({ where: { id: { in: ids }, workspaceId, ...inScope }, select: { id: true, name: true }, orderBy: [{ name: "asc" }, { id: "asc" }] });
+  const from = Number.isInteger(input.cursor) && (input.cursor ?? 0) > 0 ? input.cursor! : 0;
+  const chunk = drivers.slice(from, from + START_ALL_CHUNK);
+  const started: Array<{ id: string; number: string; driverName: string }> = [];
+  const skipped: Array<{ driverName: string; why: string }> = [];
+  for (const d of chunk) {
+    const out = await startSettlement({ driverId: d.id, start: period.start, end: period.end }, now, workspaceId, al);
+    if (out.ok) {
+      const made = await prisma.settlement.findUnique({ where: { id: out.id }, select: { number: true } });
+      started.push({ id: out.id, number: made?.number ?? "", driverName: d.name });
+    } else skipped.push({ driverName: d.name, why: out.error ?? Object.values(out.errors ?? {})[0] ?? "It could not be started." });
+  }
+  const next = from + chunk.length;
+  return { ok: true, started, skipped, next: next < drivers.length ? next : null, total: drivers.length };
 }
 
 /** What there is to pay or settle for a driver besides delivered loads, in words; empty when there is nothing. */
@@ -485,7 +625,12 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
     interestOwed(db, s.workspaceId, [{ driverId: s.driverId, workerType }], now),
     loadsToAdjust(db, s.workspaceId, s.driverId, start, end)
   ]);
+  const [closed, tz] = await Promise.all([closedPeriods(db, s.workspaceId, [s.driverId], start, end), workspaceTimezone(s.workspaceId)]);
   const { pay: loads, held } = splitHeld(all, rules.podHold, workerType);
+  const late = loads.flatMap((l) => {
+    const by = l.deliveredAt ? closedBy(new Date(l.deliveredAt).getTime(), tz, closed.get(s.driverId)) : null;
+    return by ? [{ loadNumber: l.loadNumber, number: by.number }] : [];
+  });
   const percent = percentFor(loads, draft.percent);
   const interest = owed.get(s.driverId) ?? NO_INTEREST;
   const reimbursements = back.get(s.driverId)!;
@@ -494,7 +639,43 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
   const fuel = fuelOptions.filter((f) => picked.has(f.id));
   const choices = cleanChoices(draft.deductions ?? NO_CHOICES, ded!.options);
   const { lines: deductions, errors: deductionErrors } = deductionLines(ded!.options, choices, ded!.escrowHeldCents);
-  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, statement: computeStatement({ adjustmentLoads, percent, loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions: [...deductions, ...interest.lines], notes: interestNotes(interest), deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
+  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, statement: computeStatement({ adjustmentLoads, percent, loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions: [...deductions, ...interest.lines], notes: [...interestNotes(interest), ...(late.length > 0 ? [lateText(late)!] : [])], deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
+}
+
+/**
+ * Settlements plan 5.2 (N-18): per driver, the periods their final statements already covered (voided ones do not count), so an item delivered inside one (a delivery entered late, or
+ * backdated) can be called late, from a closed period. Only statements whose period ends on or after `since` are read.
+ */
+type ClosedPeriod = { start: string; end: string; number: string };
+async function closedPeriods(db: Db, workspaceId: string, driverIds: readonly string[], since: string, until?: string): Promise<Map<string, ClosedPeriod[]>> {
+  const out = new Map<string, ClosedPeriod[]>();
+  if (driverIds.length === 0) return out;
+  const rows = await db.settlement.findMany({
+    where: { workspaceId, status: "final", driverId: { in: [...driverIds] }, periodEnd: { gte: new Date(`${since}T00:00:00Z`) }, ...(until ? { periodStart: { lte: new Date(`${until}T00:00:00Z`) } } : {}) },
+    select: { driverId: true, number: true, periodStart: true, periodEnd: true },
+    orderBy: [{ periodStart: "asc" }, { id: "asc" }]
+  });
+  for (const r of rows) {
+    const list = out.get(r.driverId) ?? [];
+    list.push({ start: ymd(r.periodStart), end: ymd(r.periodEnd), number: r.number });
+    out.set(r.driverId, list);
+  }
+  return out;
+}
+
+/** The final statement whose period holds this delivery, on the workspace's calendar, if any. */
+const closedBy = (at: number, tz: string, periods: readonly ClosedPeriod[] | undefined): ClosedPeriod | null => {
+  if (!periods || periods.length === 0) return null;
+  const day = dallasDay(at, tz);
+  return periods.find((p) => p.start <= day && day <= p.end) ?? null;
+};
+
+/** The caution on a draft carrying items delivered inside a period a final statement already covered. */
+export function lateText(late: ReadonlyArray<{ loadNumber: string | null; number: string }>): string | null {
+  if (late.length === 0) return null;
+  const numbers = [...new Set(late.map((l) => l.number))];
+  const which = late.map((l) => l.loadNumber ?? "a load").slice(0, 3).join(", ");
+  return `Late, from a closed period: ${which}${late.length > 3 ? ` and ${late.length - 3} more` : ""} ${late.length === 1 ? "was" : "were"} delivered inside the period ${numbers.join(", ")} already settled. Check ${late.length === 1 ? "it was" : "they were"} not paid there some other way.`;
 }
 
 /** Keep what has been typed. Hours and lines can be saved unfinished; only what is plainly wrong (a bad number) is refused. */
@@ -878,10 +1059,11 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   if (pState === "sent") return { ok: false, error: `${s.number} was sent to payroll, so the driver is being paid on it there.` };
   const done = await prisma.$transaction(async (tx) => {
     const outside = input.method === PAID_OUTSIDE_PAYROLL;
-    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, paidAt: null }, data: { paidAt: new Date(`${input.paidOn}T17:00:00Z`), paidMethod: input.method, ...(outside ? { payrollReference: reference } : {}) } });
+    // Settlements plan 5.4: a check number or transfer reference is kept on the statement (paidReference); a payroll run's stays in payrollReference, which the poll reads.
+    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, paidAt: null }, data: { paidAt: new Date(`${input.paidOn}T17:00:00Z`), paidMethod: input.method, ...(outside ? { payrollReference: reference } : { paidReference: reference || null }) } });
     if (out.count !== 1) return false;
-    const how = outside ? `through payroll (run ${reference})` : `by ${input.method}`;
-    await recordAudit({ entity: "settlement", action: "statement_paid", summary: `${s.number} paid to ${s.driver.name} ${how} on ${input.paidOn}: ${money(numOrNull(s.total) ?? 0)}`, before: { Paid: null }, after: { Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(outside ? { Reference: reference } : {}), Total: money(numOrNull(s.total) ?? 0) }, at: now, workspaceId }, tx);
+    const how = outside ? `through payroll (run ${reference})` : `by ${input.method}${reference ? ` (${reference})` : ""}`;
+    await recordAudit({ entity: "settlement", action: "statement_paid", summary: `${s.number} paid to ${s.driver.name} ${how} on ${input.paidOn}: ${money(numOrNull(s.total) ?? 0)}`, before: { Paid: null }, after: { Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(numOrNull(s.total) ?? 0) }, at: now, workspaceId }, tx);
     return true;
   });
   if (!done) return { ok: false, error: `${s.number} was just paid or sent to payroll by someone else. Reload it.` };
@@ -946,7 +1128,7 @@ export async function markPaidBatch(statementIds: string[], input: { paidOn: str
   const done = await prisma.$transaction(async (tx) => {
     const out = await tx.settlement.updateMany({
       where: { id: { in: ids }, workspaceId, status: "final", payrollSentAt: null, paidAt: null },
-      data: { paidAt: paidDay, paidMethod: input.method, ...(outside ? { payrollReference: reference } : {}) }
+      data: { paidAt: paidDay, paidMethod: input.method, ...(outside ? { payrollReference: reference } : { paidReference: reference || null }) }
     });
     if (out.count !== ids.length) throw new PaidAlready();
     for (const s of rows) {
@@ -1045,6 +1227,8 @@ export type SettlementView = {
   paidMethod: string | null;
   payrollSentAt: string | null;
   payrollReference: string | null;
+  /** The check number or transfer reference it was paid with outside payroll (settlements plan 5.4). */
+  paidReference: string | null;
   /** When payroll last refused it (the phone then says "Payment delayed"); cleared when it is sent again. */
   payrollRejectedAt: string | null;
   /** W-2 or 1099: frozen on a finalized statement; a draft (or a statement from before that column) shows the driver's resolved pay arrangement. */
@@ -1072,6 +1256,7 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     paidMethod: s.paidMethod,
     payrollSentAt: s.payrollSentAt?.toISOString() ?? null,
     payrollReference: s.payrollReference,
+    paidReference: s.paidReference,
     payrollRejectedAt: s.payrollRejectedAt?.toISOString() ?? null,
     workerType: (s.workerType === "employee" || s.workerType === "contractor" ? s.workerType : ((await resolvedWorkerType(workspaceId, s.driverId)) ?? "employee")) as "employee" | "contractor",
     tinOverride: s.tinOverrideAt ? { at: s.tinOverrideAt.toISOString(), by: s.tinOverrideBy, reason: s.tinOverrideReason } : null,
@@ -1116,6 +1301,7 @@ export type SettlementRow = {
   paidMethod: string | null;
   payrollSentAt: Date | null;
   payrollReference: string | null;
+  paidReference: string | null;
   voidedAt: Date | null;
   voidReason: string | null;
   createdAt: Date;
@@ -1269,6 +1455,7 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
       paidMethod: s.paidMethod,
       payrollSentAt: s.payrollSentAt,
       payrollReference: s.payrollReference,
+      paidReference: s.paidReference,
       voidedAt: s.voidedAt,
       voidReason: s.voidReason,
       createdAt: s.createdAt
@@ -1286,13 +1473,40 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
 }
 
 /** Statements, newest first, a page at a time (a big fleet settles every driver every week). */
-export async function listSettlements(workspaceId = currentWorkspaceId(), opts: { skip?: number; take?: number; status?: string; driverId?: string; terminal?: Terminals } = {}): Promise<SettlementRow[]> {
+/**
+ * Settlements plan 5.2 and 5.5: a statement filter as a where clause. The search matches the statement number or the driver's name (ignoring case); the period is when it was finalized,
+ * midnight to midnight on the workspace's calendar; "unpaid" is final, not paid and not with payroll (what /payroll calls unsent), "paid" is any way of being paid.
+ */
+export async function statementFilterWhere(workspaceId: string, f: StatementFilter | null | undefined): Promise<Prisma.SettlementWhereInput> {
+  if (!f) return {};
+  const and: Prisma.SettlementWhereInput[] = [];
+  if (f.q) and.push({ OR: [{ number: { contains: f.q, mode: "insensitive" } }, { driver: { name: { contains: f.q, mode: "insensitive" } } }] });
+  if (f.from || f.to) {
+    const tz = await workspaceTimezone(workspaceId);
+    const lo = f.from ? periodBounds(f.from, f.from, tz)?.from : undefined;
+    const hi = f.to ? periodBounds(f.to, f.to, tz)?.to : undefined;
+    and.push({ finalizedAt: { ...(lo ? { gte: lo } : {}), ...(hi ? { lt: hi } : {}), not: null } });
+  }
+  if (f.tab === "unpaid") and.push({ status: "final", paidAt: null, payrollSentAt: null });
+  else if (f.tab === "paid") and.push({ status: "final", paidAt: { not: null } });
+  return and.length > 0 ? { AND: and } : {};
+}
+
+/** How many statements a filtered list holds (its pager). */
+export async function countSettlements(workspaceId = currentWorkspaceId(), opts: { status?: string; terminal?: Terminals; filter?: StatementFilter | null } = {}): Promise<{ count: number; total: number }> {
+  const where: Prisma.SettlementWhereInput = { workspaceId, ...(opts.status ? { status: opts.status } : {}), ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}), ...(await statementFilterWhere(workspaceId, opts.filter)) };
+  const got = await prisma.settlement.aggregate({ where, _count: { _all: true }, _sum: { total: true } });
+  return { count: got._count._all, total: numOrNull(got._sum.total) ?? 0 };
+}
+
+export async function listSettlements(workspaceId = currentWorkspaceId(), opts: { skip?: number; take?: number; status?: string; driverId?: string; terminal?: Terminals; filter?: StatementFilter | null } = {}): Promise<SettlementRow[]> {
   const rows = await prisma.settlement.findMany({
     where: {
       workspaceId,
       ...(opts.status ? { status: opts.status } : {}),
       ...(opts.driverId ? { driverId: opts.driverId } : {}),
-      ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {})
+      ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}),
+      ...(await statementFilterWhere(workspaceId, opts.filter))
     },
     include: { driver: true },
     orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -1324,6 +1538,10 @@ export type Unsettled = {
   toDecide: number;
   /** Loads of theirs held for a proof of delivery: not in the count or the amount (settlements plan 4.6). */
   held: number;
+  /** Settlements plan 5.2: items older than the 92 days the offered period can hold (they wait for the next statement), and the oldest of them; items inside a period already settled. */
+  older: number;
+  olderFrom: Date | null;
+  late: number;
   /** They are out of service and the fleet still holds their escrow: how much, and when it is due back (settlements plan 3.3). */
   escrow: { heldCents: number; back: EscrowReturn; interest: boolean } | null;
   oldest: Date;
@@ -1447,6 +1665,10 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
   const covers = new Map(owns.map((d) => [d.id, resolveCovers(d.percentCovers, rules.percentCovers)]));
   const covering = [...byDriver].flatMap(([id, g]) => ((covers.get(id)?.length ?? 0) > 0 ? g.loads.filter((l) => l.payKind === "percent").map((l) => l.loadId) : []));
   const billed = await billedCharges(prisma, workspaceId, [...new Set(covering)]);
+  // Settlements plan 5.2: the periods already settled for these drivers, from the oldest item waiting, so an item inside one is called late.
+  let oldestItem: Date | null = null;
+  for (const g of byDriver.values()) for (const l of g.loads) if (!oldestItem || l.completedAt < oldestItem) oldestItem = l.completedAt;
+  const closed = oldestItem ? await closedPeriods(prisma, workspaceId, driverIds, addDays(dallasDay(oldestItem.getTime(), tz), -1)) : new Map<string, ClosedPeriod[]>();
   const out: Unsettled[] = [];
   for (const [driverId, g] of byDriver) {
     const employee = types.get(driverId) === "employee";
@@ -1454,7 +1676,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     if (held.length > 0) g.loads = g.loads.filter((l) => !held.includes(l));
     const kinds: CoverKind[] = covers.get(driverId) ?? [];
     if (g.loads.length === 0) {
-      out.push({ driverId, driverName: g.name, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: held.length, oldest: now, newest: now, start: "", end: "" });
+      out.push({ driverId, driverName: g.name, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: held.length, older: 0, olderFrom: null, late: 0, oldest: now, newest: now, start: "", end: "" });
       continue;
     }
     const period = periodCovering(g.loads.map((l) => l.completedAt), tz);
@@ -1462,17 +1684,20 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     // The period offered may be the latest stretch of a long backlog; the amount is for the items that stretch holds, so what the row says is what the statement will pay.
     const bounds = getBounds(period.start, period.end);
     const inPeriod = bounds ? g.loads.filter((l) => l.completedAt >= bounds.from && l.completedAt < bounds.to) : g.loads;
+    const before = bounds ? g.loads.filter((l) => l.completedAt < bounds.from) : [];
+    const olderFrom = before.length > 0 ? before.reduce((m, l) => (l.completedAt < m ? l.completedAt : m), before[0]!.completedAt) : null;
+    const lateHere = inPeriod.filter((l) => closedBy(l.completedAt.getTime(), tz, closed.get(driverId)) != null).length;
     const lines = inPeriod.map((l) => linePay(l.payKind as PayKind, l.payRate, l.loadedMiles, employee ? null : hoursFromEstimate(l.payKind, l.payRate, l.payEstimate), percentBase({ rateConTotal: rateConTotal(l.quotedRevenue, l.fuelSurcharge ?? 0), charges: billed.get(l.loadId) }, kinds), l.legMiles, l.isLeg));
     const sorted = inPeriod.map((l) => l.completedAt).sort((a, b) => a.getTime() - b.getTime());
     const cents = lines.reduce((sum, amount) => sum.plus(amount ?? 0), new Prisma.Decimal(0));
     out.push({
       driverId, driverName: g.name, loads: inPeriod.length, amount: cents.toNumber(), hourlyWithoutHours: lines.filter((amount) => amount == null).length, paidShort: inPeriod.filter((l) => l.short).length,
-      ...counts(driverId), held: held.length, oldest: sorted[0]!, newest: sorted[sorted.length - 1]!, start: period.start, end: period.end
+      ...counts(driverId), held: held.length, older: before.length, olderFrom, late: lateHere, oldest: sorted[0]!, newest: sorted[sorted.length - 1]!, start: period.start, end: period.end
     });
   }
   // A driver with only something to decide, or escrow to give back, still shows, so it is seen.
   const alone = new Map<string, string>([...waiting.map((i): [string, string] => [i.driverId, i.driverName]), ...toReturn.map((e): [string, string] => [e.driverId, e.driverName])]);
-  for (const [driverId, driverName] of alone) if (!byDriver.has(driverId)) out.push({ driverId, driverName, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: 0, oldest: now, newest: now, start: "", end: "" });
+  for (const [driverId, driverName] of alone) if (!byDriver.has(driverId)) out.push({ driverId, driverName, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: 0, older: 0, olderFrom: null, late: 0, oldest: now, newest: now, start: "", end: "" });
   return out.sort((a, b) => a.driverName.localeCompare(b.driverName));
 }
 

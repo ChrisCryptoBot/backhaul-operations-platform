@@ -17,11 +17,12 @@ import { NO_WORD_DAYS } from "./statement-pay";
  *   qbo_mismatch          with QuickBooks connected, every invoice and credit memo made before the last finished sync: one not void is in QuickBooks, one voided before it is not.
  *                         What was changed inside QuickBooks is not compared (the desk keeps no copy of QuickBooks' side), nor are payments.
  *   payroll_run_stuck     every statement sent to payroll and not paid: payroll has said something about it within NO_WORD_DAYS (Payroll plan Phase 4).
+ *   phone_pay_not_delivered  every statement the phone bridge refused: none is waiting (settlements plan 5.3, N-30). Cleared by the next upload that goes through.
  *   escrow_due_back       every driver out of service whose escrow the fleet still holds: its return is more than ESCROW_SOON_DAYS away (45 days from the lease's end, 49 CFR 376.12(k)(6)).
  *   factor_mismatch       every invoice (not void) that has been with a factor: its factoring figures agree with each other, with its own state and with its loads.
  *                         The factor's own figures (its statement or status file) are applied, not kept, so they are not compared.
  */
-export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck" | "escrow_due_back";
+export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck" | "escrow_due_back" | "phone_pay_not_delivered";
 
 export type MoneyLoad = {
   loadId: string;
@@ -97,6 +98,8 @@ export type MoneyInput = {
   payroll?: { now: number; sent: ReadonlyArray<{ id: string; number: string; driver: string; sentAt: number }> };
   /** Drivers out of service with escrow still held (settlements plan 3.3); absent = not read. */
   escrow?: ReadonlyArray<{ driverId: string; driver: string; heldCents: number; back: EscrowReturn; /** Interest on it is still owed. */ interest?: boolean }>;
+  /** Statements the phone bridge refused, with when and why (settlements plan 5.3); absent = not read. */
+  phone?: ReadonlyArray<{ id: string; number: string; driver: string; refusedAt: number; reason: string | null }>;
 };
 
 export type MoneyExample = { id: string; label: string; detail: string; href: string };
@@ -131,6 +134,7 @@ export const MONEY_CHECKS: ReadonlyArray<{ key: MoneyCheckKey; label: string; wh
   { key: "factor_mismatch", label: "Factoring figures agree", why: "Advance, reserve, fee, release and chargeback drive the journal, the reconciliation and cash; figures that disagree book the wrong cash.", limits: "The factor's own figures (its statement or status file) are applied, not kept on the desk, so they are not compared." },
   { key: "payroll_run_stuck", label: "Payroll answers about every run", why: "A statement with payroll and no word for over a week may be a lost or cancelled run: the driver may be unpaid, and nothing else will say so.", limits: "Payroll's own records are not read; a run it cleared without telling the desk shows here until the status check finds it." },
   { key: "escrow_due_back", label: "Escrow returned when a lease ends", why: "Escrow is the driver's money: it is due back within 45 days of the lease ending (49 CFR 376.12(k)(6)), with the interest it earned.", limits: "The lease end date is what a person typed; a lease that ended while the driver is still in service on the desk is not seen." },
+  { key: "phone_pay_not_delivered", label: "Every statement reached the driver's phone", why: "A statement the phone bridge refused is not on the driver's phone; the desk tries it again every few minutes, and nothing else says so.", limits: "Only drivers with a phone link (or one that ended in the last 60 days) are sent statements; the rest are not counted." },
 ];
 
 const META = new Map(MONEY_CHECKS.map((c) => [c.key, c]));
@@ -318,6 +322,14 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     escrow = t.out("escrow_due_back");
   }
 
-  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll, escrow];
+  let phone: MoneyCheck;
+  if (!input.phone) phone = notChecked("phone_pay_not_delivered", "Phone statements were not read.");
+  else {
+    const t = new Tally();
+    for (const p of input.phone) t.see(false, () => ({ id: p.id, label: p.number, detail: `${p.driver}: the phone bridge refused it${p.reason ? ` (${p.reason})` : ""}`, href: `/settlements/${p.id}` }));
+    phone = t.out("phone_pay_not_delivered");
+  }
+
+  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll, escrow, phone];
   return { checks, failed: checks.reduce((s, c) => s + c.failed, 0), notChecked: checks.filter((c) => c.state === "not_checked").length, truncated: input.truncated };
 }

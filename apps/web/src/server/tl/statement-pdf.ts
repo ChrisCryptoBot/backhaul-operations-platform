@@ -18,6 +18,31 @@ import { workspaceTimezone } from "./zone";
  */
 const cents = (d: Prisma.Decimal) => new Prisma.Decimal(d).times(100).toDecimalPlaces(0).toNumber();
 
+/**
+ * Settlements plan 5.3 (N-11): the year to date through `upTo` for many drivers at once, in two queries whatever their number (the phone pay copy). Each driver's is exactly `statementYtd`'s.
+ */
+export async function statementYtdFor(driverIds: readonly string[], upTo: Date, workspaceId: string, zone: string): Promise<Map<string, StatementYtd | null>> {
+  const out = new Map<string, StatementYtd | null>(driverIds.map((d) => [d, null]));
+  if (driverIds.length === 0) return out;
+  const year = centralParts(upTo.getTime(), zone).y;
+  const from = new Date(centralMidnight(year, 0, 1, zone));
+  const finals = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: [...new Set(driverIds)] }, status: "final", finalizedAt: { gte: from, lte: upTo } }, select: { id: true, driverId: true } });
+  if (finals.length === 0) return out;
+  const rows = await prisma.settlementLine.findMany({ where: { workspaceId, settlementId: { in: finals.map((f) => f.id) } }, select: { settlementId: true, kind: true, amount: true, adjustmentType: true } });
+  const driverOf = new Map(finals.map((f) => [f.id, f.driverId]));
+  const byDriver = new Map<string, Array<{ kind: string; cents: number; adjustmentType: string | null }>>();
+  const count = new Map<string, number>();
+  for (const f of finals) count.set(f.driverId, (count.get(f.driverId) ?? 0) + 1);
+  for (const r of rows) {
+    const d = driverOf.get(r.settlementId)!;
+    const list = byDriver.get(d) ?? [];
+    list.push({ kind: r.kind, cents: cents(r.amount), adjustmentType: r.adjustmentType });
+    byDriver.set(d, list);
+  }
+  for (const [d, n] of count) out.set(d, ytdFromRows(year, n, byDriver.get(d) ?? []));
+  return out;
+}
+
 /** The year to date through `upTo` (a final statement's own finalize time; for a draft or a void one, now). Void and draft statements never count. */
 export async function statementYtd(driverId: string, upTo: Date, workspaceId: string, zone: string): Promise<StatementYtd | null> {
   const year = centralParts(upTo.getTime(), zone).y;
@@ -40,8 +65,9 @@ export async function statementBalances(s: Pick<SettlementView, "status" | "fina
   return { escrowHeldCents: escrow?.afterCents ?? b.escrowHeldCents, advanceOwedCents: Object.values(b.owedByAdvance).reduce((n, c) => n + c, 0), at, escrow };
 }
 
-export async function statementPdfData(id: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null, now = new Date()): Promise<StatementPdfData | null> {
-  const s = await getSettlement(id, workspaceId, terminal);
+/** `view`: the statement already read (the phone pay copy has it), so it is not read twice (settlements plan 5.3). */
+export async function statementPdfData(id: string, workspaceId = currentWorkspaceId(), terminal: Terminals = null, now = new Date(), view?: SettlementView | null): Promise<StatementPdfData | null> {
+  const s = view && view.id === id ? view : await getSettlement(id, workspaceId, terminal);
   if (!s) return null;
   const zone = await workspaceTimezone(workspaceId);
   const day = (iso: string | null) => (iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: zone }).format(new Date(iso)) : null);
@@ -50,7 +76,7 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const settled = nonCashLabel(s.paidMethod);
   const payoutText = s.paidAt
-    ? settled ? `${settled} ${day(s.paidAt)}${s.paidMethod === CARRIED_FORWARD ? ", taken back on later statements" : ""}` : `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
+    ? settled ? `${settled} ${day(s.paidAt)}${s.paidMethod === CARRIED_FORWARD ? ", taken back on later statements" : ""}` : `Paid ${day(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : s.paidReference ? ` #${s.paidReference}` : ""}`
     : state === "unconfirmed" && s.payrollSentAt
       ? `Sent to payroll ${day(s.payrollSentAt)}, awaiting confirmation`
       : state === "sending"

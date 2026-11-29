@@ -69,7 +69,8 @@ export async function endDriverLinkFromDesk(transport: BridgeTransport | null, i
   await prisma.$transaction(async (tx) => {
     await tx.driverLinkInvite.updateMany({ where: { workspaceId, driverId: driver.id, revokedAt: null }, data: { revokedAt: now, endedBy: "desk" } });
     if (driver.phoneUserId) {
-      await tx.driver.update({ where: { id: driver.id }, data: { phoneUserId: null } });
+      // Settlements plan 5.3 (Q-G): their pay statements stay on that phone, read-only, for 60 days.
+      await tx.driver.update({ where: { id: driver.id }, data: { phoneUserId: null, lastPhoneUserId: driver.phoneUserId, unlinkedAt: now } });
       await recordAudit({ entity: "fleet", entityId: driver.id, action: "driver_unlinked", summary: `${driver.name}'s phone unlinked by the desk`, at: now, workspaceId, ...(i.actor ? { actor: i.actor } : {}) }, tx);
     }
   });
@@ -112,7 +113,8 @@ export async function pullDriverLinks(transport: BridgeTransport, opts: { worksp
     }
     if (decision.kind === "link") {
       await prisma.$transaction(async (tx) => {
-        await tx.driver.update({ where: { id: d.id }, data: { phoneUserId: decision.phoneUserId } });
+        // A new link ends the read-only stretch of an old one (settlements plan 5.3).
+        await tx.driver.update({ where: { id: d.id }, data: { phoneUserId: decision.phoneUserId, lastPhoneUserId: null, unlinkedAt: null } });
         if (!ws.bridgeOrgId) await tx.workspace.update({ where: { id: ws.id }, data: { bridgeOrgId: orgId } });
         await tx.driverLinkInvite.updateMany({ where: { workspaceId, bridgeLinkId: row.id }, data: { claimedBy: decision.phoneUserId, claimedAt: decision.claimedAt } });
         await recordAudit({ entity: "fleet", entityId: d.id, action: "driver_linked", summary: `${d.name}'s phone linked`, at: now, workspaceId, actor: "Driver's phone" }, tx);
@@ -126,7 +128,8 @@ export async function pullDriverLinks(transport: BridgeTransport, opts: { worksp
     }
     // unlink
     await prisma.$transaction(async (tx) => {
-      await tx.driver.update({ where: { id: d.id }, data: { phoneUserId: null } });
+      // Settlements plan 5.3 (Q-G): their pay statements stay on that phone, read-only, for 60 days.
+      await tx.driver.update({ where: { id: d.id }, data: { phoneUserId: null, lastPhoneUserId: decision.phoneUserId, unlinkedAt: now } });
       await tx.driverLinkInvite.updateMany({ where: { workspaceId, bridgeLinkId: row.id, revokedAt: null }, data: { revokedAt: now, endedBy: decision.endedBy } });
       const summary = decision.endedBy === "driver" ? `${d.name} ended the link from their phone` : decision.endedBy === "replaced" ? `${d.name}'s phone moved to a newer code from this fleet` : `${d.name}'s phone unlinked`;
       await recordAudit({ entity: "fleet", entityId: d.id, action: "driver_unlinked", summary, at: now, workspaceId, actor: decision.endedBy === "desk" ? undefined : "Driver's phone" }, tx);

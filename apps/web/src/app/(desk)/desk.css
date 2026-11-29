@@ -1327,6 +1327,8 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .st-miles input { width: 72px; }
 .st-ded-skip { display: inline-flex; align-items: center; gap: 6px; }
 .st-covers { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+/* Settlements plan 5.1: what "Start statements for a period" started and skipped, a scrolling list in its dialog. */
+.st-started { margin: 4px 0 0 18px; max-height: 220px; overflow: auto; }
 .st-covers label { display: inline-flex; align-items: center; gap: 6px; }
 .st-ded-release { margin-top: 12px; }
 .st-ded-confirm { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }

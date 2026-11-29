@@ -122,7 +122,7 @@ export default async function StatementPage({ params }: { params: { id: string }
                 : undefined;
   const payoutText =
     pState === "paid" && s.paidAt
-      ? s.paidMethod === CARRIED_FORWARD ? `Carried forward ${dayYear(s.paidAt)}: ${usd(-st.total, 2)} taken back on later statements` : settled ? `${settled} ${dayYear(s.paidAt)}: nothing to pay` : `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
+      ? s.paidMethod === CARRIED_FORWARD ? `Carried forward ${dayYear(s.paidAt)}: ${usd(-st.total, 2)} taken back on later statements` : settled ? `${settled} ${dayYear(s.paidAt)}: nothing to pay` : `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : s.paidReference ? ` #${s.paidReference}` : ""}`
       : pState === "sending"
         ? "Sending to payroll now — waiting for an answer"
         : pState === "unconfirmed" && s.payrollSentAt
@@ -227,7 +227,8 @@ export default async function StatementPage({ params }: { params: { id: string }
               {st.lines.map((l) => (
                 <tr key={lineKey(l)}>
                   <td>
-                    {l.loadNumber ?? "—"}
+                    {/* Settlements plan 5.2: the load opens in its drawer; on paper it is just the number. */}
+                    <Link href={`/loads/${l.loadId}`} className="rp-link">{l.loadNumber ?? "—"}</Link>
                     <div className="rp-meta">{l.lane}</div>
                   </td>
                   <td>{l.deliveredAt ? dayYear(l.deliveredAt) : "—"}</td>

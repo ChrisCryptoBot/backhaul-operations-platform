@@ -72,7 +72,8 @@ export type StatementLine = {
   brokerStatus: SettlementLoad["brokerStatus"];
 };
 
-export type FuelLine = { id: string; on: string; location: string | null; gallons: number | null; pricePerGallon: number | null; discount: number | null; amount: number; loadNumber: string | null };
+/** `note`: on a draft only, why a person should look before taking it off (settlements plan 5.6: another driver also had the truck when it was bought). */
+export type FuelLine = { id: string; on: string; location: string | null; gallons: number | null; pricePerGallon: number | null; discount: number | null; amount: number; loadNumber: string | null; note?: string };
 
 /** `type` and `loadId` (settlements plan 4.1): what it is for, and the load it belongs to. Left out on one typed before there were types. */
 export type AdjustmentInput = { label: string; amount: string; type?: string; loadId?: string };

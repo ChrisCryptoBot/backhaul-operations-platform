@@ -26,7 +26,7 @@ const inv = (o: Partial<MoneyInvoice> & { id: string }): MoneyInvoice => ({
   inQbo: true,
   ...o
 });
-const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] }, escrow: [] };
+const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] }, escrow: [], phone: [] };
 const run = (o: Partial<MoneyInput>) => moneyIntegrity({ ...base, ...o });
 const check = (o: Partial<MoneyInput>, key: string) => run(o).checks.find((c) => c.key === key)!;
 
@@ -40,8 +40,8 @@ describe("the day a lease ended", () => {
 });
 
 describe("money integrity", () => {
-  it("has the ten checks, in order, each with a label and a reason", () => {
-    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck", "escrow_due_back"]);
+  it("has the eleven checks, in order, each with a label and a reason", () => {
+    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck", "escrow_due_back", "phone_pay_not_delivered"]);
     expect(run({}).checks.map((c) => c.key)).toEqual(MONEY_CHECKS.map((c) => c.key));
     expect(run({}).checks.every((c) => c.label && c.why)).toBe(true);
   });
@@ -193,5 +193,14 @@ describe("money integrity", () => {
     const paidBack = check({ escrow: [{ driverId: "d", driver: "Paid back", heldCents: 0, back: escrowReturn("2026-11-20", "2026-11-29"), interest: true }] }, "escrow_due_back");
     expect([paidBack.failed, paidBack.examples[0]!.detail]).toEqual([1, "escrow returned, and the interest on it is not paid"]);
     expect(check({ escrow: undefined }, "escrow_due_back").state).toBe("not_checked");
+  });
+});
+
+describe("phone_pay_not_delivered (settlements plan 5.3, N-30)", () => {
+  it("fails for every statement the phone bridge refused, with why, and passes with none", () => {
+    const c = check({ phone: [{ id: "s1", number: "ST-0042", driver: "Pat Lee", refusedAt: 1, reason: "lines check" }] }, "phone_pay_not_delivered");
+    expect([c.failed, c.examples[0]!.label, c.examples[0]!.detail, c.examples[0]!.href]).toEqual([1, "ST-0042", "Pat Lee: the phone bridge refused it (lines check)", "/settlements/s1"]);
+    expect(check({ phone: [] }, "phone_pay_not_delivered").failed).toBe(0);
+    expect(check({ phone: undefined }, "phone_pay_not_delivered").state).toBe("not_checked");
   });
 });

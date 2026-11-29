@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, recordLegMilesAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
+import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, recordLegMilesAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, startSettlementsForAction, voidSettlementAction } from "@/app/(desk)/actions";
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
-import { computeStatement, coversOf, lineKey, type PercentChoices, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
+import { computeStatement, coversOf, lineKey, type PercentChoices, MAX_ADJUSTMENTS, payNote, periodText, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
 import { DeductionLedger, FuelLedger, NetPay } from "./statement-fuel";
 import { adjustmentText, adjustmentTypesFor } from "@/lib/adjustments";
 import type { PayItem } from "@/server/tl/pay-decisions";
@@ -167,6 +167,155 @@ export function StartStatement({ presets, initial, label = "Start a statement", 
             </Fld>
           </div>
         </form>
+      </Modal>
+    </>
+  );
+}
+
+/**
+ * Settlements plan 5.1 (Q-C: start only): a draft for every driver owed for a period, in one go. The server takes them a hundred at a time, so the dialog keeps asking until it is done and says
+ * how far it got. Nothing is finalized: each draft is still opened and finalized by a person. The period is kept until it is used.
+ */
+export function StartAllStatements({ presets }: { presets: PeriodPreset[] }) {
+  const [open, setOpen] = React.useState(false);
+  const [{ start, end }, setPeriod, draft] = useDraft("settlement:start-all", { start: presets[0]?.start ?? "", end: presets[0]?.end ?? "" });
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const [message, setMessage] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [progress, setProgress] = React.useState<{ done: number; total: number } | null>(null);
+  const [result, setResult] = React.useState<{ started: Array<{ id: string; number: string; driverName: string }>; skipped: Array<{ driverName: string; why: string }>; total: number } | null>(null);
+
+  async function go() {
+    if (busy) return;
+    setErrors({});
+    setMessage(null);
+    setResult(null);
+    const p = validatePeriod(start, end);
+    if (!p.ok) {
+      setErrors(p.errors);
+      return;
+    }
+    setBusy(true);
+    const started: Array<{ id: string; number: string; driverName: string }> = [];
+    const skipped: Array<{ driverName: string; why: string }> = [];
+    let total = 0;
+    try {
+      let cursor: number | null = 0;
+      while (cursor != null) {
+        const at: number = cursor;
+        const got = await attempt(() => startSettlementsForAction({ start: p.start, end: p.end, cursor: at }));
+        if (!got.ok) {
+          setMessage(`${got.message}${started.length > 0 ? ` ${started.length} were started before it stopped; press it again to carry on.` : ""}`);
+          break;
+        }
+        const out = got.value;
+        if (!out.ok) {
+          setErrors(out.errors ?? {});
+          setMessage(out.error ?? null);
+          break;
+        }
+        started.push(...out.started);
+        skipped.push(...out.skipped);
+        total = out.total;
+        cursor = out.next;
+        setProgress({ done: cursor ?? total, total });
+      }
+      if (total > 0 || started.length > 0 || skipped.length > 0) {
+        setResult({ started, skipped, total });
+        draft.saved();
+      } else setMessage(`Nobody delivered a load in ${periodText(p.start, p.end)} that is not already on a statement.`);
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="tl-btn"
+        onClick={() => {
+          setErrors({});
+          setMessage(null);
+          setResult(null);
+          setOpen(true);
+        }}>
+        Start statements for a period
+      </button>
+      <Modal
+        open={open}
+        onClose={() => !busy && setOpen(false)}
+        eyebrow="Driver pay"
+        title="Start statements for a period"
+        footer={
+          <>
+            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
+              {result ? "Close" : "Cancel"}
+            </button>
+            {result ? null : (
+              <button type="submit" form="start-all-form" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined}>
+                {busy ? (progress ? `Started ${progress.done} of ${progress.total}…` : "Starting…") : "Start the statements"}
+              </button>
+            )}
+          </>
+        }>
+        {result ? (
+          <div className="dlg-form" role="status">
+            <p className="tl-note">
+              <b>{result.started.length}</b> {result.started.length === 1 ? "statement" : "statements"} started
+              {result.skipped.length > 0 ? `, ${result.skipped.length} skipped` : ""}. Each one is a draft: open it, check it and finalize it.
+            </p>
+            {result.started.length > 0 ? (
+              <ul className="st-started">
+                {result.started.map((s) => (
+                  <li key={s.id}>
+                    <Link href={`/settlements/${s.id}`}>{s.number}</Link> · {s.driverName}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {result.skipped.length > 0 ? (
+              <>
+                <p className="tl-sub">Skipped</p>
+                <ul className="st-started">
+                  {result.skipped.map((s, i) => (
+                    <li key={`${s.driverName}-${i}`}>
+                      <b>{s.driverName}</b>: {s.why}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
+        ) : (
+          <form
+            id="start-all-form"
+            className="dlg-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void go();
+            }}>
+            <p className="tl-note">A draft for every driver in your terminals who delivered a load in the period that is on no statement yet. A driver who already has a draft over these dates is skipped. Nothing is finalized: you open, check and finalize each one.</p>
+            <div className="dlg-row" role="group" aria-label="Usual periods">
+              {presets.map((p) => (
+                <button key={p.key} type="button" className="tl-btn sm" aria-pressed={start === p.start && end === p.end} onClick={() => { setPeriod({ start: p.start, end: p.end }); setErrors({}); }}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="dlg-two">
+              <Fld label="First day" error={errors.start} hint={`On your ${clockName()} calendar, delivered on or after.`}>
+                <DateInput type="date" value={start} onChange={(e) => setPeriod((s) => ({ ...s, start: e.target.value }))} />
+              </Fld>
+              <Fld label="Last day" error={errors.end} hint="Delivered on or before.">
+                <DateInput type="date" value={end} onChange={(e) => setPeriod((s) => ({ ...s, end: e.target.value }))} />
+              </Fld>
+            </div>
+            <DraftNote draft={draft} what="this period" />
+          </form>
+        )}
       </Modal>
     </>
   );
@@ -688,7 +837,10 @@ export function SettlementEditor({
                           <input type="checkbox" checked={on} aria-label={`Deduct the ${f.location ?? "fuel"} purchase of ${f.on}`} onChange={(e) => setFuel(e.target.checked ? [...pickedFuel, f.id] : pickedFuel.filter((x) => x !== f.id))} />
                         </td>
                         <td>{f.on}</td>
-                        <td>{f.location ?? "—"}</td>
+                        <td>
+                          {f.location ?? "—"}
+                          {f.note ? <span className="sub tone-warn">{f.note}</span> : null}
+                        </td>
                         <td>{f.loadNumber ?? "—"}</td>
                         <td className="num">{f.gallons == null ? "—" : f.gallons.toLocaleString("en-US", { maximumFractionDigits: 1 })}</td>
                         <td className="num">{usd(f.amount, 2)}</td>
@@ -990,7 +1142,7 @@ export function MarkSettlementPaid({ id, number, driverName, total, workerType =
     setMessage(null);
     setBusy(true);
     try {
-      const got = await attempt(() => markSettlementPaidAction(id, paidOn, method, method === "payroll_outside" ? reference : undefined));
+      const got = await attempt(() => markSettlementPaidAction(id, paidOn, method, reference.trim() === "" ? undefined : reference));
       if (!got.ok) {
         setMessage(got.message);
         return;
@@ -1070,11 +1222,10 @@ export function MarkSettlementPaid({ id, number, driverName, total, workerType =
               </select>
             </Fld>
           </div>
-          {method === "payroll_outside" ? (
-            <Fld label="Payroll run or check number" error={errors.reference}>
-              <input value={reference} onChange={(e) => setReference(e.target.value)} autoComplete="off" maxLength={80} />
-            </Fld>
-          ) : null}
+          {/* Settlements plan 5.4: every way of paying keeps its reference, so a check number or a transfer trace is on the statement, not in a side sheet. */}
+          <Fld label={method === "payroll_outside" ? "Payroll run or check number" : method === "check" ? "Check number (optional)" : method === "transfer" ? "Transfer reference (optional)" : "Reference (optional)"} error={errors.reference}>
+            <input value={reference} onChange={(e) => setReference(e.target.value)} autoComplete="off" maxLength={80} />
+          </Fld>
         </form>
       </Modal>
     </>

@@ -209,6 +209,8 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     prisma.settlement.findMany({ where: { workspaceId, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { id: true, number: true, payrollSentAt: true, driver: { select: { name: true } } }, orderBy: [{ payrollSentAt: "asc" }, { id: "asc" }], take: MAX_MONEY_INVOICES })
   ]);
   const escrow = await escrowToReturn(workspaceId, new Date());
+  // Settlements plan 5.3: statements the phone bridge refused (stamped by the pay copy, cleared when one goes through).
+  const refused = await prisma.settlement.findMany({ where: { workspaceId, phoneRefusedAt: { not: null } }, select: { id: true, number: true, phoneRefusedAt: true, phoneRefusedReason: true, driver: { select: { name: true } } }, orderBy: [{ phoneRefusedAt: "asc" }, { id: "asc" }], take: MAX_MONEY_INVOICES });
   const truncated = invRows.length > MAX_MONEY_INVOICES || stRows.length > MAX_MONEY_INVOICES;
   const invs = invRows.slice(0, MAX_MONEY_INVOICES);
   const sts = stRows.slice(0, MAX_MONEY_INVOICES);
@@ -253,7 +255,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
   const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, // A relay leg paid on it counts as its load (settlements plan 2.5), once however many of its legs are here.
     loads: [...new Map([...s.loads, ...s.legs].map(({ load: l }) => [l.id, l])).values()].map((l) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
   const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null, ...(fuelNow.get(r.fuelTransactionId!) ?? {}) })));
-  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) }, escrow: escrow.map((e) => ({ driverId: e.driverId, driver: e.driverName, heldCents: e.heldCents, back: e.back, interest: e.interest })) });
+  return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) }, escrow: escrow.map((e) => ({ driverId: e.driverId, driver: e.driverName, heldCents: e.heldCents, back: e.back, interest: e.interest })), phone: refused.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, refusedAt: r.phoneRefusedAt!.getTime(), reason: r.phoneRefusedReason })) });
 }
 
 export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceId = currentWorkspaceId()): Promise<HealthRead> {

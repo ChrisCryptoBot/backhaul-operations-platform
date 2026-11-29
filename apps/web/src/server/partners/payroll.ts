@@ -42,6 +42,8 @@ export type PayrollRow = {
   employeeId: string | null;
   sentAt: Date | null;
   reference: string | null;
+  /** A check number or transfer reference it was marked paid with outside payroll (settlements plan 5.4). */
+  paidReference: string | null;
   payrollState: PayrollState;
   parts: { wages: number; reimbursements: number; other: number } | null;
   /** When the payroll company's run cleared, and how the statement was paid ("payroll" when its event said so). */
@@ -174,6 +176,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
       employeeId: s.driver.payrollEmployeeId,
       sentAt: s.payrollSentAt,
       reference: isPayrollInternalRef(s.payrollReference) ? null : s.payrollReference,
+      paidReference: s.paidReference,
       payrollState: pState,
       parts: partsRaw ? { wages: partsRaw.wagesCents / 100, reimbursements: partsRaw.reimbursementCents / 100, other: partsRaw.otherCents / 100 } : null,
       paidAt: s.paidAt,

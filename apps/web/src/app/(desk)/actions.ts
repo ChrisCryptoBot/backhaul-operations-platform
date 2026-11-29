@@ -131,7 +131,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
-import { allowWithoutPod, discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
+import { allowWithoutPod, discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, startSettlementsFor, type StartAllResult, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
@@ -1715,6 +1715,14 @@ export async function startSettlementAction(input: { driverId: string; start: st
   await requireCan("bill");
   const out = await startSettlement(input);
   if (out.ok) refreshSettlements();
+  return out;
+}
+
+/** Settlements plan 5.1: start a draft for every driver owed for the period, a chunk at a time (the page calls again with `next` until it is null). Nothing is finalized. */
+export async function startSettlementsForAction(input: { start: string; end: string; cursor?: number }): Promise<StartAllResult> {
+  await requireCan("bill");
+  const out = await startSettlementsFor({ start: String(input.start ?? ""), end: String(input.end ?? ""), cursor: typeof input.cursor === "number" ? input.cursor : 0 });
+  if (out.ok && out.started.length > 0) refreshSettlements();
   return out;
 }
 

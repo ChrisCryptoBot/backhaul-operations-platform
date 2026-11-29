@@ -54,7 +54,7 @@ export type JInvoice = {
   };
 };
 /** A statement with its frozen rows (cents, signed as on the statement). */
-export type JSettlement = { id: string; number: string; driver: string; workerType: string | null; finalizedAt: Date; total: number; rows: Array<{ kind: string; amount: number }>; paidAt: Date | null; paidMethod?: string | null };
+export type JSettlement = { id: string; number: string; driver: string; workerType: string | null; finalizedAt: Date; total: number; rows: Array<{ kind: string; amount: number }>; paidAt: Date | null; paidMethod?: string | null; paidReference?: string | null };
 /** An advance given outside a statement. `method` decides what paid it out: the fuel card, or cash for every other way. */
 export type JAdvance = { id: string; driver: string; workerType: string | null; givenOn: string; method: string; amount: number; label: string };
 
@@ -243,7 +243,7 @@ export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettle
     }
     push(entry(`settlement:${s.id}`, day(s.finalizedAt), "settlement", s.number, `Statement ${s.number}, ${s.driver}`, p.postings), `${s.number}: its entry does not balance.`);
     // Settled at finalize with nothing to pay (carried forward, or $0.00): no money moved, so there is no payment to book.
-    if (s.paidAt && !isNonCashMethod(s.paidMethod)) push(entry(`settlement_paid:${s.id}`, day(s.paidAt), "settlement_paid", s.number, `Paid statement ${s.number}, ${s.driver}`, [["accounts_payable", p.net], ["cash", -p.net]]));
+    if (s.paidAt && !isNonCashMethod(s.paidMethod)) push(entry(`settlement_paid:${s.id}`, day(s.paidAt), "settlement_paid", s.number, `Paid statement ${s.number}, ${s.driver}${s.paidReference ? `, ref ${s.paidReference}` : ""}`, [["accounts_payable", p.net], ["cash", -p.net]]));
   }
   for (const a of input.advances ?? []) {
     // Rule E again: a W-2 driver's advance is payroll's (the desk refuses one anyway).

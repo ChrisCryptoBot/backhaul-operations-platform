@@ -97,7 +97,8 @@ $migrations = @(
   "20270119000000_payroll_1099",
   "20270120000000_negative_statement",
   "20270121000000_lessor_escrow",
-  "20270122000000_settlement_road"
+  "20270122000000_settlement_road",
+  "20270123000000_settlement_scale"
 )
 foreach ($m in $migrations) {
   npx prisma migrate resolve --applied $m --schema=./prisma/schema.prisma

@@ -5,8 +5,11 @@ import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { EmptyState } from "@/components/desk/kit/states";
 import { Pager } from "@/components/desk/pager";
 import { ReceiptQueue } from "@/components/desk/receipt-queue";
-import { StartStatement } from "@/components/desk/settlement-forms";
-import { Card, PageHead, Stat } from "@/components/desk/ui";
+import { StartAllStatements, StartStatement } from "@/components/desk/settlement-forms";
+import { Card, PageHead, Stat, Tabs } from "@/components/desk/ui";
+import { LiveForm } from "@/components/desk/live-form";
+import { DateInput } from "@/components/desk/date-input";
+import { isFiltered, parseStatementFilter, statementFilterParams } from "@/lib/statement-filter";
 import { dayYear, shortDate, usd } from "@/lib/desk-format";
 import { asPage } from "@/lib/paging";
 import { escrowReturnText } from "@/lib/lease-end";
@@ -17,7 +20,7 @@ import { checkAccess, requirePage } from "@/server/tl/access";
 import { NoPayOwed } from "@/components/desk/no-pay-owed";
 import { payItems } from "@/server/tl/pay-decisions";
 import { receiptQueue } from "@/server/tl/receipts";
-import { listSettlements, settlementCounts, STATEMENTS_PAGE, unsettledByDriver } from "@/server/tl/settlement";
+import { countSettlements, listSettlements, settlementCounts, STATEMENTS_PAGE, unsettledByDriver } from "@/server/tl/settlement";
 import { currentTerminal } from "@/server/tl/terminal";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
@@ -58,7 +61,7 @@ const OWED_PAGE = 50;
 const DRAFT_PAGE = 25;
 
 /** Driver pay: what each driver is owed for loads they delivered, as statements you work up, finalize and print. */
-export default async function SettlementsPage({ searchParams }: { searchParams?: { page?: string; owed?: string; decide?: string; drafts?: string; voided?: string } }) {
+export default async function SettlementsPage({ searchParams }: { searchParams?: { page?: string; owed?: string; decide?: string; drafts?: string; voided?: string; q?: string; from?: string; to?: string; tab?: string } }) {
   // Driver pay is the billing office's: a viewer, a dispatcher without the billing grant and a driver manager get the not-found page.
   await requirePage("billing_details");
   // A big fleet settles every driver every week, so each list is a page at a time: the drivers owed pay (the total above is for all of them), the drafts being
@@ -77,7 +80,11 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
       ? Math.max(0, unscopedCounts.draft + unscopedCounts.final + unscopedCounts.void - (counts.draft + counts.final + counts.void))
       : 0;
 
-  const page = Math.min(asPage(searchParams?.page), Math.max(1, Math.ceil(counts.final / STATEMENTS_PAGE)));
+  // Settlements plan 5.2: the Finalized list can be searched, narrowed to when it was finalized, and split into still to pay and paid. The filter lives in the address, as on /payroll.
+  const filter = parseStatementFilter(searchParams ?? {});
+  const filtered = isFiltered(filter);
+  const finalShown = filtered ? await countSettlements(undefined, { status: "final", terminal, filter }) : { count: counts.final, total: counts.finalTotal };
+  const page = Math.min(asPage(searchParams?.page), Math.max(1, Math.ceil(finalShown.count / STATEMENTS_PAGE)));
   const draftPage = Math.min(asPage(searchParams?.drafts), Math.max(1, Math.ceil(counts.draft / DRAFT_PAGE)));
   const voidPage = Math.min(asPage(searchParams?.voided), Math.max(1, Math.ceil(counts.void / STATEMENTS_PAGE)));
 
@@ -85,7 +92,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     receiptQueue(undefined, terminal),
     unsettledByDriver(undefined, new Date(), terminal),
     listSettlements(undefined, { status: "draft", terminal, skip: (draftPage - 1) * DRAFT_PAGE, take: DRAFT_PAGE }),
-    listSettlements(undefined, { status: "final", terminal, skip: (page - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE }),
+    listSettlements(undefined, { status: "final", terminal, filter, skip: (page - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE }),
     listSettlements(undefined, { status: "void", terminal, skip: (voidPage - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE })
   ]);
   const items = await payItems(currentWorkspaceId(), { terminal });
@@ -95,10 +102,13 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
   const owed = unsettled.reduce((sum, u) => sum + u.amount, 0);
   const owedLoads = unsettled.reduce((sum, u) => sum + u.loads, 0);
   const owedPage = Math.min(asPage(searchParams?.owed), Math.max(1, Math.ceil(unsettled.length / OWED_PAGE)));
-  const href = (over: { page?: number; owed?: number; decide?: number; drafts?: number; voided?: number }) => {
+  const filterParams = statementFilterParams(filter);
+  const href = (over: { page?: number; owed?: number; decide?: number; drafts?: number; voided?: number; tab?: string }) => {
     const u = new URLSearchParams();
-    const pages = { page, owed: owedPage, decide: decidePage, drafts: draftPage, voided: voidPage, ...over };
+    const { tab, ...overPages } = over;
+    const pages = { page, owed: owedPage, decide: decidePage, drafts: draftPage, voided: voidPage, ...overPages };
     for (const [k, v] of Object.entries(pages)) if (v > 1) u.set(k, String(v));
+    for (const [k, v] of Object.entries(tab === undefined ? filterParams : { ...filterParams, tab })) if (!(k === "tab" && v === "all")) u.set(k, v);
     const q = u.toString();
     return q ? `/settlements?${q}` : "/settlements";
   };
@@ -106,7 +116,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
   const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => {
     // What else there is to know about this driver's row, on its one second line.
     const some = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
-    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.toDecide, "run to decide", "runs to decide"), ...some(u.held, "held for a POD", "held for a POD"), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
+    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.toDecide, "run to decide", "runs to decide"), ...some(u.held, "held for a POD", "held for a POD"), ...some(u.late, "late, from a closed period", "late, from a closed period"), ...(u.older > 0 && u.olderFrom ? [`+${u.older} older ${u.older === 1 ? "delivery" : "deliveries"} from ${shortDate(u.olderFrom)}, for the next statement`] : []), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
     return {
     id: u.driverId,
     search: u.driverName,
@@ -160,13 +170,25 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     );
   };
 
+  // The CSVs hold what the Finalized list shows when it is filtered (settlements plan 5.5); unfiltered they hold every statement, as before.
+  const exportHref = (kind: string) => {
+    const q = new URLSearchParams(filtered ? { status: "final", ...filterParams } : {}).toString();
+    return q ? `/export/${kind}?${q}` : `/export/${kind}`;
+  };
+  const clearHref = (() => {
+    const u = new URLSearchParams();
+    if (filter.tab !== "all") u.set("tab", filter.tab);
+    const q = u.toString();
+    return q ? `/settlements?${q}` : "/settlements";
+  })();
+
   return (
     <>
       <PageHead title="Settlements" sub="What each driver is owed for the loads they delivered. Start a statement for a period, add hours and adjustments, finalize it and print it.">
-        <a className="tl-btn" href="/export/settlements">
+        <a className="tl-btn" href={exportHref("settlements")} title={filtered ? "The statements the Finalized list shows, as filtered" : undefined}>
           Export statements CSV
         </a>
-        <a className="tl-btn" href="/export/settlement-lines">
+        <a className="tl-btn" href={exportHref("settlement-lines")} title={filtered ? "The lines of the statements the Finalized list shows, as filtered" : undefined}>
           Export lines CSV
         </a>
         {canBill ? <StartStatement presets={presets} /> : null}
@@ -191,7 +213,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
 
       <ReceiptQueue waiting={receipts.waiting} decided={receipts.decided} canDecide={canBill} />
 
-      <Card title={`Delivered and not yet settled · ${unsettled.length}`}>
+      <Card title={`Delivered and not yet settled · ${unsettled.length}`} action={canBill && unsettled.length > 0 ? <StartAllStatements presets={presets} /> : undefined}>
         <DataTable
           id="settle-open"
           label="Delivered and not yet settled"
@@ -230,9 +252,43 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
         <DataTable id="settle-drafts" label="Draft statements" columns={STATEMENTS} rows={drafts.map((s) => statementRow(s, `Started ${dayYear(s.createdAt)}`))} empty={<EmptyState icon="invoices" title="No drafts" />} />
         <Pager page={draftPage} pageSize={DRAFT_PAGE} total={counts.draft} hrefFor={(n) => href({ drafts: n })} newer="Newer" older="Older" />
       </Card>
-      <Card title={`Finalized · ${counts.final}`}>
-        <DataTable id="settle-final" label="Finalized statements" columns={STATEMENTS} rows={final.map((s) => statementRow(s, finalWhen(s)))} empty={<EmptyState icon="invoices" title="Nothing finalized yet" />} />
-        <Pager page={page} pageSize={STATEMENTS_PAGE} total={counts.final} hrefFor={(n) => href({ page: n })} newer="Newer" older="Older" />
+      <Card title={`Finalized · ${filtered ? `${finalShown.count} of ${counts.final}` : counts.final}`}>
+        <Tabs
+          active={filter.tab}
+          label="Which finalized statements"
+          hrefFor={(k) => href({ tab: k, page: 1 })}
+          items={[
+            { key: "all", label: "All" },
+            { key: "unpaid", label: "Still to pay" },
+            { key: "paid", label: "Paid" }
+          ]}
+        />
+        <div className="dt-toolbar">
+          <LiveForm path="/settlements" label="Filter the finalized statements" className="audit-filters">
+            {filter.tab !== "all" ? <input type="hidden" name="tab" value={filter.tab} /> : null}
+            <input type="search" name="q" defaultValue={filter.q ?? ""} placeholder="Statement or driver…" aria-label="Search finalized statements" autoComplete="off" className="audit-q" />
+            <label className="audit-day">
+              <span>Finalized from</span>
+              <DateInput type="date" name="from" defaultValue={filter.from ?? ""} aria-label="Finalized from" />
+            </label>
+            <label className="audit-day">
+              <span>To</span>
+              <DateInput type="date" name="to" defaultValue={filter.to ?? ""} aria-label="Finalized to" />
+            </label>
+            {filter.q || filter.from || filter.to ? (
+              <Link href={clearHref} className="tl-btn ghost sm" replace>
+                Clear
+              </Link>
+            ) : null}
+          </LiveForm>
+          <span className="dt-spacer" />
+          <span className="dt-count">
+            {finalShown.count} {finalShown.count === 1 ? "statement" : "statements"}
+            {finalShown.count > 0 ? ` · ${usd(finalShown.total, 2)}` : ""}
+          </span>
+        </div>
+        <DataTable id="settle-final" label="Finalized statements" columns={STATEMENTS} rows={final.map((s) => statementRow(s, finalWhen(s)))} empty={<EmptyState icon="invoices" title={filtered ? "No finalized statement matches" : "Nothing finalized yet"} />} />
+        <Pager page={page} pageSize={STATEMENTS_PAGE} total={finalShown.count} hrefFor={(n) => href({ page: n })} newer="Newer" older="Older" />
       </Card>
       {counts.void > 0 ? (
         <Card title={`Voided · ${counts.void}`}>

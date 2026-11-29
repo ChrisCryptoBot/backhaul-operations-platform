@@ -13,6 +13,7 @@ import { reasonLabel } from "@/lib/disruptions";
 import { moneyState } from "@/lib/money-state";
 import { asSort } from "@/lib/paging";
 import { paidMethodLabel } from "@/lib/pay-method";
+import { parseStatementFilter } from "@/lib/statement-filter";
 import { isPayrollInternalRef } from "@/lib/statement-pay";
 import { toCentralLocal } from "@/lib/zoned";
 import { currentWorkspaceId } from "./workspace";
@@ -263,25 +264,28 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     const terminal = await currentTerminal();
     const rawStatus = first(query.status);
     const status = rawStatus === "draft" || rawStatus === "final" || rawStatus === "void" ? rawStatus : undefined;
+    // Settlements plan 5.5: the file holds what the list shows: its search, its "finalized between" period and its tab.
+    const filter = parseStatementFilter(query);
+    const span = filter.from || filter.to ? `-${filter.from ?? "start"}-to-${filter.to ?? "now"}` : "";
     if (kind === "settlements") {
       const rows: Awaited<ReturnType<typeof listSettlements>> = [];
       let cut = false;
       for (let skip = 0; ; skip += 1000) {
         const remaining = cap - rows.length;
         const take = remaining < 1000 ? remaining : 1000;
-        const got = await listSettlements(undefined, { status, terminal, skip, take });
+        const got = await listSettlements(undefined, { status, terminal, skip, take, filter });
         rows.push(...got);
         if (got.length < take) break;
         if (rows.length >= cap) {
-          const probe = await listSettlements(undefined, { status, terminal, skip: rows.length, take: 1 });
+          const probe = await listSettlements(undefined, { status, terminal, skip: rows.length, take: 1, filter });
           cut = probe.length > 0;
           break;
         }
       }
       return {
-        filename: cut ? name(`settlements-first-${cap}`) : name("settlements"),
+        filename: cut ? name(`settlements${span}-first-${cap}`) : name(`settlements${span}`),
         csv: toCsv(
-          ["Statement", "Status", "Driver", "Period start", "Period end", "Loads", "Pay for loads", "Fuel card deducted", "Adjustments", "Deductions, escrow and advances", "Total", "Finalized", "Paid", "Payment method", "Payroll sent", "Payroll reference", "Voided", "Void reason"],
+          ["Statement", "Status", "Driver", "Period start", "Period end", "Loads", "Pay for loads", "Fuel card deducted", "Adjustments", "Deductions, escrow and advances", "Total", "Finalized", "Paid", "Payment method", "Payroll sent", "Payroll reference", "Voided", "Void reason", "Paid reference"],
           rows.map((s): CsvCell[] => [
             s.number,
             SETTLEMENT_STATUS[s.status] ?? s.status,
@@ -300,7 +304,8 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
             ymd(s.payrollSentAt),
             s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null,
             ymd(s.voidedAt),
-            s.voidReason
+            s.voidReason,
+            s.paidReference
           ])
         )
       };
@@ -309,7 +314,7 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     const lines: CsvCell[][] = [];
     let cut = false;
     for (let skip = 0; ; skip += 500) {
-      const got = await listSettlements(undefined, { status, terminal, skip, take: 500 });
+      const got = await listSettlements(undefined, { status, terminal, skip, take: 500, filter });
       if (got.length === 0) break;
       for (const s of got) {
         const head: CsvCell[] = [s.number, SETTLEMENT_STATUS[s.status] ?? s.status, s.driverName, utcYmd(s.periodStart), utcYmd(s.periodEnd)];
@@ -352,7 +357,7 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
       if (cut || got.length < 500) break;
     }
     return {
-      filename: cut ? name(`settlement-lines-first-${cap}`) : name("settlement-lines"),
+      filename: cut ? name(`settlement-lines${span}-first-${cap}`) : name(`settlement-lines${span}`),
       csv: toCsv(["Statement", "Status", "Driver", "Period start", "Period end", "Kind", "Load", "Lane", "Delivered", "Basis", "Amount", "Type"], lines.map((l) => (l.length === 11 ? [...l, null] : l)))
     };
   }

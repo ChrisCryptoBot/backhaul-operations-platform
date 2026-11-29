@@ -118,6 +118,7 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
             <span className="t-st say" data-tone="ok" title="Marked paid directly outside payroll">
               Paid {dayYear(r.paidAt)}
               {r.paidMethod ? ` · ${paidMethodLabel(r.paidMethod)}` : ""}
+              {r.paidReference ? ` #${r.paidReference}` : r.reference ? ` · ${r.reference}` : ""}
             </span>
           )
         ) : r.payrollState === "sending" ? (

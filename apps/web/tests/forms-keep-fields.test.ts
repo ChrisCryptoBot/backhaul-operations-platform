@@ -63,6 +63,7 @@ const EXEMPT: Record<string, string> = {
   "app/(desk)/audit/page.tsx": "filters that go into the address",
   "app/(desk)/payroll/page.tsx": "search and filters that go into the address (Payroll plan Phase 4); the ticks and the batch form keep theirs with useDraft in partner-actions",
   "app/(desk)/dispatch/page.tsx": "filters that go into the address",
+  "app/(desk)/settlements/page.tsx": "search, period and tab on the Finalized list that go into the address (settlements plan 5.2); start-all keeps its period with useDraft in settlement-forms",
   "app/(desk)/settings/page.tsx": "appearance buttons that save at once"
 };
 
