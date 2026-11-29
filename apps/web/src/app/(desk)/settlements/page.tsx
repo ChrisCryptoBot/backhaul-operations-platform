@@ -108,16 +108,26 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
               {u.tonu} TONU {u.tonu === 1 ? "load is" : "loads are"} on no statement
             </span>
           ) : null}
+          {u.legsToDecide > 0 ? (
+            <span className="sub" title="The load was cancelled or became a TONU after they drove. Add their share as an adjustment if one is owed">
+              {u.legsToDecide} relay {u.legsToDecide === 1 ? "leg" : "legs"} to decide
+            </span>
+          ) : null}
+          {u.legsNeedRate > 0 ? (
+            <span className="sub" title="Open a statement for the period to record the miles, or add the pay as an adjustment">
+              {u.legsNeedRate} {u.legsNeedRate === 1 ? "leg needs" : "legs need"} a rate or miles
+            </span>
+          ) : null}
           {u.hourlyWithoutHours > 0 ? (
             <span className="sub">
-              + {u.hourlyWithoutHours} hourly {u.hourlyWithoutHours === 1 ? "load needs" : "loads need"} hours
+              + {u.hourlyWithoutHours} {u.hourlyWithoutHours === 1 ? "line needs" : "lines need"} hours or miles
             </span>
           ) : null}
         </>
       ),
       act:
-        !canBill || u.loads === 0 ? null : (
-          <StartStatement presets={presets} initial={{ driverId: u.driverId, driverName: u.driverName, start: u.start, end: u.end }} label="Start statement" primary={false} />
+        !canBill ? null : (
+          <StartStatement presets={presets} initial={{ driverId: u.driverId, driverName: u.driverName, start: u.start || undefined, end: u.end || undefined }} label="Start statement" primary={false} />
         )
     }
   }));

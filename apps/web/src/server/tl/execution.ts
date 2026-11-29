@@ -278,6 +278,7 @@ export async function completeTrip(loadId: string, values: CompleteValues, now =
       if (s.arrivedAt != null || s.waitMinutes != null || s.seal != null) await tx.stop.update({ where: { id: s.id }, data: { arrivedAt: s.arrivedAt ?? had.arrivedAt, waitMinutes: s.waitMinutes ?? had.waitMinutes, sealNumber: s.seal ?? had.sealNumber, arrivedSource: "desk" } });
     }
     const legs = await tx.loadLeg.findMany({ where: { loadId: load.id }, orderBy: { seq: "asc" } });
+    let legNote = "";
     const activeHaul = legs.find((l) => l.kind === "haul" && l.status === "active");
     if (activeHaul && a) {
       const earlierHaulMiles = legs
@@ -285,11 +286,15 @@ export async function completeTrip(loadId: string, values: CompleteValues, now =
         .reduce((sum, l) => sum.plus(l.milesDriven!), new Prisma.Decimal(0));
       const loadedDec = new Prisma.Decimal(extras.data.loadedMiles !== undefined ? num(extras.data.loadedMiles as never) : num(load.loadedMiles));
       const remDec = loadedDec.minus(earlierHaulMiles);
-      const legMiles = remDec.isNegative() ? new Prisma.Decimal(0) : remDec;
+      // The rest of the load's miles are this leg's only when every earlier leg has its own and they leave some (settlements plan 2.5): otherwise it would be paid on miles another driver ran, or
+      // on none. Then its miles are left blank, said here, and recorded on the driver's statement.
+      const earlierUnknown = legs.some((l) => l.id !== activeHaul.id && l.kind === "haul" && l.milesDriven == null);
+      const legMiles = earlierUnknown || remDec.lte(0) ? null : remDec;
+      if (!legMiles) legNote = earlierUnknown ? ", this leg's miles are not recorded (an earlier leg has none)" : ", this leg's miles are not recorded (the earlier legs come to the whole load)";
       const legPayKind = activeHaul.payKind ?? a.payKind;
       const legPayRate = activeHaul.payRate != null ? num(activeHaul.payRate) : num(a.payRate);
       const rcTotal = rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge));
-      const est = legPayEstimate(legPayKind, legPayRate, legMiles.toNumber(), loadedDec.toNumber(), rcTotal);
+      const est = legPayEstimate(legPayKind, legPayRate, legMiles?.toNumber() ?? null, loadedDec.toNumber(), rcTotal);
       const lastStop = load.stops.at(-1);
       await tx.loadLeg.update({
         where: { id: activeHaul.id },
@@ -300,7 +305,7 @@ export async function completeTrip(loadId: string, values: CompleteValues, now =
           toLat: lastStop?.lat ?? null,
           toLng: lastStop?.lng ?? null,
           milesDriven: legMiles,
-          milesSource: "remainder",
+          milesSource: legMiles ? "remainder" : null,
           payKind: legPayKind,
           payRate: new Prisma.Decimal(legPayRate),
           payEstimate: est != null ? new Prisma.Decimal(est) : null
@@ -333,7 +338,7 @@ export async function completeTrip(loadId: string, values: CompleteValues, now =
         action: "delivered",
         loadId: load.id,
         loadNumber: load.loadNumber,
-        summary: `Delivered ${dateTime(v.deliveredAt)}, ${enteredBy(via)}${v.pod === "none" ? ", no proof of delivery" : ""}${spent > 0 ? `, ${money(spent)} of expenses` : ""}${differs ? `, linehaul paid ${money(v.actualRevenue!)} (the load said ${money(quoted)})` : ""}`,
+        summary: `Delivered ${dateTime(v.deliveredAt)}, ${enteredBy(via)}${v.pod === "none" ? ", no proof of delivery" : ""}${spent > 0 ? `, ${money(spent)} of expenses` : ""}${differs ? `, linehaul paid ${money(v.actualRevenue!)} (the load said ${money(quoted)})` : ""}${legNote}`,
         reason: v.pod === "none" ? v.podNote : null,
         before: { Status: "On the road" },
         after: { Status: "Delivered", Delivered: dateTime(v.deliveredAt), "Proof of delivery": v.pod === "received" ? (v.podNote ?? "Received") : "None", "Dock wait": `${dockWait} min`, Expenses: spent > 0 ? money(spent) : null, ...(differs ? { "Linehaul paid": money(v.actualRevenue!) } : {}), ...(seals.length > 0 ? { Seals: seals.join(", ") } : {}), ...(extras.after["Miles driven"] ? { "Miles driven": extras.after["Miles driven"] } : {}) },

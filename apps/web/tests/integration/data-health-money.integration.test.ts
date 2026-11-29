@@ -25,6 +25,7 @@ const D = (s: string) => new Prisma.Decimal(s);
 async function wipe() {
   await prisma.auditEvent.deleteMany({ where: { workspaceId: W } });
   await prisma.settlementLoad.deleteMany({ where: { settlement: { workspaceId: W } } });
+  await prisma.settlementLeg.deleteMany({ where: { workspaceId: W } });
   await prisma.workspace.deleteMany({ where: { id: W } });
 }
 
@@ -103,6 +104,12 @@ describe.skipIf(!run)("Data health: money records agree", () => {
     await mkLoad("L-ST");
     await mkLoad("L-CAN", { status: "cancelled" });
     await prisma.settlementLoad.createMany({ data: [{ settlementId: st1.id, loadId: loads["L-ST"]!, amount: D("1000") }, { settlementId: st1.id, loadId: loads["L-CAN"]!, amount: D("500") }] });
+    // Settlements plan 2.5: a relay load paid by its legs on ST-2 and cancelled since. Two legs, one load.
+    await mkLoad("L-REL", { status: "cancelled" });
+    for (const seq of [1, 2]) {
+      const leg = await prisma.loadLeg.create({ data: { workspaceId: W, loadId: loads["L-REL"]!, seq, kind: "haul", status: "closed", driverId: driver.id } });
+      await prisma.settlementLeg.create({ data: { workspaceId: W, settlementId: st2.id, loadLegId: leg.id, loadId: loads["L-REL"]!, amount: D("100") } });
+    }
     const fuel = (ext: string, settlementId: string) => prisma.fuelTransaction.create({ data: { workspaceId: W, provider: "csv", externalId: ext, product: "road_diesel", status: "settled", taxPaid: true, gallons: 100, pricePerGallon: 3.5, amount: 350, postedAt: ago(120), settlementId } as never });
     const f1 = await fuel("F-1", st1.id);
     const f2 = await fuel("F-2", st2.id);
@@ -127,7 +134,7 @@ describe.skipIf(!run)("Data health: money records agree", () => {
     expect(shape("invoice_lines_total")).toEqual(["checked", 7, 6, 1, ["I-LINES"]]);
     expect(shape("payments_over_total")).toEqual(["checked", 7, 6, 1, ["I-OVER"]]);
     expect(shape("load_projection")).toEqual(["checked", 7, 6, 1, ["I-PROJ"]]);
-    expect(shape("settled_load_voided")).toEqual(["checked", 3, 2, 1, ["L-CAN"]]);
+    expect([...shape("settled_load_voided").slice(0, 4), [...(shape("settled_load_voided")[4] as string[])].sort()]).toEqual(["checked", 4, 2, 2, ["L-CAN", "L-REL"]]);
     expect(shape("fuel_deducted_twice")).toEqual(["checked", 2, 1, 1, ["Fuel F-1"]]);
     expect(shape("qbo_mismatch")).toEqual(["checked", 7, 5, 2, ["I-MISS", "I-VOID"]]);
     expect(shape("factor_mismatch")).toEqual(["checked", 1, 0, 1, ["I-FAC"]]);
@@ -136,7 +143,7 @@ describe.skipIf(!run)("Data health: money records agree", () => {
     expect(by.fuel_deducted_twice!.examples[0]!.detail).toBe("taken off ST-1 and ST-2");
     expect(by.factor_mismatch!.examples[0]!.detail).toBe("funded, with no advance recorded");
     expect(by.settled_load_voided!.examples[0]!.href).toMatch(/^\/settlements\//);
-    expect([m.failed, m.notChecked, m.truncated]).toEqual([8, 0, false]);
+    expect([m.failed, m.notChecked, m.truncated]).toEqual([9, 0, false]);
   });
 
   test("money is the whole fleet's whatever terminals are in view", async () => {

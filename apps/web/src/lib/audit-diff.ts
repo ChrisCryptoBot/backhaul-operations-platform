@@ -91,6 +91,7 @@ export type AuditAction =
   | "statement_paid"
   | "tin_override_allowed"
   | "load_settled"
+  | "leg_miles_recorded"
   | "load_released"
   | "thresholds_changed"
   | "pay_settings_changed"
@@ -267,6 +268,7 @@ export const ACTION_LABEL: Record<string, string> = {
   statement_paid: "Statement paid",
   tin_override_allowed: "Paid with no TIN allowed",
   load_settled: "Load paid on a statement",
+  leg_miles_recorded: "Leg miles recorded",
   load_released: "Load released from a statement",
   thresholds_changed: "Thresholds changed",
   pay_settings_changed: "Driver pay defaults changed",
@@ -436,6 +438,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   statement_paid: "ok",
   tin_override_allowed: "warn",
   load_settled: "muted",
+  leg_miles_recorded: "muted",
   load_released: "warn",
   thresholds_changed: "muted",
   company_changed: "muted",
@@ -543,7 +546,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
 /** The filter chips on the audit page: which actions belong to which group. */
 export const AUDIT_GROUPS: Array<{ key: string; label: string; actions: string[] }> = [
   { key: "dispatch", label: "Dispatch", actions: ["booked", "quote_saved", "quote_passed", "quote_discarded", "load_edited", "trip_started", "stop_event", "trip_undone", "delivered", "trip_reopened", "trip_corrected", "load_reopened", "assigned", "reassigned", "handoff_dropped", "handoff_received", "handoff_disputed", "handoff_acknowledged", "unassigned", "sent", "accepted", "declined", "cancelled", "deleted", "restored", "tonu", "rescheduled", "signal_acknowledged"] },
-  { key: "money", label: "Money", actions: ["expenses_changed", "invoiced", "invoice_chased", "detention_waived", "detention_unwaived", "detention_evidence_confirmed", "detention_evidence_dismissed", "invoice_voided", "credit_memo_issued", "credit_memo_voided", "paid", "payment_part", "payment_undone", "statement_started", "statement_saved", "statement_paid", "tin_override_allowed", "load_settled", "load_released", "statement_finalized", "statement_voided", "statement_discarded"] },
+  { key: "money", label: "Money", actions: ["expenses_changed", "invoiced", "invoice_chased", "detention_waived", "detention_unwaived", "detention_evidence_confirmed", "detention_evidence_dismissed", "invoice_voided", "credit_memo_issued", "credit_memo_voided", "paid", "payment_part", "payment_undone", "statement_started", "statement_saved", "statement_paid", "tin_override_allowed", "load_settled", "load_released", "leg_miles_recorded", "statement_finalized", "statement_voided", "statement_discarded"] },
   { key: "intake", label: "Intake", actions: ["rate_con_saved", "rate_con_read", "rate_con_read_failed", "document_added", "document_removed", "document_shared", "loads_import_completed", "loads_import_removed", "history_import_completed", "history_import_removed"] },
   { key: "team", label: "Team", actions: ["member_added", "member_role_changed", "member_removed", "member_scope_changed"] },
   { key: "fleet", label: "Fleet", actions: ["driver_link_code_made", "driver_linked", "driver_unlinked", "driver_added", "driver_changed", "driver_tax_changed", "deduction_added", "deduction_changed", "deduction_started", "deduction_stopped", "advance_given", "advance_paused", "advance_resumed", "driver_deactivated", "driver_reactivated", "schedule_changed", "time_off_added", "time_off_removed", "terminal_added", "terminal_renamed", "terminal_archived", "driver_home_set", "driver_code_changed", "region_added", "region_renamed", "region_archived", "terminal_region_set", "check_call", "check_call_removed", "truck_added", "truck_changed", "truck_archived", "truck_restored", "import_completed", "cost_profile_changed", "trailer_added", "trailer_changed", "trailer_archived", "trailer_restored", "trailer_hooked", "trailer_unhooked", "trailer_assigned", "dwell_adjusted", "dwell_waived", "dwell_reset"] },

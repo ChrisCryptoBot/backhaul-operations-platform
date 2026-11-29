@@ -1323,6 +1323,8 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 
 /* Recurring deductions and escrow (driver page and the statement editor; docs/MONEY_PLAN.md, Wave 4 step 3). */
 .st-ded-note { margin-bottom: 10px; max-width: 72ch; }
+.st-miles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.st-miles input { width: 72px; }
 .st-ded-skip { display: inline-flex; align-items: center; gap: 6px; }
 .st-ded-release { margin-top: 12px; }
 .st-ded-confirm { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }

@@ -198,7 +198,7 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     }),
     prisma.settlement.findMany({
       where: { workspaceId, status: "final", finalizedAt: { gte: since } },
-      select: { id: true, number: true, loads: { select: { load: { select: { id: true, loadNumber: true, status: true, deletedAt: true } } } }, lineRows: { where: { kind: "fuel", fuelTransactionId: { not: null } }, select: { fuelTransactionId: true, label: true } } },
+      select: { id: true, number: true, loads: { select: { load: { select: { id: true, loadNumber: true, status: true, deletedAt: true } } } }, legs: { select: { load: { select: { id: true, loadNumber: true, status: true, deletedAt: true } } } }, lineRows: { where: { kind: "fuel", fuelTransactionId: { not: null } }, select: { fuelTransactionId: true, label: true } } },
       orderBy: [{ finalizedAt: "desc" }, { id: "asc" }],
       take: MAX_MONEY_INVOICES + 1
     }),
@@ -248,7 +248,8 @@ async function moneyRead(workspaceId: string, since: Date): Promise<MoneyIntegri
     },
     inQbo: refs.has(i.id)
   }));
-  const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, loads: s.loads.map(({ load: l }) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
+  const statements: MoneyStatement[] = sts.map((s) => ({ id: s.id, number: s.number, // A relay leg paid on it counts as its load (settlements plan 2.5), once however many of its legs are here.
+    loads: [...new Map([...s.loads, ...s.legs].map(({ load: l }) => [l.id, l])).values()].map((l) => ({ loadId: l.id, label: label(l), status: l.status, deleted: l.deletedAt != null })) }));
   const fuelLines: MoneyFuelLine[] = sts.flatMap((s) => s.lineRows.map((r) => ({ fuelId: r.fuelTransactionId!, label: r.label, settlementId: s.id, settlementNumber: s.number, purchaseSettlementId: fuelOf.get(r.fuelTransactionId!) ?? null, ...(fuelNow.get(r.fuelTransactionId!) ?? {}) })));
   return moneyIntegrity({ invoices, statements, fuelLines, qbo: { connected: conn != null, lastSyncAt: ms(cursor?.lastOkAt) }, truncated , payroll: { now: Date.now(), sent: sentRows.map((r) => ({ id: r.id, number: r.number, driver: r.driver.name, sentAt: r.payrollSentAt!.getTime() })) } });
 }

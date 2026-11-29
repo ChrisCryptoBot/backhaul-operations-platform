@@ -3,7 +3,8 @@ import { prisma } from "@/lib/db";
 import { DispatchError, assignDriver, dispatchLoad, findTruckClash, recordDriverResponse, unassignLoad } from "@/server/tl/dispatch";
 import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, handoffsOfLoad, legsOfLoad, openHandoffs, receiveHandoff, recordDrop } from "@/server/tl/relay";
 import { completeTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip } from "@/server/tl/execution";
-import { eligibleLoads, finalizeSettlement, settlementsOfLoad, startSettlement, unsettledByDriver, voidSettlement } from "@/server/tl/settlement";
+import { computeStatement } from "@/lib/settlement";
+import { eligibleLoads, finalizeSettlement, getSettlement, recordLegMiles, settlementsOfLoad, startSettlement, unsettledByDriver, voidSettlement } from "@/server/tl/settlement";
 import { saveLoadDetails } from "@/server/tl/edit";
 import { deleteLoad } from "@/server/tl/remove";
 import { listBoardRows } from "@/server/tl/queries";
@@ -497,6 +498,120 @@ describe.skipIf(!run)("Phase 3: relay settlement, lifecycle, and board chip", ()
     expect(await voidSettlement(stB.id, "Fixing leg 2", deliverAt, W3)).toEqual({ ok: true, id: stB.id });
     expect((await eligibleLoads(ids.dA, "2026-11-01", "2026-11-30", W3)).some((x) => x.loadLegId === legs[0]!.id)).toBe(true);
     expect((await eligibleLoads(ids.dB, "2026-11-01", "2026-11-30", W3)).some((x) => x.loadLegId === legs[1]!.id)).toBe(true);
+  });
+
+  /** A relay: leg 1 dropped with `miles` (or none), leg 2 received and delivered at 8 h. Both drivers are paid `pay`. */
+  async function relayed(label: string, pay: { kind: "cpm" | "percent"; rate: number }, miles: number | null) {
+    const load = await startedLoad(label, pay);
+    const h = await recordDrop(load.id, { type: "drop_hook", reason: "planned", locationName: "Tulsa yard", outgoingNext: "bobtail", ...(miles == null ? {} : { milesDriven: miles, milesSource: "eld" }) }, new Date(base.getTime() + 2 * H), W3, null);
+    await receiveHandoff(h.id, { driverId: ids.dB, vehicleId: ids.t2, pay }, new Date(base.getTime() + 3 * H), W3, null);
+    const at = new Date(base.getTime() + 8 * H);
+    expect(await completeTrip(load.id, { deliveredAt: toCentralLocal(at.getTime()), pod: "received", podNote: "Signed", fuel: "", tolls: "", misc: "", stops: [{ id: load.stops[1]!.id, arrivedAt: toCentralLocal(at.getTime() - 1_800_000), waitMinutes: "" }] }, at, W3)).toEqual({ ok: true });
+    const legs = await legsOfLoad(load.id, W3);
+    return { load, at, one: legs[0]!, two: legs[1]! };
+  }
+  const only = async (driverId: string, legId: string) => (await eligibleLoads(driverId, "2026-11-01", "2026-11-30", W3)).find((l) => l.loadLegId === legId)!;
+  const priced = (l: Awaited<ReturnType<typeof only>>) => computeStatement({ loads: [l], hours: {}, adjustments: [] });
+  const clearDay = async () => {
+    // The tests share two drivers and two trucks: a delivered load of the last test is out of the way.
+    await prisma.settlementLeg.deleteMany({ where: { workspaceId: W3 } });
+    await prisma.settlementLine.deleteMany({ where: { workspaceId: W3 } });
+    await prisma.settlement.deleteMany({ where: { workspaceId: W3 } });
+  };
+
+  test("settlements 2.5: an earlier leg with no miles leaves the last leg's blank too, never the whole load's; typed on the statement, both price", async () => {
+    await clearDay();
+    const r = await relayed("P25-BLANK", { kind: "cpm", rate: 0.6 }, null);
+    expect([r.one.milesDriven, r.two.milesDriven, r.two.milesSource, r.two.payEstimate]).toEqual([null, null, null, null]);
+    expect((await listLoadAudit(r.load.id, 25, W3)).some((e) => e.action === "delivered" && e.summary.includes("an earlier leg has none"))).toBe(true);
+    const a = await only(ids.dA, r.one.id);
+    expect(priced(a)).toMatchObject({ total: 0, blockers: [expect.stringContaining("Record leg miles")] });
+
+    // Typed wrong, out of scope, then right.
+    for (const bad of ["", "abc", "-5", "0", "5001", "12.34"]) expect(await recordLegMiles(r.one.id, bad, r.at, W3, null)).toMatchObject({ ok: false, errors: { miles: expect.any(String) } });
+    expect(await recordLegMiles(r.one.id, "212", r.at, W3, "Nowhere")).toMatchObject({ ok: false, error: "That leg does not exist." });
+    expect(await recordLegMiles(r.one.id, "212", r.at, "other-w", null)).toMatchObject({ ok: false });
+    expect(await recordLegMiles(r.one.id, "212", r.at, W3, null)).toMatchObject({ ok: true });
+    expect(priced(await only(ids.dA, r.one.id))).toMatchObject({ total: 127.2, blockers: [] });
+    expect((await prisma.loadLeg.findUniqueOrThrow({ where: { id: r.one.id } }))).toMatchObject({ milesSource: "dispatcher" });
+    expect(Number((await prisma.loadLeg.findUniqueOrThrow({ where: { id: r.one.id } })).payEstimate)).toBe(127.2);
+    // The other leg is offered what is left, and takes it only when a person records it.
+    const b = await only(ids.dB, r.two.id);
+    expect([b.legMiles, b.legMilesHint]).toEqual([null, 388]);
+    expect(await recordLegMiles(r.two.id, "388", r.at, W3, null)).toMatchObject({ ok: true });
+    expect(priced(await only(ids.dB, r.two.id)).total).toBe(232.8);
+    expect((await listLoadAudit(r.load.id, 25, W3)).filter((e) => e.action === "leg_miles_recorded")).toHaveLength(2);
+
+    // On a final statement they are what the driver was paid on.
+    const s = await startSettlement({ driverId: ids.dA, start: "2026-11-01", end: "2026-11-30" }, r.at, W3, null);
+    if (!s.ok) throw new Error("no draft");
+    const view = (await getSettlement(s.id, W3))!;
+    expect(view.statement.blockers).toEqual([]);
+    expect(await finalizeSettlement(s.id, { hours: {}, adjustments: [] }, r.at, W3, null, false, null)).toMatchObject({ ok: true });
+    expect(await recordLegMiles(r.one.id, "300", r.at, W3, null)).toMatchObject({ ok: false, error: expect.stringContaining("final statement") });
+    expect(Number((await prisma.loadLeg.findUniqueOrThrow({ where: { id: r.one.id } })).milesDriven)).toBe(212);
+  });
+
+  test("settlements 2.5: earlier miles past the load's leave the last leg's blank, never a $0 leg", async () => {
+    await clearDay();
+    const r = await relayed("P25-DETOUR", { kind: "cpm", rate: 0.6 }, 640);
+    expect([Number(r.one.milesDriven), r.two.milesDriven, r.two.payEstimate]).toEqual([640, null, null]);
+    expect(priced(await only(ids.dB, r.two.id))).toMatchObject({ blockers: [expect.stringContaining("Record leg miles")] });
+    expect((await only(ids.dB, r.two.id)).legMilesHint).toBeUndefined();
+  });
+
+  test("settlements 2.5, Q-H: percent legs that come to more than the load refuse both drivers' statements, one already settled counted, until the miles are corrected", async () => {
+    await clearDay();
+    const r = await relayed("P25-PCT", { kind: "percent", rate: 30 }, 250);
+    expect(priced(await only(ids.dB, r.two.id)).blockers).toEqual([]);
+    // Leg 1 ran a detour: 310 + 350 = 660 of 600 miles.
+    expect(await recordLegMiles(r.one.id, "310", r.at, W3, null)).toMatchObject({ ok: true });
+    for (const [driver, leg] of [[ids.dA, r.one.id], [ids.dB, r.two.id]] as const) {
+      const st = priced(await only(driver, leg));
+      expect(st.blockers).toEqual([expect.stringContaining("P25-PCT: its percent legs come to 660 mi, more than the load's 600 mi")]);
+      expect(st.blockers[0]).toContain("310 mi");
+      expect(st.blockers[0]).toContain("350 mi");
+    }
+    // Corrected to exactly the load: fine, and it stays fine once the first is settled.
+    expect(await recordLegMiles(r.one.id, "250", r.at, W3, null)).toMatchObject({ ok: true });
+    await prisma.loadLeg.updateMany({ where: { workspaceId: W3, id: { notIn: [r.one.id, r.two.id] } }, data: { status: "active" } });
+    const s = await startSettlement({ driverId: ids.dA, start: "2026-11-01", end: "2026-11-30" }, r.at, W3, null);
+    if (!s.ok) throw new Error("no draft");
+    expect(await finalizeSettlement(s.id, { hours: {}, adjustments: [] }, r.at, W3, null, false, null)).toMatchObject({ ok: true });
+    expect(await recordLegMiles(r.two.id, "350.1", r.at, W3, null)).toMatchObject({ ok: true });
+    expect(priced(await only(ids.dB, r.two.id)).blockers).toEqual([expect.stringContaining("600.1 mi, more than the load's 600 mi")]);
+    const b = await startSettlement({ driverId: ids.dB, start: "2026-11-01", end: "2026-11-30" }, r.at, W3, null);
+    if (!b.ok) throw new Error("no draft");
+    expect(await finalizeSettlement(b.id, { hours: {}, adjustments: [] }, r.at, W3, null, false, null)).toMatchObject({ ok: false, error: expect.stringContaining("P25-PCT") });
+    await recordLegMiles(r.two.id, "350", r.at, W3, null);
+    expect(await finalizeSettlement(b.id, { hours: {}, adjustments: [] }, r.at, W3, null, false, null)).toMatchObject({ ok: true });
+    await prisma.loadLeg.updateMany({ where: { workspaceId: W3, id: { notIn: [r.one.id, r.two.id] } }, data: { status: "closed" } });
+  });
+
+  test("settlements 2.5: closed legs of a cancelled relay and positioning legs with no rate or miles are listed, never paid by themselves", async () => {
+    await clearDay();
+    const cancelled = await startedLoad("P25-CANCEL", { kind: "cpm", rate: 0.6 });
+    await recordDrop(cancelled.id, { type: "drop_hook", reason: "hos", locationName: "Perryton", outgoingNext: "available_at_yard", milesDriven: 180, milesSource: "eld" }, base, W3, null);
+    await cancelLoad({ loadId: cancelled.id, reason: "broker_cancelled" } as never, base, W3, null);
+    const leg = (await legsOfLoad(cancelled.id, W3))[0]!;
+    const before = (await unsettledByDriver(W3, base)).find((u) => u.driverId === ids.dA)!;
+    expect(before.legsToDecide).toBeGreaterThanOrEqual(1);
+    expect((await eligibleLoads(ids.dA, "2026-11-01", "2026-11-30", W3)).some((l) => l.loadLegId === leg.id)).toBe(false);
+    await prisma.loadLeg.create({ data: { workspaceId: W3, loadId: cancelled.id, seq: 90, kind: "positioning", status: "closed", driverId: ids.dA, driverName: "A", endedAt: base, payKind: "cpm", payRate: 0.5 } });
+    const bare = await prisma.loadLeg.create({ data: { workspaceId: W3, loadId: cancelled.id, seq: 91, kind: "positioning", status: "closed", driverId: ids.dA, driverName: "A", endedAt: base } });
+    const after = (await unsettledByDriver(W3, base)).find((u) => u.driverId === ids.dA)!;
+    expect(after.legsNeedRate).toBe(before.legsNeedRate + 2);
+    expect(after.amount).toBe(before.amount);
+    const s = await startSettlement({ driverId: ids.dA, start: "2026-11-01", end: "2026-11-30" }, base, W3, null);
+    if (!s.ok) throw new Error("no draft");
+    const mine = (await getSettlement(s.id, W3))!.openLegs.filter((l) => l.loadId === cancelled.id);
+    expect(mine.map((l) => l.why).sort()).toEqual(["decide", "needs_miles", "needs_rate"]);
+    // Its miles recorded (none here: the driver never rolled), the positioning leg is priced and off the list.
+    const needs = mine.find((l) => l.why === "needs_miles")!;
+    expect(await recordLegMiles(needs.id, "0", base, W3, null)).toMatchObject({ ok: true });
+    expect((await getSettlement(s.id, W3))!.openLegs.some((l) => l.id === needs.id)).toBe(false);
+    expect((await eligibleLoads(ids.dA, "2026-11-01", "2026-11-30", W3)).some((l) => l.loadLegId === needs.id)).toBe(true);
+    await prisma.loadLeg.deleteMany({ where: { id: { in: [needs.id, bare.id] } } });
   });
 
   test("flat relay requires leg flat amount on drop and records incoming flat amount on receive", async () => {

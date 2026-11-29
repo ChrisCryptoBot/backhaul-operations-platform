@@ -127,7 +127,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
-import { discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
+import { discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
@@ -1671,6 +1671,14 @@ export async function saveSettlementAction(id: string, draft: Draft): Promise<Se
   await requireCan("bill");
   const out = await saveDraft(id, draft);
   if (out.ok) refreshSettlements(id);
+  return out;
+}
+
+/** The miles of a relay leg that has none, or the wrong ones: they decide what its driver is paid, so it is the billing office's (bill). */
+export async function recordLegMilesAction(loadLegId: string, miles: string): Promise<SettleResult> {
+  await requireCan("bill");
+  const out = await recordLegMiles(String(loadLegId), String(miles));
+  if (out.ok) refreshSettlements();
   return out;
 }
 

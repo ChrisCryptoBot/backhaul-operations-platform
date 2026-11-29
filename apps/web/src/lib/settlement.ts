@@ -20,6 +20,10 @@ export type SettlementLoad = {
   /** Logged / ELD driven miles when distinct from billable `loadedMiles` (Addendum P.2). */
   loggedMiles?: number | null;
   payMilesBasis?: PayMilesBasis;
+  /** A haul leg with no miles: what the load's other legs leave of its miles, offered as a hint and never taken by itself. */
+  legMilesHint?: number | null;
+  /** A percent haul leg: every percent leg of its load with its miles, settled or not, whoever drove it (settlements plan 2.5). Together they cannot come to more than the load's own miles. */
+  percentLegs?: Array<{ label: string; miles: number | null }>;
   loadNumber: string | null;
   origin: string | null;
   destination: string | null;
@@ -239,6 +243,17 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
     if (l.amount == null && !errors[`hours.${key}`]) {
       blockers.push(l.payKind === "hourly" ? `Enter the hours for ${l.loadNumber ?? "an hourly load"}.` : `Record leg miles for ${l.loadNumber ?? "a relay leg"}.`);
     }
+  }
+  // Percent legs of one load are paid a share of it by their miles, so together they cannot come to more than the whole load's share: the miles are wrong, or one leg's is a detour the percent
+  // does not pay for. Refused until a person corrects them (Q-H), never scaled down quietly.
+  const checked = new Set<string>();
+  for (const l of input.loads) {
+    if (!l.percentLegs || checked.has(l.loadId)) continue;
+    checked.add(l.loadId);
+    const tenths = (n: number) => Math.round(n * 10);
+    const miles = l.percentLegs.reduce((sum, p) => sum + tenths(p.miles ?? 0), 0);
+    if (l.loadedMiles > 0 && miles > tenths(l.loadedMiles))
+      blockers.push(`${l.loadNumber ?? "A relay load"}: its percent legs come to ${milesText(miles / 10)}, more than the load's ${milesText(l.loadedMiles)} (${l.percentLegs.map((p) => `${p.label} ${p.miles == null ? "no miles" : milesText(p.miles)}`).join(", ")}). Correct the miles that are wrong.`);
   }
   if (Object.keys(errors).length > 0) blockers.unshift("Fix what is marked.");
   if (lines.length === 0 && adjustments.length === 0 && !deductions.some((d) => d.kind === "escrow_release")) blockers.push("There is nothing to pay on this statement.");

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
+import { allowPayWithoutTinAction, discardSettlementAction, finalizeSettlementAction, markSettlementPaidAction, recordLegMilesAction, resolvePayrollStatusAction, saveSettlementAction, startSettlementAction, voidSettlementAction } from "@/app/(desk)/actions";
 import type { Company } from "@/lib/company";
 import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
@@ -122,7 +122,7 @@ export function StartStatement({ presets, initial, label = "Start a statement", 
             e.preventDefault();
             void go();
           }}>
-          <p className="tl-note">It lists the loads the driver delivered in the period that are not already paid on another statement. You add hours, deductions and extras before you finalize it.</p>
+          <p className="tl-note">It lists the loads the driver delivered in the period that are not already paid on another statement. You add hours, deductions and extras before you finalize it. With no loads it can still pay a receipt or a fuel refund, return escrow, or settle a TONU.</p>
           <Fld label="Driver" error={errors.driverId}>
             <DriverPicker
               id={driverId}
@@ -189,6 +189,7 @@ export function SettlementEditor({
   escrowHeldCents = 0,
   reimbursements = [],
   fuelRefunds = [],
+  openLegs = [],
   canEdit = true,
   who = "Accounting or Admin",
   workerType = "contractor",
@@ -213,6 +214,8 @@ export function SettlementEditor({
   reimbursements?: { receiptId: string; label: string; amount: number }[];
   /** Fuel purchases the card voided after an earlier statement took them off: paid back on this one (settlements plan 1.3). */
   fuelRefunds?: { fuelId: string; label: string; amount: number }[];
+  /** Closed legs of theirs in the period that no statement prices by itself (settlements plan 2.5). */
+  openLegs?: { id: string; loadId: string; loadNumber: string | null; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string }[];
   canEdit?: boolean;
   who?: string;
   /** W-2 or 1099, as the driver is classified now: a company driver's statement cannot come to nothing or less (settlements plan 2.1). */
@@ -241,12 +244,62 @@ export function SettlementEditor({
   const [serverErrors, setServerErrors] = React.useState<Record<string, string>>({});
   const [confirmNegative, setConfirmNegative] = React.useState(false);
 
+  // The miles typed for a relay leg, kept until they are recorded on it. They are the leg's, not the draft's, so they are kept and recorded on their own: saving the draft does not drop them.
+  const [{ miles: legMiles }, setLegMiles, keptMiles] = useDraft<{ miles: Record<string, string> }>(`settlement-miles:${id}`, { miles: {} });
+  const [legBusy, setLegBusy] = React.useState<string | null>(null);
+  const typedMiles = (id: string, recorded: number | null | undefined) => {
+    const t = legMiles[id];
+    return t != null && t.trim() !== "" && Number(t.replace(/,/g, "")) !== recorded ? t : null;
+  };
+  const setMiles = (id: string, v: string | null) =>
+    setLegMiles((all) => {
+      const miles = { ...all.miles };
+      if (v == null) delete miles[id];
+      else miles[id] = v;
+      return { miles };
+    });
+  async function recordMiles(id: string) {
+    if (legBusy != null) return;
+    setLegBusy(id);
+    setServerErrors((e) => ({ ...e, [`miles.${id}`]: "" }));
+    try {
+      const got = await attempt(() => recordLegMilesAction(id, legMiles[id] ?? ""));
+      const error = !got.ok ? got.message : got.value.ok ? null : (got.value.errors?.miles ?? got.value.error ?? "That could not be recorded.");
+      if (error) return setServerErrors((e) => ({ ...e, [`miles.${id}`]: error }));
+      setMiles(id, null);
+      toast({ text: "Leg miles recorded.", tone: "ok" });
+      router.refresh();
+    } finally {
+      setLegBusy(null);
+    }
+  }
+  const milesField = (id: string, name: string, recorded: number | null | undefined, hint?: number | null) => (
+    <span className="st-miles">
+      <label>
+        <span className="db-sr-only">Miles for {name}</span>
+        <input inputMode="decimal" value={legMiles[id] ?? (recorded == null ? "" : String(recorded))} placeholder={hint != null ? `${hint}?` : "miles"} onChange={(e) => setMiles(id, e.target.value)} aria-invalid={errors[`miles.${id}`] ? true : undefined} />
+      </label>
+      {typedMiles(id, recorded) != null ? (
+        <button type="button" className="tl-btn sm" disabled={legBusy != null} aria-busy={legBusy === id || undefined} onClick={() => void recordMiles(id)}>
+          {legBusy === id ? "Recording…" : "Record"}
+        </button>
+      ) : null}
+      {errors[`miles.${id}`] ? (
+        <span className="th-err" role="alert">
+          {errors[`miles.${id}`]}
+        </span>
+      ) : null}
+    </span>
+  );
+
   // The deductions: what is skipped this time (with why) and an escrow release (with why). Worked out by the same function the server finalizes with.
   const choices = form.deductions ?? initialDeductions;
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
   const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
-  const errors = { ...(tried ? st.errors : {}), ...serverErrors };
+  const errors: Record<string, string> = { ...(tried ? st.errors : {}), ...serverErrors };
+  const unrecorded = loads.filter((l) => l.loadLegId && typedMiles(l.loadLegId, l.legMiles) != null).map((l) => l.loadNumber ?? "a leg");
+  const held = [...st.blockers, ...(unrecorded.length > 0 ? [`Record the miles you typed for ${unrecorded.join(", ")}.`] : [])];
   const draft = { hours, adjustments: rows, fuel: pickedFuel, deductions: choices, version };
   // A copy kept from before someone else saved this draft (plan 1.5): the lines they saved that are not in it are named, so saving never drops them unseen, and can be added back.
   const same = (a: AdjustmentInput, b: AdjustmentInput) => a.label.trim() === b.label.trim() && a.amount.trim() === b.amount.trim();
@@ -294,6 +347,7 @@ export function SettlementEditor({
       const out = got.value;
       if (out.ok) {
         kept.saved();
+        keptMiles.saved();
         toast({ text: `${number} finalized for ${usd(st.total, 2)}.`, tone: "ok" });
         router.refresh();
       } else {
@@ -346,7 +400,7 @@ export function SettlementEditor({
                     <th>Load</th>
                     <th>Delivered</th>
                     <th>How it is worked out</th>
-                    <th>Hours</th>
+                    <th>{loads.some((l) => l.loadLegId) ? "Hours or miles" : "Hours"}</th>
                     <th className="num">Pay</th>
                   </tr>
                 </thead>
@@ -380,6 +434,8 @@ export function SettlementEditor({
                                 </span>
                               ) : null}
                             </label>
+                          ) : src.loadLegId && (l.payKind === "cpm" || l.payKind === "percent") ? (
+                            milesField(src.loadLegId, `${l.loadNumber ?? "this load"}, ${src.legLabel ?? "this leg"}`, src.legMiles, src.legMilesHint)
                           ) : (
                             <span className="dim">—</span>
                           )}
@@ -392,6 +448,36 @@ export function SettlementEditor({
               </table>
             )}
           </section>
+
+          {openLegs.length > 0 ? (
+            <section className="tl-card">
+              <h2>{`Not on this statement · ${openLegs.length}`}</h2>
+              <p className="tl-note st-ded-note">Legs {driverName} drove in this period that the desk cannot price. Nothing is paid for them by itself: record the miles, or add what is owed as an adjustment.</p>
+              <table className="tl-table" aria-label="Legs not on this statement">
+                <thead>
+                  <tr>
+                    <th scope="col">Load</th>
+                    <th scope="col">Ended</th>
+                    <th scope="col">What is missing</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {openLegs.map((l) => (
+                    <tr key={l.id}>
+                      <td>
+                        <Link href={`/loads/${l.loadId}`}>{l.loadNumber ?? "—"}</Link>
+                        <div className="tl-sub">{l.label}</div>
+                      </td>
+                      <td>{l.endedAt ? shortDate(new Date(l.endedAt)) : "—"}</td>
+                      <td>
+                        {l.why === "decide" ? (l.load === "tonu" ? "The load became a TONU: decide if they are owed for this leg" : "The load was cancelled: decide if they are owed for this leg") : l.why === "needs_rate" ? "No rate for this leg: add its pay as an adjustment if it is owed" : milesField(l.id, `${l.loadNumber ?? "this load"}, ${l.label}`, null)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
 
           <section className="tl-card">
             <h2>Adjustments</h2>
@@ -583,7 +669,7 @@ export function SettlementEditor({
                 </dd>
               </div>
             </dl>
-            {tried || st.blockers.length > 0 ? st.blockers.map((b) => <p key={b} className="tl-note warn" role="status">{b}</p>) : null}
+            {tried || held.length > 0 ? held.map((b) => <p key={b} className="tl-note warn" role="status">{b}</p>) : null}
             {st.cautions.map((c) => (
               <p key={c} className="tl-note">{c}</p>
             ))}
@@ -594,7 +680,7 @@ export function SettlementEditor({
                 <button type="button" className="tl-btn" disabled={busy != null} aria-busy={busy === "save" || undefined} onClick={() => void save()}>
                   {busy === "save" ? "Saving…" : "Save draft"}
                 </button>
-                <button type="button" className="tl-btn primary" disabled={busy != null || st.blockers.length > 0} aria-busy={busy === "finalize" || undefined} onClick={() => setConfirm("finalize")}>
+                <button type="button" className="tl-btn primary" disabled={busy != null || held.length > 0} aria-busy={busy === "finalize" || undefined} onClick={() => setConfirm("finalize")}>
                   {busy === "finalize" ? "Finalizing…" : "Finalize statement"}
                 </button>
                 <button type="button" className="tl-btn" disabled={busy != null} aria-busy={busy === "discard" || undefined} onClick={() => setConfirm("discard")} style={{ marginLeft: "auto" }}>
