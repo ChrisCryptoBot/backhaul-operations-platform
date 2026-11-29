@@ -78,6 +78,12 @@ export default async function StatementPage({ params }: { params: { id: string }
           reimbursements={s.reimbursements}
           fuelRefunds={s.fuelRefunds}
           toDecide={s.toDecide}
+          held={s.held}
+          initialPercent={s.percent}
+          notes={s.notes}
+          releaseNote={s.releaseNote}
+          suggestions={s.suggestions}
+          payRates={s.payRates}
           adjustmentLoads={s.adjustmentLoads}
           interest={s.interest}
           escrowBack={s.escrowBack}

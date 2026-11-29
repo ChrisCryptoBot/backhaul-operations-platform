@@ -3,6 +3,7 @@ import { percentOf, percentText, type PayKind } from "./pay";
 import { milesGapSummary, type PayMilesBasis } from "./pay-arrangement";
 import { parseCentralLocal, toCentralLocal } from "./zoned";
 import { DEDUCTION_ROW_LABEL, needsNegativeConfirm, type DeductionLine } from "./deductions";
+import { COVERED_BY, coveredCents, coverLabel, type BilledCharge, type CoverKind } from "./pay-items";
 import { adjustmentLabel, adjustmentProblem, isAdjustmentType, type AdjustmentType } from "./adjustments";
 
 /**
@@ -40,6 +41,14 @@ export type SettlementLoad = {
   /** Where the broker's payment to the desk stands, so the dispatcher can see it. It does not hold the statement. */
   /** Where the customer's payment stands. "paid_short" is paid and closed for less than the invoice (a short pay or a write-off). */
   brokerStatus: "paid" | "paid_short" | "invoiced" | "not_invoiced";
+  /** Percent pay: the charges billed on the load by kind, and the kinds this driver's percent covers unless the line is ticked otherwise (settlements plan 4.7, Q-B). */
+  charges?: BilledCharge[];
+  covers?: CoverKind[];
+  /** Delivered with no proof of delivery, and none added since (settlements plan 4.6); `podAllowed`: someone let it through a hold. */
+  noPod?: boolean;
+  podAllowed?: boolean;
+  /** When its delivery papers were in (the first proof of delivery filed, else the delivery; null while there are none): where the 15 days of 376.12(f) count from. */
+  papersAt?: string | null;
 };
 
 export type StatementLine = {
@@ -54,6 +63,10 @@ export type StatementLine = {
   payKind: PayKind;
   payRate: number;
   hours: number | null;
+  /** Hourly pay worked on the assignment's estimated hours: nobody typed any (settlements plan 4.4). */
+  estimated?: true;
+  /** Percent pay: the total the percent was taken of. */
+  percentOf?: number;
   /** Null while an hourly load has no hours or a relay leg lacks miles. */
   amount: number | null;
   brokerStatus: SettlementLoad["brokerStatus"];
@@ -148,6 +161,8 @@ export type Statement = {
   deductionsTotal: number;
   /** Rule K: deductions or escrow take this statement below zero, so finalizing it needs a person to confirm. */
   needsConfirm: boolean;
+  /** A contractor's hourly line is paid on estimated hours, so finalizing it needs a person to say so (settlements plan 4.4). */
+  needsEstimateOk: boolean;
   /** Net pay: pay for the loads, less fuel, plus the adjustments (a deduction among them is negative), plus the deduction lines (signed). */
   total: number;
   errors: Record<string, string>;
@@ -182,7 +197,21 @@ function capCarried(lines: readonly DeductionLine[], otherCents: number): Deduct
   });
 }
 
-export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null; notes?: readonly string[]; adjustmentLoads?: readonly AdjustmentLoad[] }): Statement {
+/** A draft's own choice of what a percent line covers, by line (loadLegId or loadId): none is the driver's. */
+export type PercentChoices = Record<string, CoverKind[]>;
+/** The charges a percent line covers: the line's own ticks, else the driver's agreement. */
+export const coversOf = (l: Pick<SettlementLoad, "loadId" | "loadLegId" | "covers">, percent: PercentChoices | undefined): CoverKind[] => percent?.[lineKey(l)] ?? l.covers ?? [];
+/** What a percent line's percent is taken of: the rate confirmation and the billed charges it covers. */
+export const percentBase = (l: Pick<SettlementLoad, "rateConTotal" | "charges">, kinds: readonly CoverKind[]): number => dollars(cents(l.rateConTotal) + coveredCents(l.charges, kinds));
+
+/** What a load or leg pays with nothing typed on it: the owed list and the phone's estimate. A company driver's hourly line has no pay until hours are typed. */
+export function estimatedPay(l: SettlementLoad, workerType: "employee" | "contractor" | null): number | null {
+  const isLeg = l.loadLegId != null;
+  const miles = !isLeg && l.loggedMiles != null ? milesGapSummary(l.loggedMiles, l.loadedMiles, l.payMilesBasis ?? "logged").paidMiles : l.loadedMiles;
+  return linePay(l.payKind, l.payRate, miles, workerType === "employee" ? null : l.assignedHours, percentBase(l, l.covers ?? []), l.legMiles ?? null, isLeg);
+}
+
+export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null; notes?: readonly string[]; adjustmentLoads?: readonly AdjustmentLoad[]; percent?: PercentChoices }): Statement {
   const errors: Record<string, string> = { ...(input.deductionErrors ?? {}) };
   const blockers: string[] = [];
   const cautions: string[] = [];
@@ -191,14 +220,20 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
     const key = lineKey(l);
     const isLeg = l.loadLegId != null;
     let hours: number | null = null;
+    let estimated = false;
     if (l.payKind === "hourly") {
       const typed = parseHours(input.hours[key]);
       if (typed.error) errors[`hours.${key}`] = typed.error;
-      hours = typed.value ?? l.assignedHours;
+      // A company driver is paid for hours worked (29 CFR 516.2(a)(7)): never the estimate the assignment was sent with.
+      hours = typed.value ?? (input.workerType === "employee" ? null : l.assignedHours);
+      estimated = typed.value == null && !typed.error && hours != null;
     }
+    const kinds = l.payKind === "percent" ? coversOf(l, input.percent) : [];
+    const base = percentBase(l, kinds);
+    const taken = (l.charges ?? []).filter((c) => kinds.includes(c.kind) && c.amount !== 0);
     const gap = !isLeg && l.loggedMiles != null ? milesGapSummary(l.loggedMiles, l.loadedMiles, l.payMilesBasis ?? "logged") : null;
     const effectiveMiles = gap ? gap.paidMiles : l.loadedMiles;
-    const amount = linePay(l.payKind, l.payRate, effectiveMiles, hours, l.rateConTotal, l.legMiles ?? null, isLeg);
+    const amount = linePay(l.payKind, l.payRate, effectiveMiles, hours, base, l.legMiles ?? null, isLeg);
     return {
       loadId: l.loadId,
       ...(isLeg ? { loadLegId: l.loadLegId, legLabel: l.legLabel ?? null } : {}),
@@ -206,10 +241,12 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
       loadNumber: l.loadNumber,
       lane: l.legLabel ?? `${l.origin ?? "?"} → ${l.destination ?? "?"}`,
       deliveredAt: l.deliveredAt,
-      basis: basisText(l.payKind, l.payRate, effectiveMiles, hours, l.rateConTotal, l.legMiles ?? null, isLeg),
+      basis: `${basisText(l.payKind, l.payRate, effectiveMiles, hours, base, l.legMiles ?? null, isLeg)}${taken.length > 0 ? ` (with ${[...new Set(taken.map((c) => coverLabel(c.kind).toLowerCase()))].join(", ")})` : ""}${estimated ? " (estimated)" : ""}`,
       payKind: l.payKind,
       payRate: l.payRate,
       hours,
+      ...(estimated ? { estimated: true as const } : {}),
+      ...(l.payKind === "percent" ? { percentOf: base } : {}),
       amount,
       brokerStatus: l.brokerStatus
     };
@@ -254,7 +291,7 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
   for (const l of lines) {
     const key = lineKey(l);
     if (l.amount == null && !errors[`hours.${key}`]) {
-      blockers.push(l.payKind === "hourly" ? `Enter the hours for ${l.loadNumber ?? "an hourly load"}.` : `Record leg miles for ${l.loadNumber ?? "a relay leg"}.`);
+      blockers.push(l.payKind === "hourly" ? `Enter the hours for ${l.loadNumber ?? "an hourly load"}.${input.workerType === "employee" && input.loads.some((x) => lineKey(x) === key && x.assignedHours != null) ? " A company driver is paid for the hours worked, not the estimate." : ""}` : `Record leg miles for ${l.loadNumber ?? "a relay leg"}.`);
     }
   }
   // Percent legs of one load are paid a share of it by their miles, so together they cannot come to more than the whole load's share: the miles are wrong, or one leg's is a detour the percent
@@ -279,6 +316,18 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
   if (needsConfirm && !employee)
     cautions.push(`What comes off is more than the pay, which takes this statement below zero, to a negative amount: the driver ends up owing ${usd(dollars(-totalCents), 2)}. Finalizing it needs you to confirm that; the shortfall is then carried forward and taken back on their next statements, as far as each one covers it.`);
   else if (totalCents === 0 && !employee && blockers.length === 0) cautions.push("This statement comes to $0.00, so there is nothing to pay. Finalizing it settles it.");
+  const guessed = lines.filter((l) => l.estimated);
+  const needsEstimateOk = guessed.length > 0;
+  if (needsEstimateOk) cautions.push(`${guessed.map((l) => l.loadNumber ?? "An hourly load").join(", ")}: estimated hours, not entered. Type the hours, or tick that the estimate is right when you finalize.`);
+  const bare = input.loads.filter((l) => l.noPod).length;
+  if (bare > 0) cautions.push(`${bare} of these ${bare === 1 ? "loads was" : "loads were"} delivered with no proof of delivery, and none has come in since.`);
+  const unbilled = input.loads.filter((l) => l.payKind === "percent" && l.brokerStatus === "not_invoiced" && (l.charges ?? []).length === 0 && coversOf(l, input.percent).length > 0).length;
+  if (unbilled > 0) cautions.push(`${unbilled} percent ${unbilled === 1 ? "load is" : "loads are"} not invoiced yet, so the charges the percent covers are not in it. What is billed later is paid as an adjustment.`);
+  for (const a of adjustments) {
+    const kind = a.type && a.loadId ? COVERED_BY[a.type as keyof typeof COVERED_BY] : undefined;
+    if (kind && input.loads.some((l) => l.loadId === a.loadId && l.payKind === "percent" && coversOf(l, input.percent).includes(kind) && (l.charges ?? []).some((c) => c.kind === kind && c.amount > 0)))
+      cautions.push(`${a.loadNumber ?? "A load"}: ${coverLabel(kind).toLowerCase()} is in the percent and on a line of its own, so it is paid twice.`);
+  }
   const short = lines.filter((l) => l.brokerStatus === "paid_short").length;
   if (short > 0) cautions.push(`${short} of these ${short === 1 ? "loads was" : "loads were"} paid short by the customer. A percent is worked on the agreed rate, so the driver is paid on the full rate; adjust it below if you share the loss.`);
   const unpaid = lines.filter((l) => l.brokerStatus !== "paid" && l.brokerStatus !== "paid_short").length;
@@ -289,7 +338,7 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
   if (refundCents > 0) cautions.push(`${usd(dollars(refundCents), 2)} of this is fuel card purchases the card voided after an earlier statement took them off: paid back here, once.`);
   if (backCents > 0) cautions.push(`${usd(dollars(backCents), 2)} of this is receipts paid back, not wages. Sent to payroll, it goes as a reimbursement apart from the wages, so it is not taxed as pay.`);
 
-  return { lines, adjustments, fuel, fuelTotal: dollars(fuelCents), loadsTotal: dollars(loadsCents), adjustmentsTotal: dollars(adjustmentCents), deductions, deductionsTotal: dollars(deductionCents), needsConfirm, total: dollars(totalCents), errors, blockers, cautions };
+  return { lines, adjustments, fuel, fuelTotal: dollars(fuelCents), loadsTotal: dollars(loadsCents), adjustmentsTotal: dollars(adjustmentCents), deductions, deductionsTotal: dollars(deductionCents), needsConfirm, needsEstimateOk, total: dollars(totalCents), errors, blockers, cautions };
 }
 
 // ── The period ─────────────────────────────────────────────────────────────────────────────────
@@ -459,7 +508,7 @@ export function statementOf(lines: StatementLine[], adjustments: Adjustment[], f
   const fuelCents = fuel.reduce((sum, f) => sum + cents(f.amount), 0);
   const deductionCents = deductions.reduce((sum, d) => sum + cents(d.amount), 0);
   const totalCents = loadsCents - fuelCents + adjustmentCents + deductionCents;
-  return { lines, adjustments, fuel, fuelTotal: dollars(fuelCents), loadsTotal: dollars(loadsCents), adjustmentsTotal: dollars(adjustmentCents), deductions, deductionsTotal: dollars(deductionCents), needsConfirm: false, total: dollars(totalCents), errors: {}, blockers: [], cautions: [] };
+  return { lines, adjustments, fuel, fuelTotal: dollars(fuelCents), loadsTotal: dollars(loadsCents), adjustmentsTotal: dollars(adjustmentCents), deductions, deductionsTotal: dollars(deductionCents), needsConfirm: false, needsEstimateOk: false, total: dollars(totalCents), errors: {}, blockers: [], cautions: [] };
 }
 
 /** Whether a statement is net pay (something came off or was paid back on it) rather than gross pay: fuel, a deduction, escrow, an advance repaid or escrow released. */

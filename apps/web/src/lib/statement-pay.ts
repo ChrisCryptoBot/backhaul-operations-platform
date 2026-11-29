@@ -88,10 +88,11 @@ const wholeDays = (fromMs: number, toMs: number): number => {
   return (diff - (diff % DAY_MS)) / DAY_MS;
 };
 
-export function unpaidAge(finalizedAt: Date | string | null, now: Date | number, workerType: string | null): { days: number; tone: AgeTone } | null {
+/** `payClockFrom` (settlements plan 4.6): where a contractor's 15 days began, when their delivery papers came in; it is counted from there, never from a finalize that came later. */
+export function unpaidAge(finalizedAt: Date | string | null, now: Date | number, workerType: string | null, payClockFrom: Date | string | null = null): { days: number; tone: AgeTone } | null {
   if (!finalizedAt) return null;
   const nowMs = typeof now === "number" ? now : now.getTime();
-  const days = wholeDays(new Date(finalizedAt).getTime(), nowMs);
+  const days = wholeDays(new Date(workerType !== "employee" && payClockFrom ? payClockFrom : finalizedAt).getTime(), nowMs);
   if (workerType === "employee") return { days, tone: days >= LATE_DAYS.employee ? "late" : null };
   return { days, tone: days >= LATE_DAYS.contractor ? "late" : days >= AMBER_DAYS_CONTRACTOR ? "amber" : null };
 }

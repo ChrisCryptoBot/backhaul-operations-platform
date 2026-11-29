@@ -7,8 +7,7 @@ import { assertStatementSafe, driverSafeStatement, payPlan, phoneRev, toBalanceR
 import { deskFileFolder } from "@/lib/load-documents";
 import { rateConTotal } from "@/lib/pay";
 import { loadSecrets } from "@/lib/secret-text";
-import { linePay } from "@/lib/settlement";
-import { milesGapSummary } from "@/lib/pay-arrangement";
+import { estimatedPay } from "@/lib/settlement";
 import { buildStatementPdf } from "@/lib/statement-pdf";
 import { toCentralLocal } from "@/lib/zoned";
 import { num } from "@/server/tl/convert";
@@ -71,8 +70,10 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
       if (!s || !data || s.status === "draft") continue;
       const loads = await prisma.load.findMany({ where: { workspaceId, id: { in: s.statement.lines.map((l) => l.loadId) } }, select: { quotedRevenue: true, actualRevenue: true, fuelSurcharge: true, tonuRevenue: true, layoverPay: true, invoicedAmount: true } });
       const figures = figuresFor.get(w.id) ?? false;
+      // What each percent was taken of, which may take in charges billed on the load (settlements plan 4.7).
+      const shown = new Set(s.statement.lines.flatMap((l) => (l.percentOf == null ? [] : [l.percentOf])));
       // With the figures on, the total a percent is taken of is the driver's to see; what else the load pays never is.
-      const secrets = loads.flatMap((l) => loadSecrets(l).filter((n) => !figures || n !== rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge))));
+      const secrets = loads.flatMap((l) => loadSecrets(l).filter((n) => !figures || (n !== rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge)) && !shown.has(n))));
       const pdf = await buildStatementPdf({ ...data, freight: figures ? data.freight : undefined, voidReason: null, statement: driverSafeStatement(data.statement, figures) });
       const path = `${deskFileFolder(orgId, w.driverSub)}st-${w.id}-${createHash("sha256").update(pdf).digest("hex").slice(0, 10)}.pdf`;
       const row = toStatementRow({ orgId, driverSub: w.driverSub, s, pdfPath: path, rev: w.rev, tz, figures });
@@ -110,11 +111,7 @@ async function balanceRows(orgId: string, workspaceId: string, drivers: readonly
   for (const [i, d] of drivers.entries()) {
     const b = ledger.get(d.id)!;
     const loads = await eligibleLoads(d.id, from, today, workspaceId);
-    const pays = loads.map((l) => {
-      const isLeg = l.loadLegId != null;
-      const effectiveMiles = !isLeg && l.loggedMiles != null ? milesGapSummary(l.loggedMiles, l.loadedMiles, l.payMilesBasis ?? "logged").paidMiles : l.loadedMiles;
-      return linePay(l.payKind, l.payRate, effectiveMiles, l.assignedHours, l.rateConTotal, l.legMiles ?? null, isLeg);
-    });
+    const pays = loads.map((l) => estimatedPay(l, workerTypes.get(d.id) ?? null));
     out.push(
       toBalanceRow({
         orgId,

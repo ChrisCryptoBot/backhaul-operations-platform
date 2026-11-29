@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { usd } from "@/lib/desk-format";
 import { MAX_REASON, MIN_REASON, RECEIPT_LABEL, reimbursedLabel, type ReceiptKind, type ReceiptState } from "@/lib/driver-receipts";
 import { inScope, terminalFilter, type Terminals } from "@/lib/scope";
+import { receiptCardMatches, receiptNote, receiptTwins } from "./statement-notes";
 import { recordAudit } from "./audit";
 import { currentActor } from "./identity";
 import { currentAllowed } from "./scope";
@@ -31,6 +32,8 @@ export type ReceiptView = {
   hasPhoto: boolean;
   photoMissing: string | null;
   statement: { id: string; number: string } | null;
+  /** What it may be a repeat of (settlements plan 4.5): the same receipt sent before, or fuel the card already paid for. Only on one waiting for a decision. */
+  looksLike: { short: string; full: string } | null;
 };
 
 const SHOWN_DECIDED = 15;
@@ -44,6 +47,8 @@ export async function receiptQueue(workspaceId = currentWorkspaceId(), allowed?:
     prisma.driverReceipt.findMany({ where: { ...where, state: "submitted" }, include, orderBy: [{ sentAt: "asc" }, { id: "asc" }], take: 200 }),
     prisma.driverReceipt.findMany({ where: { ...where, state: { not: "submitted" } }, include, orderBy: [{ decidedAt: "desc" }, { id: "asc" }], take: SHOWN_DECIDED })
   ]);
+  const ids = waiting.map((r) => r.id);
+  const [twins, cards] = await Promise.all([receiptTwins(prisma, workspaceId, ids), receiptCardMatches(prisma, workspaceId, ids)]);
   const view = (r: (typeof waiting)[number]): ReceiptView => ({
     id: r.id,
     driverId: r.driverId,
@@ -59,7 +64,8 @@ export async function receiptQueue(workspaceId = currentWorkspaceId(), allowed?:
     sentAt: r.sentAt,
     hasPhoto: r.storageKey != null,
     photoMissing: r.photoMissing,
-    statement: r.settlement
+    statement: r.settlement,
+    looksLike: receiptNote(twins.get(r.id), cards.get(r.id))
   });
   return { waiting: waiting.map(view), decided: decided.map(view) };
 }

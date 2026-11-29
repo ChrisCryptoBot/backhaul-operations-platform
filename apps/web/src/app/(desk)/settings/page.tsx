@@ -1,6 +1,9 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import React from "react";
+import { PayItemsForm } from "@/components/desk/pay-items-form";
+import { COVER_KINDS, coversText, coversWords, parseCovers } from "@/lib/pay-items";
+import { payItemRates } from "@/server/tl/pay-items";
 import { savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
 import { PAY_ARRANGEMENTS, PAY_ARRANGEMENT_LABEL, PAY_MILES_BASES, PAY_MILES_BASIS_LABEL } from "@/lib/pay-arrangement";
 import { workspacePaySettings } from "@/server/tl/dispatch";
@@ -86,6 +89,7 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const admin = can(me.role, me.grants, "admin");
   const zone = await workspaceTimezone(currentWorkspaceId());
   const paySettings = await workspacePaySettings(currentWorkspaceId());
+  const covers = parseCovers(paySettings.percentCovers);
   const [keyStatus, hooks, factoringTerms] = await Promise.all([allCredentialStatus(), webhookPaths(), getFactoringTerms()]);
   const host = headers().get("x-forwarded-host") ?? headers().get("host") ?? "";
   const integrationsOrigin = host ? `${headers().get("x-forwarded-proto") ?? "https"}://${host}` : "";
@@ -402,6 +406,34 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
           </form>
           <span className="tl-sub">{PAY_MILES_BASIS_LABEL[paySettings.payMilesBasis]}.</span>
         </div>
+        <div className="st-row">
+          <span className="th-label" id="st-pay-pct">A percent also covers</span>
+          <form action={savePaySettingsAction} className="t-seg" role="group" aria-labelledby="st-pay-pct">
+            {COVER_KINDS.map((c) => (
+              <button key={c.key} type="submit" name="percentCovers" value={coversText(covers.includes(c.key) ? covers.filter((k) => k !== c.key) : [...covers, c.key])} aria-pressed={covers.includes(c.key)}>
+                {c.label}
+              </button>
+            ))}
+          </form>
+          <span className="tl-sub">A driver paid a percent gets it of {coversWords(covers)}, as billed. A driver&apos;s own agreement, or one load on a statement, can differ.</span>
+        </div>
+        <div className="st-row">
+          <span className="th-label" id="st-pay-pod">Hold pay until the POD is in</span>
+          <form action={savePaySettingsAction} className="t-seg" role="group" aria-labelledby="st-pay-pod">
+            {(["off", "on"] as const).map((v) => (
+              <button key={v} type="submit" name="podHold" value={v} aria-pressed={paySettings.podHold === (v === "on")}>
+                {v === "on" ? "On" : "Off"}
+              </button>
+            ))}
+          </form>
+          <span className="tl-sub">{paySettings.podHold ? "A contractor's load delivered with no proof of delivery stays off their statement until one is added or someone overrides it." : "A load delivered with no proof of delivery is paid, with a caution on the statement."}</span>
+        </div>
+      </Card>
+      <Card title="Pay for extras" className="tl-card">
+        <p className="tl-note st-ded-note">
+          What drivers are paid for detention, layover, an extra stop and a tarp. Statements suggest them from what a load&apos;s stops recorded; nothing is paid until someone adds it. Zero means never suggested.
+        </p>
+        <PayItemsForm rates={await payItemRates(currentWorkspaceId())} />
       </Card>
       <Card title="Escrow interest" className="tl-card">
         <p className="tl-note st-ded-note">

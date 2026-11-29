@@ -7,6 +7,7 @@ import { PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validate
 import { COST_ARCHETYPES, normalizeArchetype, normalizeFscCutAnswer } from "@/truelane/lib/domain/costArchetype";
 import { categoriesCarrySplit, resolveWizardInsurance } from "@/truelane/lib/insuranceFields";
 import type { AuditSnapshot } from "@/lib/audit-diff";
+import { coversText, coversWords, parseCovers } from "@/lib/pay-items";
 import { recordAudit } from "./audit";
 import { lockWorkspace, roomFor } from "./plan";
 import { num, numOrNull } from "./convert";
@@ -209,6 +210,20 @@ export async function setFreightFigures(id: string, on: boolean, now = new Date(
   await prisma.$transaction(async (tx) => {
     await tx.driver.update({ where: { id }, data: { freightFigures: on } });
     await recordAudit({ entity: "fleet", action: "freight_figures_set", summary: `${d.name}: rated freight bill figures ${on ? "put on" : "taken off"} their statements`, before: { "Freight bill figures": d.freightFigures ? "On" : "Off" }, after: { "Freight bill figures": on ? "On" : "Off" }, at: now, workspaceId }, tx);
+  });
+  return { ok: true };
+}
+
+/** What this driver's percent covers when their agreement differs from the fleet's (settlements plan 4.7): a list, or null to follow the fleet. The payroll office's (the caller checks payout); audited. */
+export async function setPercentCovers(id: string, covers: string | null, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<ActResult> {
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) }, select: { name: true, percentCovers: true } });
+  if (!d) return { ok: false, error: "That driver does not exist." };
+  const next = covers == null ? null : coversText(parseCovers(covers));
+  if (d.percentCovers === next) return { ok: true };
+  const said = (v: string | null) => (v == null ? "The fleet's setting" : coversWords(parseCovers(v)));
+  await prisma.$transaction(async (tx) => {
+    await tx.driver.update({ where: { id }, data: { percentCovers: next } });
+    await recordAudit({ entity: "fleet", action: "percent_covers_set", summary: `${d.name}: their percent covers ${next == null ? "what the fleet's setting says" : said(next)}`, before: { "Percent covers": said(d.percentCovers) }, after: { "Percent covers": said(next) }, at: now, workspaceId }, tx);
   });
   return { ok: true };
 }

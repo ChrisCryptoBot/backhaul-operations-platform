@@ -412,14 +412,16 @@ export async function unassignLoad(loadId: string, reason: string | null, now = 
 export async function workspacePaySettings(
   workspaceId = currentWorkspaceId(),
   db: Pick<typeof prisma, "workspace"> = prisma
-): Promise<{ defaultPayArrangement: PayArrangement; payMilesBasis: PayMilesBasis }> {
+): Promise<{ defaultPayArrangement: PayArrangement; payMilesBasis: PayMilesBasis; podHold: boolean; percentCovers: string }> {
   const ws = await db.workspace.findUnique({
     where: { id: workspaceId },
-    select: { defaultPayArrangement: true, payMilesBasis: true }
+    select: { defaultPayArrangement: true, payMilesBasis: true, podHold: true, percentCovers: true }
   });
   return {
     defaultPayArrangement: ws?.defaultPayArrangement === "contractor" ? "contractor" : "company",
-    payMilesBasis: ws?.payMilesBasis === "billable" ? "billable" : "logged"
+    payMilesBasis: ws?.payMilesBasis === "billable" ? "billable" : "logged",
+    podHold: ws?.podHold ?? false,
+    percentCovers: ws?.percentCovers ?? ""
   };
 }
 

@@ -158,7 +158,7 @@ describe.skipIf(!run)("the unsettled list adds up each kind of pay from plain co
   const W = "e1-unsettled";
   beforeAll(async () => {
     await workspace(W);
-    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "E1U Driver", cdlExpiry: day("2031-01-01"), medicalCardExpiry: day("2031-01-01") } });
+    const driver = await prisma.driver.create({ data: { workspaceId: W, name: "E1U Driver", payArrangement: "contractor", cdlExpiry: day("2031-01-01"), medicalCardExpiry: day("2031-01-01") } });
     const make = async (n: number, pay: { payKind: string; payRate: number; payEstimate?: number }) => {
       const l = await prisma.load.create({ data: { workspaceId: W, loadNumber: `E1U-${n}`, status: "completed", completedAt: daysAgo(n), quotedRevenue: 1000, fuelSurcharge: 100, loadedMiles: 200 } });
       await prisma.assignment.create({ data: { loadId: l.id, driverId: driver.id, status: "completed", ...pay } });

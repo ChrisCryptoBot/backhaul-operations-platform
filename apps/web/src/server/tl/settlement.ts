@@ -8,7 +8,7 @@ import type { AuditSnapshot } from "@/lib/audit-diff";
 import { rateConTotal, type PayKind } from "@/lib/pay";
 import { milesGapSummary, type PayMilesBasis } from "@/lib/pay-arrangement";
 import { legPayEstimate, positioningPayEstimate } from "@/lib/relay";
-import { computeStatement, dallasDay, employeeBlockers, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type FuelRefund, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
+import { computeStatement, dallasDay, employeeBlockers, lineKey, linePay, percentBase, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type AdjustmentLoad, type FuelLine, type FuelRefund, type PercentChoices, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
 import { CARRIED_FORWARD, isNonCashMethod, nonCashLabel, payrollStateOf, SETTLED_ZERO } from "@/lib/statement-pay";
 import { advanceLabel, CARRIED_METHOD, DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
@@ -22,6 +22,9 @@ import { interestOwed, NO_INTEREST, type InterestOwed } from "./escrow-interest"
 import { missingRateText, type InterestLine } from "@/lib/escrow-interest";
 import { openReimbursements, type Reimbursement } from "./receipts";
 import { payItems, WHAT_TEXT, type PayItem } from "./pay-decisions";
+import { statementNotes } from "./statement-notes";
+import { payItemRates, suggestedExtras } from "./pay-items";
+import { COVER_KINDS, isCoverKind, resolveCovers, type BilledCharge, type CoverKind, type PayItemRate, type Suggestion } from "@/lib/pay-items";
 import { adjustmentText, isAdjustmentType } from "@/lib/adjustments";
 import { num, numOrNull } from "./convert";
 import { currentWorkspaceId } from "./workspace";
@@ -48,7 +51,7 @@ const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} 
  * `version` is the draft as the editor last read or saved it (its `updatedAt`). A save or a finalize from an older one is refused: someone else saved the draft since, and writing over it
  * (or finalizing without it) would silently drop what they typed, such as an advance or a chargeback. Left out (scripts, tests) it is not checked.
  */
-export type Draft = { hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices; version?: string | null };
+export type Draft = { hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices; percent?: PercentChoices; version?: string | null };
 export type SettleResult = { ok: true; id: string; version?: string } | { ok: false; error?: string; errors?: Record<string, string>; code?: "stale" };
 /** What the person was looking at when they pressed Finalize: the total, and the statement line by line (lib/settlement.ts statementFingerprint). A bare number is the total alone. */
 export type Confirmed = number | { total: number; lines?: string | null } | null;
@@ -57,7 +60,16 @@ const staleDraft = (number: string): SettleResult => ({ ok: false, code: "stale"
 const isStale = (draft: Draft, s: { updatedAt: Date }) => draft.version != null && draft.version !== s.updatedAt.toISOString();
 
 type Db = Prisma.TransactionClient | typeof prisma;
-type LoadWithAssignment = Prisma.LoadGetPayload<{ include: { assignment: true } }>;
+/** A load's delivery papers: its first proof of delivery, and whether someone let it through the hold. */
+const papersInclude = { documents: { where: { kind: "pod" }, select: { createdAt: true }, orderBy: { createdAt: "asc" as const }, take: 1 }, podOverride: { select: { id: true } } };
+type LoadWithAssignment = Prisma.LoadGetPayload<{ include: { assignment: true; documents: { select: { createdAt: true } }; podOverride: { select: { id: true } } } }>;
+
+/** Where a load stands on its delivery papers (settlements plan 4.6). A load marked received on paper has them from its delivery; one delivered without, from the first one filed. */
+function papersOf(l: { closedWithoutPod: boolean | null; documents: { createdAt: Date }[]; podOverride: { id: string } | null }, deliveredAt: Date | null): Pick<SettlementLoad, "noPod" | "podAllowed" | "papersAt"> {
+  const first = l.documents[0]?.createdAt ?? null;
+  const noPod = l.closedWithoutPod === true && first == null;
+  return { ...(noPod ? { noPod: true } : {}), ...(l.podOverride ? { podAllowed: true } : {}), papersAt: noPod ? null : ((first ?? deliveredAt)?.toISOString() ?? null) };
+}
 
 /** Dollars and cents as the desk says them everywhere: grouped, with a real minus (src/lib/desk-format.ts). */
 const money = (n: number) => usd(n, 2);
@@ -95,7 +107,8 @@ function toSettlementLoad(l: LoadWithAssignment, payMilesBasis: PayMilesBasis = 
     payRate: rate,
     rateConTotal: rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge)),
     assignedHours,
-    brokerStatus: brokerStatus(l)
+    brokerStatus: brokerStatus(l),
+    ...papersOf(l, l.completedAt)
   };
 }
 
@@ -114,6 +127,10 @@ type LegWithLoad = Prisma.LoadLegGetPayload<{
         paidAmount: true;
         invoicedAmount: true;
         writeOffAmount: true;
+        completedAt: true;
+        closedWithoutPod: true;
+        documents: { select: { createdAt: true } };
+        podOverride: { select: { id: true } };
       };
     };
   };
@@ -137,6 +154,8 @@ function toSettlementLeg(leg: LegWithLoad, hauls: readonly HaulLeg[]): Settlemen
   const rest = leg.kind === "haul" && leg.milesDriven == null && others.length > 0 && others.every((h) => h.miles != null) ? others.reduce((left, h) => left.minus(h.miles!), new Prisma.Decimal(num(leg.load.loadedMiles))) : null;
   const percent = leg.kind === "haul" && leg.payKind === "percent" ? hauls.flatMap((h, i) => (h.payKind === "percent" ? [{ label: `Leg ${i + 1}${h.driverName ? ` (${h.driverName})` : ""}`, miles: h.miles }] : [])) : null;
   const l = leg.load;
+  // The delivery papers are the delivering driver's: an earlier leg, or an empty one, never waits on them.
+  const last = leg.kind === "haul" && hauls.at(-1)?.id === leg.id;
   const rate = num(leg.payRate as never);
   const from = leg.fromName ?? l.originAddress ?? "?";
   const to = leg.toName ?? l.destinationAddress ?? "?";
@@ -165,7 +184,8 @@ function toSettlementLeg(leg: LegWithLoad, hauls: readonly HaulLeg[]): Settlemen
     payRate: rate,
     rateConTotal: rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge)),
     assignedHours: hoursFromEstimate(leg.payKind ?? "", rate, leg.payEstimate),
-    brokerStatus: brokerStatus(l)
+    brokerStatus: brokerStatus(l),
+    ...(last ? papersOf(l, l.completedAt) : { papersAt: leg.endedAt?.toISOString() ?? null })
   };
 }
 
@@ -180,17 +200,46 @@ const legLoadSelect = {
   paymentStatus: true,
   paidAmount: true,
   invoicedAmount: true,
-  writeOffAmount: true
-} as const;
+  writeOffAmount: true,
+  completedAt: true,
+  closedWithoutPod: true,
+  ...papersInclude
+};
 
-async function workspacePayBasis(workspaceId: string, db: Db = prisma): Promise<PayMilesBasis> {
-  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { payMilesBasis: true } });
-  return ws?.payMilesBasis === "billable" ? "billable" : "logged";
+type PayRules = { payMilesBasis: PayMilesBasis; podHold: boolean; percentCovers: string };
+async function payRules(workspaceId: string, db: Db = prisma): Promise<PayRules> {
+  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { payMilesBasis: true, podHold: true, percentCovers: true } });
+  return { payMilesBasis: ws?.payMilesBasis === "billable" ? "billable" : "logged", podHold: ws?.podHold ?? false, percentCovers: ws?.percentCovers ?? "" };
+}
+
+/** The charges billed on these loads, by kind, on invoices that stand: what a percent can cover besides the rate and the fuel surcharge (settlements plan 4.7). */
+async function billedCharges(db: Db, workspaceId: string, loadIds: readonly string[]): Promise<Map<string, BilledCharge[]>> {
+  const out = new Map<string, BilledCharge[]>();
+  if (loadIds.length === 0) return out;
+  const rows = await db.invoiceLine.groupBy({ by: ["loadId", "kind"], where: { loadId: { in: [...loadIds] }, kind: { in: COVER_KINDS.map((c) => c.key) }, invoice: { workspaceId, status: { not: "void" } } }, _sum: { amount: true } });
+  for (const r of rows) if (r.loadId && isCoverKind(r.kind)) out.set(r.loadId, [...(out.get(r.loadId) ?? []), { kind: r.kind, amount: num(r._sum.amount) }]);
+  for (const list of out.values()) list.sort((a, b) => COVER_KINDS.findIndex((c) => c.key === a.kind) - COVER_KINDS.findIndex((c) => c.key === b.kind));
+  return out;
+}
+
+/** Percent lines with what is billed on their loads and what their driver's percent covers; every other line as it is. */
+async function withCharges(db: Db, workspaceId: string, loads: SettlementLoad[], covers: string | null | undefined, fleet: string, read?: Map<string, BilledCharge[]>): Promise<SettlementLoad[]> {
+  const percent = loads.filter((l) => l.payKind === "percent");
+  if (percent.length === 0) return loads;
+  const billed = read ?? (await billedCharges(db, workspaceId, [...new Set(percent.map((l) => l.loadId))]));
+  return loads.map((l) => (l.payKind === "percent" ? { ...l, charges: billed.get(l.loadId) ?? [], covers: resolveCovers(covers, fleet) } : l));
+}
+
+/** The loads a statement pays and the ones it holds for a proof of delivery (settlements plan 4.6): only a contractor's, only when the fleet holds them, and never one someone let through. */
+export function splitHeld(loads: readonly SettlementLoad[], podHold: boolean, workerType: string | null): { pay: SettlementLoad[]; held: SettlementLoad[] } {
+  const isHeld = (l: SettlementLoad) => podHold && workerType === "contractor" && l.noPod === true && !l.podAllowed;
+  return { pay: loads.filter((l) => !isHeld(l)), held: loads.filter(isHeld) };
 }
 
 /** Loads and closed relay/positioning legs a driver completed between two carrier calendar dates that are not on a final statement. */
 export async function eligibleLoads(driverId: string, start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<SettlementLoad[]> {
-  const [tz, payMilesBasis] = await Promise.all([workspaceTimezone(workspaceId), workspacePayBasis(workspaceId, db)]);
+  const [tz, rules, driver] = await Promise.all([workspaceTimezone(workspaceId), payRules(workspaceId, db), db.driver.findFirst({ where: { id: driverId, workspaceId }, select: { percentCovers: true } })]);
+  const { payMilesBasis } = rules;
   const bounds = periodBounds(start, end, tz);
   if (!bounds) return [];
   const [loads, legs] = await Promise.all([
@@ -204,7 +253,7 @@ export async function eligibleLoads(driverId: string, start: string, end: string
         legs: { none: { kind: "haul" } },
         assignment: { is: { driverId, status: "completed" } }
       },
-      include: { assignment: true },
+      include: { assignment: true, ...papersInclude },
       orderBy: [{ completedAt: "asc" }, { loadNumber: "asc" }]
     }),
     db.loadLeg.findMany({
@@ -231,7 +280,7 @@ export async function eligibleLoads(driverId: string, start: string, end: string
     ...loads.map((l) => ({ at: l.completedAt?.getTime() ?? 0, num: l.loadNumber ?? "", sl: toSettlementLoad(l, payMilesBasis) })),
     ...legs.map((lg) => ({ at: lg.endedAt?.getTime() ?? 0, num: `${lg.load.loadNumber ?? ""}:${String(lg.seq).padStart(4, "0")}`, sl: toSettlementLeg(lg, hauls.get(lg.loadId) ?? []) }))
   ];
-  return items.sort((a, b) => a.at - b.at || a.num.localeCompare(b.num)).map((x) => x.sl);
+  return withCharges(db, workspaceId, items.sort((a, b) => a.at - b.at || a.num.localeCompare(b.num)).map((x) => x.sl), driver?.percentCovers, rules.percentCovers);
 }
 
 /** The next statement number: a counter on the workspace, so a discarded draft's number is never given again and numbering does not read every statement. Inside the caller's transaction. */
@@ -249,6 +298,13 @@ const typedHours = (hours: unknown): Record<string, string> => {
 };
 const typedAdjustments = (rows: unknown): AdjustmentInput[] =>
   Array.isArray(rows) ? (rows as Array<{ label?: unknown; amount?: unknown; type?: unknown; loadId?: unknown }>).map((r) => ({ label: typeof r.label === "string" ? r.label : "", amount: typeof r.amount === "string" ? r.amount : "", ...(isAdjustmentType(r.type) ? { type: r.type } : {}), ...(typeof r.loadId === "string" && r.loadId ? { loadId: r.loadId } : {}) })) : [];
+
+/** A draft's per-line choice of what a percent covers, as stored: anything malformed dropped. An empty list is a choice (the rate and the fuel surcharge only). */
+const typedPercent = (v: unknown): PercentChoices => {
+  const out: PercentChoices = {};
+  if (v && typeof v === "object" && !Array.isArray(v)) for (const [k, kinds] of Object.entries(v as Record<string, unknown>)) if (Array.isArray(kinds)) out[k] = kinds.filter(isCoverKind);
+  return out;
+};
 
 const typedFuelIds = (v: unknown): string[] => (Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === "string") : []);
 
@@ -306,9 +362,10 @@ export async function startSettlement(input: { driverId: string; start: string; 
   const al = await allowedFor(workspaceId, allowed);
   const driver = await prisma.driver.findFirst({ where: { id: input.driverId, workspaceId, ...terminalIn(al) } });
   if (!driver) return { ok: false, errors: { driverId: "Pick a driver." } };
-  const loads = await eligibleLoads(driver.id, period.start, period.end, workspaceId);
+  const [all, rules, workerType] = await Promise.all([eligibleLoads(driver.id, period.start, period.end, workspaceId), payRules(workspaceId), resolvedWorkerType(workspaceId, driver.id)]);
+  const { pay: loads, held } = splitHeld(all, rules.podHold, workerType);
   // With no loads it is still started for anything else there is to pay or settle (settlements plan 2.6): the final statement that returns a driver's escrow, or pays only a receipt, has none.
-  const other = loads.length === 0 ? await elseToSettle(driver.id, period, workspaceId, now) : [];
+  const other = loads.length === 0 ? [...(held.length > 0 ? [`${held.length} held for a proof of delivery`] : []), ...(await elseToSettle(driver.id, period, workspaceId, now))] : [];
   if (loads.length === 0 && other.length === 0) return { ok: false, error: `No delivered loads for ${driver.name} between ${periodText(period.start, period.end)} that are not already on a statement, and nothing else to pay or settle: no receipt or fuel refund waiting, no escrow held and no advance owed.` };
 
   // One draft per driver and stretch of dates: a second one over the same loads only invites paying them twice.
@@ -367,7 +424,17 @@ async function elseToSettle(driverId: string, period: { start: string; end: stri
 }
 
 /** What a draft says today: its loads from the database, and the totals those and the typed values come to. */
-type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; fuelRefunds: FuelRefund[]; interest: InterestOwed; adjustmentLoads: AdjustmentLoad[]; statement: Statement; workerType: WorkerType };
+/** A draft's per-line choices kept only for the percent lines it has, and only where they differ from the driver's own. */
+function percentFor(loads: readonly SettlementLoad[], percent: PercentChoices | undefined): PercentChoices {
+  const out: PercentChoices = {};
+  for (const l of loads) {
+    const mine = l.payKind === "percent" ? percent?.[lineKey(l)] : undefined;
+    if (mine) out[lineKey(l)] = COVER_KINDS.map((c) => c.key).filter((k) => mine.includes(k));
+  }
+  return out;
+}
+
+type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; fuelRefunds: FuelRefund[]; interest: InterestOwed; adjustmentLoads: AdjustmentLoad[]; held: SettlementLoad[]; percent: PercentChoices; statement: Statement; workerType: WorkerType };
 
 /** A draft's choices kept only for the deductions it is offered: a skip of a rule that is not on offer any more means nothing. */
 function cleanChoices(choices: DeductionChoices, options: readonly DeductionOption[]): DeductionChoices {
@@ -408,8 +475,9 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
   const start = ymd(s.periodStart);
   const end = ymd(s.periodEnd);
   const workerType = (await resolvedWorkerType(s.workspaceId, s.driverId, db)) ?? "employee";
-  const [loads, fuelOptions, [ded], back, refunds, owed, adjustmentLoads] = await Promise.all([
+  const [all, rules, fuelOptions, [ded], back, refunds, owed, adjustmentLoads] = await Promise.all([
     eligibleLoads(s.driverId, start, end, s.workspaceId, db),
+    payRules(s.workspaceId, db),
     eligibleFuel(s.driverId, start, end, s.workspaceId, db, workerType),
     draftDeductionOptions(db, s.workspaceId, [{ driverId: s.driverId, start, end, workerType }]),
     openReimbursements(db, s.workspaceId, [s.driverId]),
@@ -417,6 +485,8 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
     interestOwed(db, s.workspaceId, [{ driverId: s.driverId, workerType }], now),
     loadsToAdjust(db, s.workspaceId, s.driverId, start, end)
   ]);
+  const { pay: loads, held } = splitHeld(all, rules.podHold, workerType);
+  const percent = percentFor(loads, draft.percent);
   const interest = owed.get(s.driverId) ?? NO_INTEREST;
   const reimbursements = back.get(s.driverId)!;
   const fuelRefunds = refunds.get(s.driverId)!;
@@ -424,7 +494,7 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
   const fuel = fuelOptions.filter((f) => picked.has(f.id));
   const choices = cleanChoices(draft.deductions ?? NO_CHOICES, ded!.options);
   const { lines: deductions, errors: deductionErrors } = deductionLines(ded!.options, choices, ded!.escrowHeldCents);
-  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, statement: computeStatement({ adjustmentLoads, loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions: [...deductions, ...interest.lines], notes: interestNotes(interest), deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
+  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, statement: computeStatement({ adjustmentLoads, percent, loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions: [...deductions, ...interest.lines], notes: interestNotes(interest), deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
 }
 
 /** Keep what has been typed. Hours and lines can be saved unfinished; only what is plainly wrong (a bad number) is refused. */
@@ -434,7 +504,7 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "draft") return { ok: false, error: "A finalized statement cannot be changed." };
   if (isStale(draft, s)) return staleDraft(s.number);
-  const { loads, fuelOptions, statement, choices } = await draftStatement(s, draft);
+  const { loads, fuelOptions, statement, choices, percent } = await draftStatement(s, draft);
   if (Object.keys(statement.errors).length > 0) return { ok: false, errors: statement.errors };
   const onStatement = new Set(loads.map((l) => lineKey(l)));
   const hours: Record<string, string> = {};
@@ -443,10 +513,10 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
   // Written only while it is still a draft: a statement finalized or discarded a moment ago (another tab, another person) is not overwritten with what was typed.
   const offeredFuel = new Set(fuelOptions.map((f) => f.id));
   const fuelIds = (draft.fuel ?? []).filter((id) => offeredFuel.has(id));
-  const changed = JSON.stringify([typedHours(s.hours), typedAdjustments(s.adjustments), typedFuelIds(s.fuelIds), typedChoices(s.deductionChoices)]) !== JSON.stringify([hours, adjustments, fuelIds, choices]);
+  const changed = JSON.stringify([typedHours(s.hours), typedAdjustments(s.adjustments), typedFuelIds(s.fuelIds), typedChoices(s.deductionChoices), typedPercent(s.percentChoices)]) !== JSON.stringify([hours, adjustments, fuelIds, choices, percent]);
   const saved = await prisma.$transaction(async (tx) => {
     // Written only over the draft as it was read: a save by someone else in between (its updatedAt moved) is not overwritten.
-    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "draft", updatedAt: s.updatedAt }, data: { hours: hours as Prisma.InputJsonObject, adjustments: adjustments as unknown as Prisma.InputJsonArray, fuelIds: fuelIds as unknown as Prisma.InputJsonArray, deductionChoices: choices as unknown as Prisma.InputJsonObject } });
+    const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "draft", updatedAt: s.updatedAt }, data: { hours: hours as Prisma.InputJsonObject, adjustments: adjustments as unknown as Prisma.InputJsonArray, fuelIds: fuelIds as unknown as Prisma.InputJsonArray, deductionChoices: choices as unknown as Prisma.InputJsonObject, percentChoices: percent as unknown as Prisma.InputJsonObject } });
     if (out.count !== 1) return null;
     if (changed) await recordAudit({ entity: "settlement", action: "statement_saved", summary: `${s.number} saved: ${Object.keys(hours).length} ${Object.keys(hours).length === 1 ? "hours entry" : "hours entries"}, ${adjustments.length} ${adjustments.length === 1 ? "adjustment" : "adjustments"}`, before: null, after: { Statement: s.number, Hours: Object.keys(hours).length, Adjustments: adjustments.length }, at: new Date(), workspaceId }, tx);
     return (await tx.settlement.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } })).updatedAt.toISOString();
@@ -469,7 +539,7 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
  * Settlements plan 2.2: a contractor's statement that comes to $0.00 or less has nothing to pay, so it is settled here: stamped paid with a method that moves no money. Below zero, the shortfall
  * is carried forward as an advance (CARRIED_METHOD) whose ledger entry is this statement's, so voiding it takes the advance back too.
  */
-export async function finalizeSettlement(id: string, draft: Draft, now = new Date(), workspaceId = currentWorkspaceId(), confirmed: Confirmed = null, confirmNegative = false, allowed?: Terminals): Promise<SettleResult> {
+export async function finalizeSettlement(id: string, draft: Draft, now = new Date(), workspaceId = currentWorkspaceId(), confirmed: Confirmed = null, confirmNegative = false, allowed?: Terminals, confirmEstimate = false): Promise<SettleResult> {
   const confirmedTotal = confirmed == null ? null : typeof confirmed === "number" ? confirmed : confirmed.total;
   const confirmedLines = confirmed != null && typeof confirmed === "object" ? (confirmed.lines ?? null) : null;
   const al = await allowedFor(workspaceId, allowed);
@@ -486,8 +556,11 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
 
   if (statement.needsConfirm && !confirmNegative) return { ok: false, error: `What comes off takes ${s.number} below zero, to ${money(statement.total)}. Confirm that ${s.driver.name} ends up owing it, or take something off this time.` };
 
+  // A contractor paid by the hour on the estimate: only when a person says the estimate is right (settlements plan 4.4). A company driver never is (computeStatement).
+  if (statement.needsEstimateOk && !confirmEstimate) return { ok: false, error: `${s.number} pays estimated hours nobody entered. Type the hours, or tick that the estimate is right.` };
+
   const period = periodText(ymd(s.periodStart), ymd(s.periodEnd));
-  const after: AuditSnapshot = { Statement: s.number, Driver: s.driver.name, Period: period, Loads: statement.lines.length, "Pay for loads": money(statement.loadsTotal), Adjustments: money(statement.adjustmentsTotal), ...(statement.fuel.length > 0 ? { "Fuel card": `-${money(statement.fuelTotal)}` } : {}), ...(statement.deductions.length > 0 ? { "Deductions, escrow and advances": money(statement.deductionsTotal) } : {}), ...(statement.needsConfirm ? { "Below zero": "Confirmed" } : {}), Total: money(statement.total) };
+  const after: AuditSnapshot = { Statement: s.number, Driver: s.driver.name, Period: period, Loads: statement.lines.length, "Pay for loads": money(statement.loadsTotal), Adjustments: money(statement.adjustmentsTotal), ...(statement.fuel.length > 0 ? { "Fuel card": `-${money(statement.fuelTotal)}` } : {}), ...(statement.deductions.length > 0 ? { "Deductions, escrow and advances": money(statement.deductionsTotal) } : {}), ...(statement.needsConfirm ? { "Below zero": "Confirmed" } : {}), ...(statement.needsEstimateOk ? { "Estimated hours": "Confirmed" } : {}), Total: money(statement.total) };
   const hours: Record<string, string> = {};
   for (const [k, v] of Object.entries(draft.hours)) if (statement.lines.some((l) => lineKey(l) === k) && v.trim() !== "") hours[k] = v.trim();
   try {
@@ -496,7 +569,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
       await tx.$queryRaw`select id from drivers where id = ${s.driverId} for update`;
       // Worked out again under the lock (settlements plan 2.7), and what moved is said. Its worker type is the one classification (Payroll plan Phase 2): the driver's resolved pay
       // arrangement, frozen on the statement below, so a later reclassification never rewrites what this statement was paid as.
-      const { statement: fresh, workerType } = await draftStatement(s, draft, tx, now);
+      const { statement: fresh, workerType, loads: paidLoads, percent } = await draftStatement(s, draft, tx, now);
       if (Object.keys(fresh.errors).some((k) => k.startsWith("skip.") || k.startsWith("release.")) || JSON.stringify(fresh.deductions) !== JSON.stringify(statement.deductions)) {
         // A carried shortfall is cut to the pay, so it moves with a load: only a deduction that moved on its own is said to be one.
         if (statementFingerprint({ ...fresh, deductions: [] }) === statementFingerprint({ ...statement, deductions: [] })) throw new DeductionsMoved();
@@ -518,9 +591,11 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
           fuel: statement.fuel as unknown as Prisma.InputJsonArray,
           fuelIds: statement.fuel.map((f) => f.id) as unknown as Prisma.InputJsonArray,
           hours: hours as Prisma.InputJsonObject,
+          percentChoices: percent as unknown as Prisma.InputJsonObject,
           total: new Prisma.Decimal(statement.total),
           finalizedAt: now,
           ...(settledAs ? { paidAt: now, paidMethod: settledAs } : {}),
+          payClockFrom: workerType === "contractor" ? payClock(paidLoads) : null,
           workerType,
           payrollEmployeeId: s.driver.payrollEmployeeId
         }
@@ -625,6 +700,15 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
     throw e;
   }
   return { ok: true, id };
+}
+
+/**
+ * Where the 15 days a lessor has to pay (49 CFR 376.12(f)) count from: the earliest of its loads to have its delivery papers in, since each trip's days run from its own. A load with none yet has
+ * not started them. Null when there is nothing to count from (no loads): then it is counted from the finalize, as any other statement is.
+ */
+function payClock(loads: readonly SettlementLoad[]): Date | null {
+  const at = loads.flatMap((l) => (l.papersAt ? [l.papersAt] : [])).sort()[0];
+  return at ? new Date(at) : null;
 }
 
 class StatementMoved extends Error {
@@ -936,6 +1020,18 @@ export type SettlementView = {
   toDecide: PayItem[];
   /** Draft only: the loads an adjustment can be tied to. */
   adjustmentLoads: AdjustmentLoad[];
+  /** Draft only: loads kept off it until their proof of delivery is in (settlements plan 4.6). */
+  held: SettlementLoad[];
+  /** Draft only: what each percent line covers, where it was ticked otherwise than the driver's agreement. */
+  percent: PercentChoices;
+  /** Draft only: what looks like it has been paid before, or wants a look first (settlements plan 4.5). Said, never a stop. */
+  notes: string[];
+  /** Draft only: open claims on loads they hauled, said when escrow is being released. */
+  releaseNote: string | null;
+  /** Draft only: the fleet's rates, for a line typed by hand. */
+  payRates: PayItemRate[];
+  /** Draft only: extras its loads look to have earned at the fleet's rates (settlements plan 4.7). Suggested, never added. */
+  suggestions: Suggestion[];
   /** Draft only: escrow interest this statement pays, and the quarters owed that have no rate entered (settlements plan 3.2). */
   interest: InterestOwed;
   /** Draft only: the driver is out of service, so their escrow goes back; by when (settlements plan 3.3). Null for a driver in service. */
@@ -985,16 +1081,17 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     const hours = typedHours(s.hours);
     const adjustmentRows = typedAdjustments(s.adjustments);
     const fuelPicked = typedFuelIds(s.fuelIds);
-    const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices) });
+    const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, workerType } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices), percent: typedPercent(s.percentChoices) });
+    const [{ notes, release: releaseNote }, suggestions, payRates] = await Promise.all([statementNotes(prisma, workspaceId, { driverId: s.driverId, settlementId: s.id, loads, held, reimbursements, escrowHeldCents }, new Date()), suggestedExtras(prisma, workspaceId, loads), payItemRates(workspaceId)]);
     const toDecide = await payItems(workspaceId, { driverId: s.driverId });
     const escrowBack = s.driver.active ? null : escrowReturn(s.driver.leaseEndedOn ? ymd(s.driver.leaseEndedOn) : null, dallasDay(Date.now(), await workspaceTimezone(workspaceId)));
-    return { ...base, status: "draft", toDecide, adjustmentLoads, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
+    return { ...base, status: "draft", toDecide, adjustmentLoads, held, percent, notes, releaseNote, suggestions, payRates, workerType, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];
   const adjustments = (Array.isArray(s.adjustments) ? s.adjustments : []) as unknown as Adjustment[];
   const fuel = (Array.isArray(s.fuel) ? s.fuel : []) as unknown as FuelLine[];
   const deductions = (await frozenDeductions([s.id])).get(s.id) ?? [];
-  return { ...base, status: s.status as "final" | "void", toDecide: [], adjustmentLoads: [], interest: NO_INTEREST, escrowBack: null, loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], fuelRefunds: [], statement: statementOf(lines, adjustments, fuel, deductions) };
+  return { ...base, status: s.status as "final" | "void", toDecide: [], adjustmentLoads: [], held: [], percent: {}, notes: [], releaseNote: null, suggestions: [], payRates: [], interest: NO_INTEREST, escrowBack: null, loads: [], hours: typedHours(s.hours), adjustmentRows: [], fuelOptions: [], fuelPicked: [], deductionOptions: [], deductionChoices: NO_CHOICES, escrowHeldCents: 0, reimbursements: [], fuelRefunds: [], statement: statementOf(lines, adjustments, fuel, deductions) };
 }
 
 export type SettlementRow = {
@@ -1054,7 +1151,8 @@ async function frozenDeductions(ids: readonly string[]): Promise<Map<string, Ded
  */
 async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: string): Promise<SettlementRow[]> {
   const drafts = rows.filter((s) => s.status === "draft");
-  const [tz, payMilesBasis] = await Promise.all([workspaceTimezone(workspaceId), workspacePayBasis(workspaceId)]);
+  const [tz, rules] = await Promise.all([workspaceTimezone(workspaceId), payRules(workspaceId)]);
+  const { payMilesBasis } = rules;
   const draftMap = new Map<string, { loads: SettlementLoad[]; statement: Statement }>();
   if (drafts.length > 0) {
     const boundsById = new Map<string, { from: Date; to: Date }>();
@@ -1081,7 +1179,7 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
                 legs: { none: { kind: "haul" } },
                 assignment: { is: { driverId: { in: driverIds }, status: "completed" } }
               },
-              include: { assignment: true },
+              include: { assignment: true, ...papersInclude },
               orderBy: [{ completedAt: "asc" }, { loadNumber: "asc" }]
             }),
             prisma.loadLeg.findMany({
@@ -1118,6 +1216,12 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
       list.push({ completedAt: lg.endedAt, sortNum: `${lg.load.loadNumber ?? ""}:${String(lg.seq).padStart(4, "0")}`, sl: toSettlementLeg(lg, hauls.get(lg.loadId) ?? []) });
       byDriver.set(lg.driverId, list);
     }
+    const ownCovers = new Map(drafts.map((d) => [d.driverId, d.driver.percentCovers]));
+    const billed = await billedCharges(prisma, workspaceId, [...new Set([...byDriver.values()].flat().flatMap((x) => (x.sl.payKind === "percent" ? [x.sl.loadId] : [])))]);
+    for (const [driverId, list] of byDriver) {
+      const priced = await withCharges(prisma, workspaceId, list.map((x) => x.sl), ownCovers.get(driverId), rules.percentCovers, billed);
+      byDriver.set(driverId, list.map((x, i) => ({ ...x, sl: priced[i]! })));
+    }
     // The fuel purchases picked on these drafts, read together: still available (not deducted elsewhere) and picked on that draft.
     const pickedIds = [...new Set(drafts.flatMap((d) => typedFuelIds(d.fuelIds)))];
     const pickedFuel = pickedIds.length > 0 ? (await prisma.fuelTransaction.findMany({ where: { id: { in: pickedIds }, workspaceId, settlementId: null, status: "settled" }, include: { load: { select: { loadNumber: true } } } })).map(toFuelLine) : [];
@@ -1132,18 +1236,19 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
     for (const s of drafts) if (typedAdjustments(s.adjustments).some((a) => a.loadId)) adjustOf.set(s.id, await loadsToAdjust(prisma, workspaceId, s.driverId, ymd(s.periodStart), ymd(s.periodEnd)));
     for (const [k, s] of drafts.entries()) {
       const b = boundsById.get(s.id);
-      const loads = b
+      const eligible = b
         ? (byDriver.get(s.driverId) ?? [])
             .filter((x) => x.completedAt >= b.from && x.completedAt < b.to)
             .sort((x, y) => x.completedAt.getTime() - y.completedAt.getTime() || x.sortNum.localeCompare(y.sortNum))
             .map((x) => x.sl)
         : [];
+      const loads = splitHeld(eligible, rules.podHold, workerTypes.get(s.driverId) ?? "employee").pay;
       const mine = new Set(typedFuelIds(s.fuelIds));
       const ded = offered[k]!;
       // A driver moved to W-2 while a draft had fuel ticked: none of it comes off wages (settlements plan 2.1), in this list as on the draft.
       const workerType = workerTypes.get(s.driverId) ?? "employee";
       const { lines: deductions, errors: deductionErrors } = deductionLines(ded.options, cleanChoices(typedChoices(s.deductionChoices), ded.options), ded.escrowHeldCents);
-      const statement = computeStatement({ adjustmentLoads: adjustOf.get(s.id) ?? [], loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: workerType === "employee" ? [] : pickedFuel.filter((f) => mine.has(f.id)), deductions: [...deductions, ...(interest.get(s.driverId) ?? NO_INTEREST).lines], deductionErrors, reimbursements: back.get(s.driverId) ?? [], fuelRefunds: refunds.get(s.driverId) ?? [], workerType });
+      const statement = computeStatement({ adjustmentLoads: adjustOf.get(s.id) ?? [], percent: percentFor(loads, typedPercent(s.percentChoices)), loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: workerType === "employee" ? [] : pickedFuel.filter((f) => mine.has(f.id)), deductions: [...deductions, ...(interest.get(s.driverId) ?? NO_INTEREST).lines], deductionErrors, reimbursements: back.get(s.driverId) ?? [], fuelRefunds: refunds.get(s.driverId) ?? [], workerType });
       draftMap.set(s.id, { loads, statement });
     }
   }
@@ -1217,6 +1322,8 @@ export type Unsettled = {
   paidShort: number;
   /** Their TONUs, cancelled runs and legs that cannot be priced, whose pay a person decides (settlements plan 4.2): on no statement by themselves, and they do not expire. */
   toDecide: number;
+  /** Loads of theirs held for a proof of delivery: not in the count or the amount (settlements plan 4.6). */
+  held: number;
   /** They are out of service and the fleet still holds their escrow: how much, and when it is due back (settlements plan 3.3). */
   escrow: { heldCents: number; back: EscrowReturn; interest: boolean } | null;
   oldest: Date;
@@ -1224,6 +1331,25 @@ export type Unsettled = {
   start: string;
   end: string;
 };
+
+/** Let one held load onto the statement although its proof of delivery is not in (settlements plan 4.6), with why. The billing office's, held to their terminals through the draft, and audited. */
+export async function allowWithoutPod(settlementId: string, loadId: string, reasonRaw: string, who: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
+  const reason = (reasonRaw ?? "").replace(/\s+/g, " ").trim();
+  if (reason.length < 5) return { ok: false, error: "Say why, in a few words: it goes in the audit trail with your name." };
+  if (reason.length > 300) return { ok: false, error: "300 characters at most." };
+  const al = await allowedFor(workspaceId, allowed);
+  const s = await prisma.settlement.findFirst({ where: { id: settlementId, workspaceId, status: "draft", ...driverIn(al) }, include: { driver: true } });
+  if (!s) return { ok: false, error: "That statement does not exist, or is not a draft." };
+  const { held } = await draftStatement(s, { hours: {}, adjustments: [] });
+  const load = held.find((l) => l.loadId === loadId);
+  if (!load) return { ok: false, error: "That load is not held any more. Reload the page." };
+  const name = who.trim().slice(0, 120) || "The billing office";
+  await prisma.$transaction(async (tx) => {
+    await tx.podOverride.upsert({ where: { loadId }, create: { workspaceId, loadId, reason, allowedBy: name, createdAt: now }, update: {} });
+    await recordAudit({ entity: "settlement", action: "pod_override", loadId, loadNumber: load.loadNumber, summary: `${load.loadNumber ?? "A load"} let onto ${s.number} for ${s.driver.name} with no proof of delivery, by ${name}`, reason, before: { Pay: "Held for a proof of delivery" }, after: { Pay: "Allowed" }, at: now, workspaceId }, tx);
+  });
+  return { ok: true, id: settlementId };
+}
 
 /**
  * Record the miles a driver ran on one closed leg (settlements plan 2.5): the ones nobody gave when it was dropped, or a correction. Typed by the billing office on the driver's statement, held to
@@ -1256,12 +1382,13 @@ export async function recordLegMiles(loadLegId: string, typed: string, now = new
 /** Per driver, the delivered loads and closed relay/positioning legs not on any final statement, what they come to, and a period that would cover them. */
 export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now = new Date(), terminal: Terminals = null): Promise<Unsettled[]> {
   // Read as plain columns (whole loads without haul legs, plus closed unsettled relay/positioning legs): a fleet has thousands of these.
-  const [[loads, legRows], tz, payMilesBasis, waiting, toReturn] = await Promise.all([
+  const [[loads, legRows], tz, rules, waiting, toReturn] = await Promise.all([
     Promise.all([
       prisma.$queryRaw<
-        Array<{ driverId: string; driverName: string; completedAt: Date; loadedMiles: number; quotedLoadedMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
+        Array<{ loadId: string; noPod: boolean; driverId: string; driverName: string; completedAt: Date; loadedMiles: number; quotedLoadedMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
       >`
-        select a.driver_id as "driverId", d.name as "driverName", l.completed_at as "completedAt", l.loaded_miles::float8 as "loadedMiles", l.quoted_loaded_miles::float8 as "quotedLoadedMiles",
+        select l.id as "loadId", (coalesce(l.closed_without_pod, false) and not exists (select 1 from load_documents ld where ld.load_id = l.id and ld.kind = 'pod') and not exists (select 1 from pod_overrides po where po.load_id = l.id)) as "noPod",
+          a.driver_id as "driverId", d.name as "driverName", l.completed_at as "completedAt", l.loaded_miles::float8 as "loadedMiles", l.quoted_loaded_miles::float8 as "quotedLoadedMiles",
           l.quoted_revenue::float8 as "quotedRevenue", l.fuel_surcharge::float8 as "fuelSurcharge", a.pay_kind as "payKind", a.pay_rate::float8 as "payRate", a.pay_estimate::float8 as "payEstimate",
           (l.payment_status = 'paid' and (coalesce(l.write_off_amount, 0) > 0 or (l.invoiced_amount is not null and l.paid_amount < l.invoiced_amount))) as short
         from loads l join assignments a on a.load_id = l.id and a.status = 'completed' join drivers d on d.id = a.driver_id
@@ -1270,9 +1397,10 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
           and not exists (select 1 from load_legs lg where lg.load_id = l.id and lg.kind = 'haul')
           ${terminal != null ? Prisma.sql`and d.terminal = any(${termList(terminal)})` : Prisma.empty}`,
       prisma.$queryRaw<
-        Array<{ driverId: string; driverName: string; completedAt: Date; loadedMiles: number; legMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
+        Array<{ loadId: string; noPod: boolean; driverId: string; driverName: string; completedAt: Date; loadedMiles: number; legMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
       >`
-        select lg.driver_id as "driverId", d.name as "driverName", lg.ended_at as "completedAt", l.loaded_miles::float8 as "loadedMiles", lg.miles_driven::float8 as "legMiles",
+        select l.id as "loadId", (lg.kind = 'haul' and coalesce(l.closed_without_pod, false) and not exists (select 1 from load_legs nx where nx.load_id = l.id and nx.kind = 'haul' and nx.seq > lg.seq) and not exists (select 1 from load_documents ld where ld.load_id = l.id and ld.kind = 'pod') and not exists (select 1 from pod_overrides po where po.load_id = l.id)) as "noPod",
+          lg.driver_id as "driverId", d.name as "driverName", lg.ended_at as "completedAt", l.loaded_miles::float8 as "loadedMiles", lg.miles_driven::float8 as "legMiles",
           l.quoted_revenue::float8 as "quotedRevenue", l.fuel_surcharge::float8 as "fuelSurcharge", lg.pay_kind as "payKind", lg.pay_rate::float8 as "payRate", lg.pay_estimate::float8 as "payEstimate",
           (l.payment_status = 'paid' and (coalesce(l.write_off_amount, 0) > 0 or (l.invoiced_amount is not null and l.paid_amount < l.invoiced_amount))) as short
         from load_legs lg join loads l on l.id = lg.load_id join drivers d on d.id = lg.driver_id
@@ -1284,7 +1412,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
           ${terminal != null ? Prisma.sql`and d.terminal = any(${termList(terminal)})` : Prisma.empty}`
     ]),
     workspaceTimezone(workspaceId),
-    workspacePayBasis(workspaceId),
+    payRules(workspaceId),
     payItems(workspaceId, { terminal }),
     escrowToReturn(workspaceId, now, terminal)
   ]);
@@ -1300,11 +1428,11 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     boundsCache.set(k, b);
     return b;
   };
-  type UnsettledItem = { completedAt: Date; loadedMiles: number; legMiles: number | null; isLeg: boolean; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean };
+  type UnsettledItem = { loadId: string; noPod: boolean; completedAt: Date; loadedMiles: number; legMiles: number | null; isLeg: boolean; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean };
   const byDriver = new Map<string, { name: string; loads: UnsettledItem[] }>();
   for (const l of loads) {
     const group = byDriver.get(l.driverId) ?? { name: l.driverName, loads: [] };
-    const effectiveMiles = l.quotedLoadedMiles != null ? milesGapSummary(l.loadedMiles, l.quotedLoadedMiles, payMilesBasis).paidMiles : l.loadedMiles;
+    const effectiveMiles = l.quotedLoadedMiles != null ? milesGapSummary(l.loadedMiles, l.quotedLoadedMiles, rules.payMilesBasis).paidMiles : l.loadedMiles;
     group.loads.push({ ...l, loadedMiles: effectiveMiles, legMiles: null, isLeg: false });
     byDriver.set(l.driverId, group);
   }
@@ -1313,24 +1441,38 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
     group.loads.push({ ...lg, isLeg: true });
     byDriver.set(lg.driverId, group);
   }
+  // What their percent covers, and whether they are W-2 (an hourly line waits on typed hours; nothing of theirs is held): read once, for the drivers that need it.
+  const driverIds = [...byDriver.keys()];
+  const [types, owns] = await Promise.all([resolvedWorkerTypes(workspaceId, driverIds), prisma.driver.findMany({ where: { workspaceId, id: { in: driverIds } }, select: { id: true, percentCovers: true } })]);
+  const covers = new Map(owns.map((d) => [d.id, resolveCovers(d.percentCovers, rules.percentCovers)]));
+  const covering = [...byDriver].flatMap(([id, g]) => ((covers.get(id)?.length ?? 0) > 0 ? g.loads.filter((l) => l.payKind === "percent").map((l) => l.loadId) : []));
+  const billed = await billedCharges(prisma, workspaceId, [...new Set(covering)]);
   const out: Unsettled[] = [];
   for (const [driverId, g] of byDriver) {
+    const employee = types.get(driverId) === "employee";
+    const held = rules.podHold && !employee ? g.loads.filter((l) => l.noPod) : [];
+    if (held.length > 0) g.loads = g.loads.filter((l) => !held.includes(l));
+    const kinds: CoverKind[] = covers.get(driverId) ?? [];
+    if (g.loads.length === 0) {
+      out.push({ driverId, driverName: g.name, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: held.length, oldest: now, newest: now, start: "", end: "" });
+      continue;
+    }
     const period = periodCovering(g.loads.map((l) => l.completedAt), tz);
     if (!period) continue;
     // The period offered may be the latest stretch of a long backlog; the amount is for the items that stretch holds, so what the row says is what the statement will pay.
     const bounds = getBounds(period.start, period.end);
     const inPeriod = bounds ? g.loads.filter((l) => l.completedAt >= bounds.from && l.completedAt < bounds.to) : g.loads;
-    const lines = inPeriod.map((l) => linePay(l.payKind as PayKind, l.payRate, l.loadedMiles, hoursFromEstimate(l.payKind, l.payRate, l.payEstimate), rateConTotal(l.quotedRevenue, l.fuelSurcharge ?? 0), l.legMiles, l.isLeg));
+    const lines = inPeriod.map((l) => linePay(l.payKind as PayKind, l.payRate, l.loadedMiles, employee ? null : hoursFromEstimate(l.payKind, l.payRate, l.payEstimate), percentBase({ rateConTotal: rateConTotal(l.quotedRevenue, l.fuelSurcharge ?? 0), charges: billed.get(l.loadId) }, kinds), l.legMiles, l.isLeg));
     const sorted = inPeriod.map((l) => l.completedAt).sort((a, b) => a.getTime() - b.getTime());
     const cents = lines.reduce((sum, amount) => sum.plus(amount ?? 0), new Prisma.Decimal(0));
     out.push({
       driverId, driverName: g.name, loads: inPeriod.length, amount: cents.toNumber(), hourlyWithoutHours: lines.filter((amount) => amount == null).length, paidShort: inPeriod.filter((l) => l.short).length,
-      ...counts(driverId), oldest: sorted[0]!, newest: sorted[sorted.length - 1]!, start: period.start, end: period.end
+      ...counts(driverId), held: held.length, oldest: sorted[0]!, newest: sorted[sorted.length - 1]!, start: period.start, end: period.end
     });
   }
   // A driver with only something to decide, or escrow to give back, still shows, so it is seen.
   const alone = new Map<string, string>([...waiting.map((i): [string, string] => [i.driverId, i.driverName]), ...toReturn.map((e): [string, string] => [e.driverId, e.driverName])]);
-  for (const [driverId, driverName] of alone) if (!byDriver.has(driverId)) out.push({ driverId, driverName, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), oldest: now, newest: now, start: "", end: "" });
+  for (const [driverId, driverName] of alone) if (!byDriver.has(driverId)) out.push({ driverId, driverName, loads: 0, amount: 0, hourlyWithoutHours: 0, paidShort: 0, ...counts(driverId), held: 0, oldest: now, newest: now, start: "", end: "" });
   return out.sort((a, b) => a.driverName.localeCompare(b.driverName));
 }
 

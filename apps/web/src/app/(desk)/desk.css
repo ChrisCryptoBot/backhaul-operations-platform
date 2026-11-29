@@ -1326,6 +1326,8 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .st-miles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .st-miles input { width: 72px; }
 .st-ded-skip { display: inline-flex; align-items: center; gap: 6px; }
+.st-covers { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.st-covers label { display: inline-flex; align-items: center; gap: 6px; }
 .st-ded-release { margin-top: 12px; }
 .st-ded-confirm { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
 .ded-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

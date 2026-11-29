@@ -28,6 +28,8 @@ import { supabaseTransport } from "@/server/bridge/transport";
 import { pullAnswersNow, pullMessagesNow } from "@/server/bridge/live";
 import type { LivePullResult } from "@/lib/live-messages";
 import { setWorkspaceTimezone } from "@/server/tl/zone-setting";
+import type { PayItemForm } from "@/lib/pay-items";
+import { savePayItems } from "@/server/tl/pay-items";
 import { setWorkspacePaySettings } from "@/server/tl/pay-settings";
 import { ZONE_COOKIE } from "@/lib/tz";
 import { cancelLoad, recordTonu, reopenCancelled, rescheduleLoad } from "@/server/tl/disruptions";
@@ -48,7 +50,7 @@ import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-in
 import { applySchedule, clearSchedule, removeTimeOff, saveSchedule, saveTimeOff, type ShiftResult, type TimeOffInput } from "@/server/tl/shifts";
 import { addTerminal, archiveTerminal, renameTerminal, setDriverCode, setDriversHome, type TerminalResult } from "@/server/tl/terminal-list";
 import { recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive, type AdvanceSave, type DeductionSave } from "@/server/tl/deductions";
-import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setFreightFigures, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
+import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setFreightFigures, setPercentCovers, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
 import type { DriverTaxValues, DriverValues, ProfileKey, TruckValues } from "@/lib/fleet-forms";
 import type { Thresholds } from "@/lib/thresholds";
 import type { PayKind } from "@/server/tl/projector";
@@ -129,7 +131,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
-import { discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
+import { allowWithoutPod, discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
@@ -903,6 +905,17 @@ export async function setLeaseEndAction(id: string, day: string): Promise<ActRes
   return out;
 }
 
+/** What this driver's percent covers, or the fleet's setting: the payroll office's (payout), as the rest of the payroll and tax card is. */
+export async function setPercentCoversAction(id: string, covers: string | null): Promise<ActResult> {
+  await requireCan("payout");
+  const out = await setPercentCovers(String(id), covers == null ? null : String(covers));
+  if (out.ok) {
+    refreshFleet();
+    revalidatePath("/settlements", "layout");
+  }
+  return out;
+}
+
 /** Rated freight bill figures on a percent-paid contractor's statements: the payroll office's (payout), as the rest of the payroll and tax card is. */
 export async function setFreightFiguresAction(id: string, on: boolean): Promise<ActResult> {
   await requireCan("payout");
@@ -1043,9 +1056,13 @@ export async function savePaySettingsAction(formData: FormData) {
   await requireCan("admin");
   const defaultPayArrangement = formData.get("defaultPayArrangement");
   const payMilesBasis = formData.get("payMilesBasis");
+  const podHold = formData.get("podHold");
+  const percentCovers = formData.get("percentCovers");
   const out = await setWorkspacePaySettings({
     ...(defaultPayArrangement != null ? { defaultPayArrangement } : {}),
-    ...(payMilesBasis != null ? { payMilesBasis } : {})
+    ...(payMilesBasis != null ? { payMilesBasis } : {}),
+    ...(podHold != null ? { podHold } : {}),
+    ...(percentCovers != null ? { percentCovers } : {})
   });
   if (!out.ok) redirect("/settings?tab=rules&error=" + encodeURIComponent(out.error));
   revalidatePath("/settings");
@@ -1364,6 +1381,14 @@ export async function allowPayWithoutTinAction(id: string, reason: string): Prom
 export async function setEscrowRateAction(quarter: string, rate: string): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
   const me = await requireCan("admin");
   const out = await setEscrowRate(String(quarter ?? ""), String(rate ?? ""), me.name || me.email || "Admin");
+  if (out.ok && out.changed) revalidatePath("/", "layout");
+  return out;
+}
+
+/** What the fleet pays drivers for detention, layover, an extra stop and a tarp: the rates extras are suggested at. Admin only. */
+export async function savePayItemsAction(form: PayItemForm): Promise<{ ok: true; changed: boolean } | { ok: false; errors: Record<string, string> }> {
+  await requireCan("admin");
+  const out = await savePayItems(form && typeof form === "object" ? form : {});
   if (out.ok && out.changed) revalidatePath("/", "layout");
   return out;
 }
@@ -1708,6 +1733,14 @@ export async function decidePayAction(driverId: string, loadId: string, reason: 
   return out;
 }
 
+/** Let a load held for its proof of delivery onto a draft, with why (bill: it is pay going out early). */
+export async function allowWithoutPodAction(id: string, loadId: string, reason: string): Promise<SettleResult> {
+  const me = await requireCan("bill");
+  const out = await allowWithoutPod(String(id), String(loadId), String(reason), me.name || me.email || "");
+  if (out.ok) refreshSettlements(id);
+  return out;
+}
+
 /** The miles of a relay leg that has none, or the wrong ones: they decide what its driver is paid, so it is the billing office's (bill). */
 export async function recordLegMilesAction(loadLegId: string, miles: string): Promise<SettleResult> {
   await requireCan("bill");
@@ -1716,7 +1749,7 @@ export async function recordLegMilesAction(loadLegId: string, miles: string): Pr
   return out;
 }
 
-export async function finalizeSettlementAction(id: string, draft: Draft, confirmed: Confirmed = null, confirmNegative = false): Promise<SettleResult> {
+export async function finalizeSettlementAction(id: string, draft: Draft, confirmed: Confirmed = null, confirmNegative = false, confirmEstimate = false): Promise<SettleResult> {
   await requireCan("bill");
   // What the person was looking at, as sent from the browser: a total, or a total and the statement line by line. Anything else is taken as nothing seen (the server works it all out again).
   const seen: Confirmed =
@@ -1725,7 +1758,7 @@ export async function finalizeSettlementAction(id: string, draft: Draft, confirm
       : confirmed && typeof confirmed === "object" && typeof confirmed.total === "number" && Number.isFinite(confirmed.total)
         ? { total: confirmed.total, lines: typeof confirmed.lines === "string" ? confirmed.lines : null }
         : null;
-  const out = await finalizeSettlement(id, draft, new Date(), undefined, seen, confirmNegative === true);
+  const out = await finalizeSettlement(id, draft, new Date(), undefined, seen, confirmNegative === true, undefined, confirmEstimate === true);
   if (out.ok) refreshSettlements(id);
   return out;
 }

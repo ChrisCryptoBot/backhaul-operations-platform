@@ -330,7 +330,7 @@ export async function buildStatementPdf(d: StatementPdfData): Promise<Uint8Array
     y = PAGE_H - M;
     text("RATED FREIGHT BILL FIGURES", M, 13, bold);
     y -= 16;
-    for (const l of wrap("The figures each percent-paid load on this statement was rated at. Your percent is of the rate and the fuel surcharge. Customer names are left off.", font, 8, PAGE_W - 2 * M)) {
+    for (const l of wrap("The figures each percent-paid load on this statement was rated at. Your pay says what your percent is of. Customer names are left off.", font, 8, PAGE_W - 2 * M)) {
       text(l, M, 8, font, DIM);
       y -= 11;
     }

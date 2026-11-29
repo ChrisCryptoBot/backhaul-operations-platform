@@ -3,6 +3,7 @@ import { currentTerminal } from "@/server/tl/terminal";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React from "react";
+import { PercentCoversSwitch } from "@/components/desk/pay-items-form";
 import { DriverRowActions, DriverTaxEdit, FreightFiguresSwitch, type DriverRow } from "@/components/desk/fleet-forms";
 import { AssignmentChip, Card, PageHead, Stat } from "@/components/desk/ui";
 import { ACTION_LABEL } from "@/lib/audit-diff";
@@ -81,9 +82,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
   };
 
   // The one classification (Payroll plan Phase 2): the resolved pay arrangement decides W-2 or 1099.
-  const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: (await workspacePaySettings()).defaultPayArrangement });
+  const paySettings = await workspacePaySettings();
+  const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: paySettings.defaultPayArrangement });
   const workerType = workerTypeOf(arrangement);
   // A contractor paid by percent (usually, or on any load): their statements can carry what the loads were rated at (settlements plan 3.4).
+  const paidPercent = p.percentCovers != null || p.defaultPayKind === "percent" || p.assignments.some((a) => a.payKind === "percent");
   const showFigures = workerType === "contractor" && (p.freightFigures || p.defaultPayKind === "percent" || p.assignments.some((a) => a.payKind === "percent"));
 
   const statementStatus = (st: (typeof statements.rows)[number]) => {
@@ -246,6 +249,14 @@ export default async function DriverPage({ params }: { params: { id: string } })
                   <dt>Freight bill figures</dt>
                   <dd>
                     <FreightFiguresSwitch driverId={p.id} on={p.freightFigures} canEdit={!!me && can(me.role, me.grants, "payout")} />
+                  </dd>
+                </>
+              ) : null}
+              {paidPercent ? (
+                <>
+                  <dt>Percent covers</dt>
+                  <dd>
+                    <PercentCoversSwitch driverId={p.id} own={p.percentCovers} fleet={paySettings.percentCovers} canEdit={!!me && can(me.role, me.grants, "payout")} />
                   </dd>
                 </>
               ) : null}

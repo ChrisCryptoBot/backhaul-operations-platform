@@ -63,6 +63,7 @@ export function ReceiptQueue({ waiting, decided, canDecide }: { waiting: Receipt
               Load <Link href={`/loads/${r.load.id}`}>{r.load.number ?? "open"}</Link>
             </span>
           ) : null}
+          {r.looksLike ? <span className="sub tone-neg" title={`${r.looksLike.full}.`}>{r.looksLike.short}</span> : null}
           {r.note ? <span className="sub">{r.note}</span> : null}
         </>
       ),

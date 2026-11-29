@@ -121,7 +121,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
   };
 
   const lateCut = (days: number) => new Date(now.getTime() - days * 86_400_000);
-  const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state, paidOutside, lateEmployees, lateContractors, oldestUnpaid, stuck, conn] = await Promise.all([
+  const [rows, total, sent, unsent, candidateReadyRows, unscopedFinal, state, paidOutside, lateEmployees, lateContractors, oldestUnpaid, oldestPapers, stuck, conn] = await Promise.all([
     prisma.settlement.findMany({ where, include: { driver: true, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } }, orderBy: [{ finalizedAt: "desc" }, { createdAt: "desc" }, { id: "asc" }], skip: (page - 1) * PAYROLL_PAGE, take: PAYROLL_PAGE }),
     prisma.settlement.count({ where }),
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere } }),
@@ -130,10 +130,11 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
     opts.terminal ? prisma.settlement.count({ where: { workspaceId, status: "final" } }) : Promise.resolve(0),
     partnerState("payroll", null, workspaceId),
     prisma.settlement.count({ where: { ...baseFinal, ...paidOutsideWhere } }),
-    // Late (Phase 4, Q6): a company driver's statement at 7 days, a contractor's at 14, counted from when it was finalized.
+    // Late (Phase 4, Q6): a company driver's statement at 7 days, a contractor's at 14, counted from when its delivery papers came in (settlements plan 4.6), else when it was finalized.
     prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere, workerType: "employee", finalizedAt: { lt: lateCut(LATE_DAYS.employee) } } }),
-    prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere, OR: [{ workerType: "contractor" }, { workerType: null }], finalizedAt: { lt: lateCut(LATE_DAYS.contractor) } } }),
+    prisma.settlement.count({ where: { ...baseFinal, ...unsentWhere, AND: [{ OR: [{ workerType: "contractor" }, { workerType: null }] }, { OR: [{ payClockFrom: { lt: lateCut(LATE_DAYS.contractor) } }, { payClockFrom: null, finalizedAt: { lt: lateCut(LATE_DAYS.contractor) } }] }] } }),
     prisma.settlement.findFirst({ where: { ...baseFinal, ...unsentWhere, finalizedAt: { not: null } }, orderBy: [{ finalizedAt: "asc" }, { id: "asc" }], select: { finalizedAt: true } }),
+    prisma.settlement.findFirst({ where: { ...baseFinal, ...unsentWhere, payClockFrom: { not: null } }, orderBy: [{ payClockFrom: "asc" }, { id: "asc" }], select: { payClockFrom: true } }),
     // With payroll and no word for longer than NO_WORD_DAYS (Phase 4, P-13): the run may be lost.
     prisma.settlement.count({ where: { ...baseFinal, ...sentWhere, paidAt: null, payrollSentAt: { lt: lateCut(NO_WORD_DAYS) } } }),
     prisma.partnerConnection.findFirst({ where: { workspaceId, capability: "payroll", status: "connected" }, select: { failures: true, lastError: true } })
@@ -179,7 +180,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
       paidMethod: s.paidMethod,
       rejectedAt: s.payrollRejectedAt,
       rejectReason: s.payrollRejectReason,
-      age: pState === "none" ? unpaidAge(s.finalizedAt, now, s.workerType ?? workerTypes.get(s.driverId) ?? null) : null,
+      age: pState === "none" ? unpaidAge(s.finalizedAt, now, s.workerType ?? workerTypes.get(s.driverId) ?? null, s.payClockFrom) : null,
       withPayrollDays: pState === "sent" || pState === "unconfirmed" ? daysWithPayroll(s.payrollSentAt, now) : null,
       noWord: (pState === "sent" || pState === "unconfirmed") && (daysWithPayroll(s.payrollSentAt, now) ?? 0) > NO_WORD_DAYS,
       notReady: readiness(s.driver, { paidAt: s.paidAt, paidMethod: s.paidMethod, workerType: s.workerType ?? workerTypes.get(s.driverId) ?? null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents, tinHeld: held.has(s.id) ? tinBlockText(held.get(s.id)!) : null }, now)
@@ -200,7 +201,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
     state,
     notSetUp: { count: notSetUpCount, drivers: notSetUp },
     late: lateEmployees + lateContractors,
-    oldestUnpaidDays: oldestUnpaid?.finalizedAt ? unpaidAge(oldestUnpaid.finalizedAt, now, null)!.days : null,
+    oldestUnpaidDays: oldestUnpaid?.finalizedAt ? unpaidAge([oldestUnpaid.finalizedAt, ...(oldestPapers?.payClockFrom ? [oldestPapers.payClockFrom] : [])].sort((a, b) => a.getTime() - b.getTime())[0]!, now, null)!.days : null,
     stuck,
     pollFailures: conn?.failures ?? 0
   };

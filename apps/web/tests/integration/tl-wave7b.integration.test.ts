@@ -102,7 +102,7 @@ describe.skipIf(!run)("percent pay and driver statements on the demo database", 
     expect(await startSettlement({ driverId: "nobody", ...PERIOD })).toMatchObject({ ok: false });
   });
 
-  test("a draft pays each load under its own pay: miles, a set amount, a percent of the rate, hours (the assignment's, or typed), and needs hours where there are none", async () => {
+  test("a draft pays each load under its own pay: miles, a set amount, a percent of the rate, hours as typed, and needs hours where there are none", async () => {
     const started = await startSettlement({ driverId, ...PERIOD });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
@@ -110,9 +110,10 @@ describe.skipIf(!run)("percent pay and driver statements on the demo database", 
     const view = (await getSettlement(started.id))!;
     expect(view).toMatchObject({ status: "draft", periodLabel: "Oct 12 to Oct 18, 2026", driver: { name: "W7B Driver A" }, issuer: "Demo fleet" });
     expect(view.number).toMatch(/^ST-\d{4}$/);
-    expect(view.statement.lines.map((l) => l.amount)).toEqual([122.5, 450, 287.5, 204, null, 100]);
-    expect(view.statement.blockers).toEqual(["Enter the hours for W7B-5."]);
-    expect(await finalizeSettlement(started.id, { hours: {}, adjustments: [] })).toMatchObject({ ok: false, error: "Enter the hours for W7B-5." });
+    expect(view.statement.lines.map((l) => l.amount)).toEqual([122.5, 450, 287.5, null, null, 100]);
+    // A company driver is paid for hours worked, never the assignment's estimate (settlements plan 4.4).
+    expect(view.statement.blockers).toEqual(["Enter the hours for W7B-4. A company driver is paid for the hours worked, not the estimate.", "Enter the hours for W7B-5."]);
+    expect(await finalizeSettlement(started.id, { hours: {}, adjustments: [] })).toMatchObject({ ok: false, error: expect.stringContaining("Enter the hours for W7B-4.") });
     expect((await prisma.settlement.findUniqueOrThrow({ where: { id: started.id } })).status).toBe("draft");
 
     // A second draft over the same dates is refused, with the first one named: two drafts over the same loads only invite paying them twice.
@@ -211,10 +212,10 @@ describe.skipIf(!run)("percent pay and driver statements on the demo database", 
 
     const unsettled = (await unsettledByDriver()).find((u) => u.driverId === driverId)!;
     expect(unsettled.loads).toBe(9); // this driver's delivered loads: 1 to 6, 7 (before), 8 (midnight) and 11; 9 is the other driver's and 10 is still on the road
-    expect(unsettled.hourlyWithoutHours).toBe(1);
+    expect(unsettled.hourlyWithoutHours).toBe(2); // a company driver's estimate is not hours
     expect(unsettled).toMatchObject({ start: "2026-10-11", end: "2026-10-20" });
-    // The first load now reads 999 miles (changed after it was finalized, then freed by the void): 0.50 a mile is 499.50. The hourly load with no hours adds nothing yet.
-    expect(unsettled.amount).toBe(499.5 + 450 + 287.5 + 204 + 100 + 11 + 12 + 390);
+    // The first load now reads 999 miles (changed after it was finalized, then freed by the void): 0.50 a mile is 499.50. The hourly loads add nothing until their hours are typed.
+    expect(unsettled.amount).toBe(499.5 + 450 + 287.5 + 100 + 11 + 12 + 390);
     expect((await unsettledByDriver()).some((u) => u.driverId === otherDriverId)).toBe(true);
 
     // The statement list reflects what has happened.

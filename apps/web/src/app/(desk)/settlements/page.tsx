@@ -106,7 +106,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
   const unsettledRows: Row[] = unsettled.slice((owedPage - 1) * OWED_PAGE, owedPage * OWED_PAGE).map((u) => {
     // What else there is to know about this driver's row, on its one second line.
     const some = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
-    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.toDecide, "run to decide", "runs to decide"), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
+    const notes = [...some(u.paidShort, "paid short by the customer", "paid short by the customer"), ...some(u.hourlyWithoutHours, "line needs hours or miles", "lines need hours or miles"), ...some(u.toDecide, "run to decide", "runs to decide"), ...some(u.held, "held for a POD", "held for a POD"), ...(u.escrow ? [u.escrow.heldCents > 0 ? `${usd(u.escrow.heldCents / 100, 2)} escrow ${escrowReturnText(u.escrow.back)}` : "escrow returned, interest on it not paid"] : [])];
     return {
     id: u.driverId,
     search: u.driverName,
