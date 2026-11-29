@@ -31,7 +31,7 @@ describe.skipIf(!run)("a statement with no loads", () => {
   let w2 = "";
   const receipt = (driverId: string, state = "approved") => prisma.driverReceipt.create({ data: { workspaceId: W, driverId, kind: "lumper", amount: 40, spentOn: new Date("2026-11-04T00:00:00Z"), state, bridgeId: `snl-${driverId}-${state}`, sentAt: now } as never });
   const start = (driverId: string) => startSettlement({ driverId, ...WEEK }, now, W, null);
-  const started = async () => (await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "statement_started" }, orderBy: { createdAt: "desc" } })).summary;
+  const started = async () => (await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "statement_started" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] })).summary;
 
   beforeAll(wipe);
   beforeEach(async () => {

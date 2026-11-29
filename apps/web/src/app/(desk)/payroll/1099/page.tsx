@@ -148,6 +148,7 @@ export default async function Contractor1099Page({ searchParams }: { searchParam
                       // One short line of notes (the whole sentences in its tooltip), so a row stays two lines at 1024.
                       const notes: Array<[string, string]> = [
                         ...(x.payrollNetDiffers ? [["payroll paid net", `Payroll was paid ${usd(x.payrollNet, 2)} net of deductions; its 1099 may show that, not the gross.`] as [string, string]] : []),
+                        ...(x.interest > 0 ? [[x.needs1099Int ? `1099-INT ${usd(x.interest, 2)}` : `${usd(x.interest, 2)} interest`, `${usd(x.interest, 2)} of interest on escrow was paid: not in box 1.${x.needs1099Int ? " At $10 or more it is reported on a 1099-INT." : " Under $10, so no 1099-INT for it."}`] as [string, string]] : []),
                         ...(x.advancesOwed > 0 ? [[`${usd(x.advancesOwed, 0)} advances owed`, `${usd(x.advancesOwed, 2)} in advances still owed at year end: not pay unless forgiven.`] as [string, string]] : []),
                         ...(x.rowsDisagree ? [["lines disagree", "The statement lines do not add up to the statements' totals. Tell support."] as [string, string]] : []),
                         ...(x.unknownKinds.length > 0 ? [["unknown lines", `Lines of a kind the 1099 does not know (${x.unknownKinds.join(", ")}) are in net only.`] as [string, string]] : [])

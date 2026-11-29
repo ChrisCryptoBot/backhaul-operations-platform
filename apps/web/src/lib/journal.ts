@@ -74,7 +74,9 @@ export const ROW_ACCOUNT: Record<string, string> = {
   deduction: "deduction_income",
   escrow: "escrow_liability",
   escrow_release: "escrow_liability",
-  advance_repaid: "driver_advances"
+  advance_repaid: "driver_advances",
+  // Interest the fleet owes on the escrow it holds: its own cost, paid out on the statement. Never driver pay (it is reported on a 1099-INT).
+  escrow_interest: "escrow_interest_expense"
 };
 export const ROW_ACCOUNT_DESCRIPTION: Record<string, string> = {
   driver_pay_1099: "Driver pay (loads and adjustments)",
@@ -82,7 +84,8 @@ export const ROW_ACCOUNT_DESCRIPTION: Record<string, string> = {
   driver_reimbursements: "Receipts paid back (money back, not pay)",
   deduction_income: "Deductions charged back (lease, insurance, ELD)",
   escrow_liability: "Escrow held for the driver, less any released",
-  driver_advances: "Advance repaid"
+  driver_advances: "Advance repaid",
+  escrow_interest_expense: "Interest on the escrow held for the driver"
 };
 
 /**

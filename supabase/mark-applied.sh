@@ -96,6 +96,7 @@ for m in \
   20270117000000_fuel_refund \
   20270118000000_payroll_classification \
   20270119000000_payroll_1099 \
-  20270120000000_negative_statement; do
+  20270120000000_negative_statement \
+  20270121000000_lessor_escrow; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

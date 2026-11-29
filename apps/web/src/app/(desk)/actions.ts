@@ -101,6 +101,7 @@ import { importFuelForLoad, saveFuelCard, type FuelCardResult, type SaveFuelCard
 import { vetDriverCarrier, type VetResult } from "@/server/partners/vetting";
 import { resolvePayrollStatus, sendToPayroll, type ResolvePayrollInput, type SendResult } from "@/server/partners/payroll";
 import { setWhoFiles1099 } from "@/server/tl/form1099";
+import { setEscrowRate } from "@/server/tl/escrow-interest";
 import { allowPayWithoutTin } from "@/server/tl/tin-block";
 import { markThreadRead, sendMessage, type SendResult as SendMessageResult } from "@/server/tl/messages";
 import { commitImport, locateHomeBases, previewImport, type ImportPreview, type ImportResult, type LocateResult } from "@/server/tl/import";
@@ -1342,6 +1343,14 @@ export async function allowPayWithoutTinAction(id: string, reason: string): Prom
 }
 
 /** Who files the 1099 for contractor pay sent through payroll (Payroll plan Phase 3, Q3): an admin's, audited. */
+/** The rate escrow interest is paid at for a quarter (settlements plan 3.2): an admin's. */
+export async function setEscrowRateAction(quarter: string, rate: string): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
+  const me = await requireCan("admin");
+  const out = await setEscrowRate(String(quarter ?? ""), String(rate ?? ""), me.name || me.email || "Admin");
+  if (out.ok && out.changed) revalidatePath("/", "layout");
+  return out;
+}
+
 export async function setWhoFiles1099Action(choice: string): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
   const me = await requireCan("admin");
   const out = await setWhoFiles1099(String(choice ?? ""), me.name || me.email || "Admin", new Date(), currentWorkspaceId());

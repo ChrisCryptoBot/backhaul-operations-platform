@@ -76,6 +76,7 @@ export default async function StatementPage({ params }: { params: { id: string }
           reimbursements={s.reimbursements}
           fuelRefunds={s.fuelRefunds}
           openLegs={s.openLegs}
+          interest={s.interest}
           canEdit={canBill}
           who={whoCan("bill")}
           workerType={s.workerType}

@@ -25,9 +25,10 @@ export const isDeductionKind = (v: unknown): v is DeductionKind => typeof v === 
 export const deductionKindLabel = (k: string) => DEDUCTION_KINDS.find((x) => x.key === k)?.label ?? k;
 
 /** The statement row kinds steps 3 and 4 add. Money off: deduction, escrow, advance repaid. A release gives back the driver's own money. */
-export type DeductionRowKind = "deduction" | "escrow" | "escrow_release" | "advance_repaid";
-export const DEDUCTION_ROW_KINDS: readonly DeductionRowKind[] = ["deduction", "escrow", "escrow_release", "advance_repaid"];
-export const DEDUCTION_ROW_LABEL: Record<DeductionRowKind, string> = { deduction: "Deduction", escrow: "Escrow held", escrow_release: "Escrow released", advance_repaid: "Advance repaid" };
+/** "escrow_interest" (settlements plan 3.2) is paid on the statement and never enters the fund, so it has no ledger entry. */
+export type DeductionRowKind = "deduction" | "escrow" | "escrow_release" | "advance_repaid" | "escrow_interest";
+export const DEDUCTION_ROW_KINDS: readonly DeductionRowKind[] = ["deduction", "escrow", "escrow_release", "advance_repaid", "escrow_interest"];
+export const DEDUCTION_ROW_LABEL: Record<DeductionRowKind, string> = { deduction: "Deduction", escrow: "Escrow held", escrow_release: "Escrow released", advance_repaid: "Advance repaid", escrow_interest: "Escrow interest" };
 /** A ledger entry's kind in words: the statement kinds, and the advance itself (given outside a statement). */
 export const LEDGER_KIND_LABEL: Record<string, string> = { ...DEDUCTION_ROW_LABEL, advance: "Advance given" };
 

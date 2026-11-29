@@ -26,6 +26,8 @@ export type StatementYtd = {
   reimbursedCents: number;
   /** Fuel card purchases the card voided after they came off an earlier statement, paid back: money back, not pay. */
   fuelRefundCents: number;
+  /** Interest on the escrow held: not pay (1099-INT). */
+  escrowInterestCents: number;
   netCents: number;
 };
 
@@ -51,7 +53,7 @@ export type StatementPdfData = {
 
 /** The year to date from frozen statement rows: each row's kind and signed amount in cents. Net is every row; the rest split it, so they always add back up to net. */
 export function ytdFromRows(year: number, statements: number, rows: ReadonlyArray<{ kind: string; cents: number }>): StatementYtd {
-  const y: StatementYtd = { year, statements, grossCents: 0, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: 0, advancesRepaidCents: 0, escrowReleasedCents: 0, reimbursedCents: 0, fuelRefundCents: 0, netCents: 0 };
+  const y: StatementYtd = { year, statements, grossCents: 0, fuelCents: 0, adjustmentsOffCents: 0, deductionsCents: 0, advancesRepaidCents: 0, escrowReleasedCents: 0, reimbursedCents: 0, fuelRefundCents: 0, escrowInterestCents: 0, netCents: 0 };
   for (const r of rows) {
     y.netCents += r.cents;
     if (classifyLine(r.kind, r.cents) === "gross") y.grossCents += r.cents;
@@ -62,6 +64,7 @@ export function ytdFromRows(year: number, statements: number, rows: ReadonlyArra
     else if (r.kind === "escrow_release") y.escrowReleasedCents += r.cents;
     else if (r.kind === "reimbursement") y.reimbursedCents += r.cents;
     else if (r.kind === "fuel_refund") y.fuelRefundCents += r.cents;
+    else if (r.kind === "escrow_interest") y.escrowInterestCents += r.cents;
   }
   return y;
 }
@@ -83,7 +86,7 @@ const c2d = (c: number) => c / 100;
 const day = (iso: string | null, zone: string) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: zone }) : null);
 
 /** What the year to date's parts come to: always its net (tests hold every kind of row to it). */
-export const ytdParts = (y: StatementYtd): number => y.grossCents + y.fuelCents + y.adjustmentsOffCents + y.deductionsCents + y.advancesRepaidCents + y.escrowReleasedCents + y.reimbursedCents + y.fuelRefundCents;
+export const ytdParts = (y: StatementYtd): number => y.grossCents + y.fuelCents + y.adjustmentsOffCents + y.deductionsCents + y.advancesRepaidCents + y.escrowReleasedCents + y.reimbursedCents + y.fuelRefundCents + y.escrowInterestCents;
 
 /** What the PDF says, in order. The same figures the statement page shows. */
 export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
@@ -96,7 +99,7 @@ export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
     sections.push({ title: "Fuel card", rows: st.fuel.map((f) => ({ label: `Fuel card${f.location ? `, ${f.location}` : ""}`, detail: [f.on, f.loadNumber ? `load ${f.loadNumber}` : null, f.gallons != null ? `${f.gallons} gal` : null].filter(Boolean).join(" | "), amount: -f.amount })), totalLabel: "Fuel card", total: -st.fuelTotal });
   if (st.adjustments.length > 0) sections.push({ title: "Adjustments", rows: st.adjustments.map((a) => ({ label: a.label, detail: null, amount: a.amount })), totalLabel: "Adjustments", total: st.adjustmentsTotal });
   if (st.deductions.length > 0)
-    sections.push({ title: "Deductions, escrow and advances", rows: st.deductions.map((x) => ({ label: x.label, detail: [DEDUCTION_ROW_LABEL[x.kind], x.kind === "escrow_release" ? x.basis : null].filter(Boolean).join(" | "), amount: x.amount })), totalLabel: "Deductions, escrow and advances", total: st.deductionsTotal });
+    sections.push({ title: "Deductions, escrow and advances", rows: st.deductions.map((x) => ({ label: x.label, detail: [DEDUCTION_ROW_LABEL[x.kind], x.kind === "escrow_release" || x.kind === "escrow_interest" ? x.basis : null].filter(Boolean).join(" | "), amount: x.amount })), totalLabel: "Deductions, escrow and advances", total: st.deductionsTotal });
 
   const summary = [{ label: "Pay for loads", amount: st.loadsTotal }];
   if (st.fuel.length > 0) summary.push({ label: "Fuel card", amount: -st.fuelTotal });
@@ -138,6 +141,7 @@ export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
           ...(y.escrowReleasedCents !== 0 ? [{ label: "Escrow released", amount: c2d(y.escrowReleasedCents) }] : []),
           ...(y.reimbursedCents !== 0 ? [{ label: "Receipts paid back", amount: c2d(y.reimbursedCents) }] : []),
           ...(y.fuelRefundCents !== 0 ? [{ label: "Fuel card refunds", amount: c2d(y.fuelRefundCents) }] : []),
+          ...(y.escrowInterestCents !== 0 ? [{ label: "Escrow interest", amount: c2d(y.escrowInterestCents) }] : []),
           { label: "Net pay", amount: c2d(y.netCents) }
         ]
       : []

@@ -4,6 +4,8 @@ import React from "react";
 import { savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
 import { PAY_ARRANGEMENTS, PAY_ARRANGEMENT_LABEL, PAY_MILES_BASES, PAY_MILES_BASIS_LABEL } from "@/lib/pay-arrangement";
 import { workspacePaySettings } from "@/server/tl/dispatch";
+import { EscrowRates } from "@/components/desk/escrow-rates";
+import { listEscrowRates } from "@/server/tl/escrow-interest";
 import { Card, PageHead } from "@/components/desk/ui";
 import { SleepNowButton } from "@/components/desk/splash";
 import { ThresholdsForm } from "@/components/desk/thresholds-form";
@@ -400,6 +402,12 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
           </form>
           <span className="tl-sub">{PAY_MILES_BASIS_LABEL[paySettings.payMilesBasis]}.</span>
         </div>
+      </Card>
+      <Card title="Escrow interest" className="tl-card">
+        <p className="tl-note st-ded-note">
+          Escrow held for a leased owner-operator earns interest at least every quarter (49 CFR 376.12(k)(5)). Enter each quarter&apos;s rate: at least the 91-day Treasury bill yield on the quarter&apos;s first day. It is paid on the driver&apos;s next statement after the quarter ends, on the average balance held.
+        </p>
+        <EscrowRates rows={await listEscrowRates(currentWorkspaceId())} />
       </Card>
       <Card title="Thresholds" className="tl-card">
         <p className="tl-note" style={{ marginBottom: 14, maxWidth: "72ch" }}>

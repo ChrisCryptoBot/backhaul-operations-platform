@@ -34,6 +34,7 @@ export const ACCOUNT_KEYS: readonly AccountKey[] = [
   { key: "driver_pay_1099", group: "expense", label: "Driver pay (1099 owner-operators)", fallback: "Driver Pay" },
   { key: "fuel", group: "expense", label: "Fuel", fallback: "Fuel" },
   { key: "driver_reimbursements", group: "expense", label: "Receipts paid back to drivers (money back, not pay)", fallback: "Driver Reimbursements" },
+  { key: "escrow_interest_expense", group: "expense", label: "Interest on escrow held for drivers", fallback: "Escrow Interest Expense" },
   { key: "factoring_fee", group: "expense", label: "Factoring fees", fallback: "Factoring Fees" },
   { key: "write_off", group: "expense", label: "Short pays written off", fallback: "Bad Debt" },
   { key: "accounts_receivable", group: "balance", label: "What customers owe", fallback: "Accounts Receivable" },

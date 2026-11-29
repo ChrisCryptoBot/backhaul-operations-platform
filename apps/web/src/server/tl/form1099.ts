@@ -5,6 +5,7 @@ import { providerName } from "@/server/partners/call";
 import { terminalFilter, type Terminals } from "@/lib/scope";
 import { centralMidnight } from "@/lib/zoned";
 import { toCsv, type CsvCell } from "@/lib/csv";
+import { INTEREST_1099_CENTS } from "@/lib/escrow-interest";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 import { resolvedWorkerTypes } from "./worker-type";
@@ -48,6 +49,9 @@ export type Form1099Row = {
   payrollNet: number;
   /** Advances given and not repaid by the end of the year (Q13): shown, never added to box 1 unless forgiven. */
   advancesOwed: number;
+  /** Interest on escrow paid in the year (settlements plan 3.2): never in box 1; reported on a 1099-INT at $10 or more (an exempt corporation is not). */
+  interest: number;
+  needs1099Int: boolean;
   /** What the 1099 is missing, in words; flagged on a contractor over the threshold. */
   gaps: string[];
   /** Line kinds the 1099 rules do not know yet: counted in net, never in gross. */
@@ -153,6 +157,7 @@ export async function contractor1099(year: number, opts: { terminal?: Terminals 
     const l = linesBy.get(d.id) ?? { all: [], payroll: [] };
     const tally = tallyLines(l.all);
     const viaPayroll = tallyLines(l.payroll);
+    const interestCents = l.all.reduce((n, x) => (x.kind === "escrow_interest" ? n + x.cents : n), 0);
     const t = totalsBy.get(d.id)!;
     grossCents += tally.grossCents;
     netCents += tally.netCents;
@@ -179,6 +184,8 @@ export async function contractor1099(year: number, opts: { terminal?: Terminals 
       payrollNetDiffers: whoFiles.providerFiles && viaPayroll.grossCents > 0 && viaPayroll.netCents !== viaPayroll.grossCents,
       payrollNet: fromCents(viaPayroll.netCents),
       advancesOwed: fromCents(owedBy.get(d.id) ?? 0),
+      interest: fromCents(interestCents),
+      needs1099Int: interestCents >= INTEREST_1099_CENTS && !isExemptClassification(d.taxClassification),
       gaps: profileGaps(d),
       unknownKinds: tally.unknownKinds,
       rowsDisagree: tally.netCents !== t.cents
@@ -231,7 +238,9 @@ export const FORM_1099_HEADER = [
   "Paid through payroll",
   "Gross you file",
   "Advances owed at year end",
-  "Note"
+  "Note",
+  "Escrow interest paid",
+  "1099-INT"
 ];
 
 /** The CSV the 1099 screen offers, from the same report the screen draws. The first row after the header is the threshold note, so the file always carries it. */
@@ -254,7 +263,9 @@ export function form1099Csv(r: Form1099Report): string {
     x.grossPayroll,
     x.youFileGross,
     x.advancesOwed,
-    x.payrollNetDiffers ? `Payroll paid ${x.payrollNet.toFixed(2)} net of deductions; its 1099 may show that, not the gross.` : null
+    x.payrollNetDiffers ? `Payroll paid ${x.payrollNet.toFixed(2)} net of deductions; its 1099 may show that, not the gross.` : null,
+    x.interest,
+    x.needs1099Int ? "Yes" : x.interest > 0 ? "No" : null
   ]);
   const who = r.whoFiles.providerFiles
     ? `Pay sent through payroll${r.whoFiles.connected ? ` (${r.whoFiles.connected})` : ""} is filed by the payroll company; "Gross you file" is what was paid directly.`

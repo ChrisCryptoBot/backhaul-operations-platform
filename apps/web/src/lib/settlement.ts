@@ -165,10 +165,10 @@ export function employeeBlockers(rows: ReadonlyArray<{ kind: string; amount: num
 
 /**
  * A shortfall carried forward takes what is owed, but never more than the statement's own money covers (settlements plan 2.2, Q-E): cut to what is left after everything else, receipts paid
- * back left out (they are the driver's own money, never pay). A line cut to nothing is not on the statement.
+ * back and escrow interest left out (they are the driver's own money, never pay). A line cut to nothing is not on the statement.
  */
 function capCarried(lines: readonly DeductionLine[], otherCents: number): DeductionLine[] {
-  let room = lines.reduce((sum, d) => (d.capToPay ? sum : sum + cents(d.amount)), otherCents);
+  let room = lines.reduce((sum, d) => (d.capToPay || d.kind === "escrow_interest" ? sum : sum + cents(d.amount)), otherCents);
   return lines.flatMap((d) => {
     if (!d.capToPay) return [d];
     const owed = -cents(d.amount);
@@ -178,7 +178,7 @@ function capCarried(lines: readonly DeductionLine[], otherCents: number): Deduct
   });
 }
 
-export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null }): Statement {
+export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null; notes?: readonly string[] }): Statement {
   const errors: Record<string, string> = { ...(input.deductionErrors ?? {}) };
   const blockers: string[] = [];
   const cautions: string[] = [];
@@ -256,8 +256,9 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
       blockers.push(`${l.loadNumber ?? "A relay load"}: its percent legs come to ${milesText(miles / 10)}, more than the load's ${milesText(l.loadedMiles)} (${l.percentLegs.map((p) => `${p.label} ${p.miles == null ? "no miles" : milesText(p.miles)}`).join(", ")}). Correct the miles that are wrong.`);
   }
   if (Object.keys(errors).length > 0) blockers.unshift("Fix what is marked.");
-  if (lines.length === 0 && adjustments.length === 0 && !deductions.some((d) => d.kind === "escrow_release")) blockers.push("There is nothing to pay on this statement.");
+  if (lines.length === 0 && adjustments.length === 0 && !deductions.some((d) => d.kind === "escrow_release" || d.kind === "escrow_interest")) blockers.push("There is nothing to pay on this statement.");
 
+  cautions.push(...(input.notes ?? []));
   const employee = input.workerType === "employee";
   // Said once every line has its pay: before that the total is not the statement's.
   if (employee && lines.length + adjustments.length > 0 && lines.every((l) => l.amount != null)) blockers.push(...employeeBlockers(statementRows({ lines, fuel, adjustments, deductions })));
@@ -362,7 +363,7 @@ export function periodCovering(deliveredAt: Array<Date | string>, tz?: string): 
 // ── Statement rows (docs/MONEY_PLAN.md, Wave 4 step 1, rule J) ──────────────────────────────────
 
 /** Where each kind of line starts in a statement's order, so the rows keep the statement's own order (loads, then fuel, then adjustments) and the backfill numbers them the same way. */
-export const ROW_SORT = { load: 0, fuel: 10000, adjustment: 20000, reimbursement: 20000, fuel_refund: 20000, deduction: 30000, escrow: 30000, escrow_release: 30000, advance_repaid: 30000 } as const;
+export const ROW_SORT = { load: 0, fuel: 10000, adjustment: 20000, reimbursement: 20000, fuel_refund: 20000, deduction: 30000, escrow: 30000, escrow_release: 30000, advance_repaid: 30000, escrow_interest: 30000 } as const;
 export type RowKind = keyof typeof ROW_SORT;
 
 /** One frozen row: signed (pay positive, money off negative), in dollars to the cent. */
@@ -407,7 +408,7 @@ export function statementFingerprint(st: Pick<Statement, "lines" | "adjustments"
     ...st.lines.map((l) => `L:${lineKey(l)}:${c(l.amount)}`),
     ...st.fuel.map((f) => `F:${f.id}:${c(f.amount)}`),
     ...st.adjustments.map((a) => `A:${a.receiptId ?? a.fuelRefundId ?? a.label}:${c(a.amount)}`),
-    ...(st.deductions ?? []).map((d) => `D:${d.kind}:${d.deductionId ?? d.advanceId ?? ""}:${c(d.amount)}`)
+    ...(st.deductions ?? []).map((d) => `D:${d.kind}:${d.deductionId ?? d.advanceId ?? (d.kind === "escrow_interest" ? d.label : "")}:${c(d.amount)}`)
   ].join("|");
 }
 
@@ -472,6 +473,7 @@ export function payNote(st: Pick<Statement, "fuel" | "deductions"> & { adjustmen
   if (has("deduction") || has("escrow")) parts.push("less the deductions and escrow held");
   if (has("advance_repaid")) parts.push("less the advance repaid");
   if (has("escrow_release")) parts.push("plus the escrow released");
+  if (has("escrow_interest")) parts.push("plus the interest on the escrow held");
   return `Net pay: ${parts.join(", ")} above.`;
 }
 

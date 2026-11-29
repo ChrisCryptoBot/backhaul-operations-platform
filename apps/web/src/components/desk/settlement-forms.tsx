@@ -9,6 +9,7 @@ import { shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
 import { computeStatement, lineKey, MAX_ADJUSTMENTS, payNote, statementFingerprint, totalLabel, validatePeriod, type AdjustmentInput, type FuelLine, type PeriodPreset, type SettlementLoad } from "@/lib/settlement";
 import { DeductionLedger, FuelLedger, NetPay } from "./statement-fuel";
+import { missingRateText, type InterestLine } from "@/lib/escrow-interest";
 import { deductionKindLabel, deductionLines, NO_CHOICES, type DeductionChoices, type DeductionOption } from "@/lib/deductions";
 
 import { DateInput } from "./date-input";
@@ -190,6 +191,7 @@ export function SettlementEditor({
   reimbursements = [],
   fuelRefunds = [],
   openLegs = [],
+  interest = { lines: [], missing: [] },
   canEdit = true,
   who = "Accounting or Admin",
   workerType = "contractor",
@@ -216,6 +218,8 @@ export function SettlementEditor({
   fuelRefunds?: { fuelId: string; label: string; amount: number }[];
   /** Closed legs of theirs that no statement prices by itself (settlements plan 2.5). */
   openLegs?: { id: string; loadId: string; loadNumber: string | null; label: string; endedAt: string | null; why: "decide" | "needs_rate" | "needs_miles"; load: string }[];
+  /** Interest on the escrow held that this statement pays, and the quarters owed with no rate entered (settlements plan 3.2). */
+  interest?: { lines: InterestLine[]; missing: string[] };
   canEdit?: boolean;
   who?: string;
   /** W-2 or 1099, as the driver is classified now: a company driver's statement cannot come to nothing or less (settlements plan 2.1). */
@@ -296,7 +300,7 @@ export function SettlementEditor({
   const choices = form.deductions ?? initialDeductions;
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
-  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
+  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: [...ded.lines, ...interest.lines], notes: [missingRateText(interest.missing)].filter((t): t is string => t != null), deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
   const errors: Record<string, string> = { ...(tried ? st.errors : {}), ...serverErrors };
   const unrecorded = loads.filter((l) => l.loadLegId && typedMiles(l.loadLegId, l.legMiles) != null).map((l) => l.loadNumber ?? "a leg");
   const held = [...st.blockers, ...(unrecorded.length > 0 ? [`Record the miles you typed for ${unrecorded.join(", ")}.`] : [])];
@@ -568,7 +572,7 @@ export function SettlementEditor({
             </section>
           ) : null}
 
-          {deductionOptions.length > 0 || escrowHeldCents > 0 ? (
+          {deductionOptions.length > 0 || escrowHeldCents > 0 || interest.lines.length > 0 ? (
             <section className="tl-card">
               <h2>Deductions, escrow and advances</h2>
               <p className="tl-note st-ded-note">
@@ -623,6 +627,18 @@ export function SettlementEditor({
                     })}
                   </tbody>
                 </table>
+              ) : null}
+              {interest.lines.length > 0 ? (
+                <ul className="st-back" aria-label="Escrow interest paid on this statement">
+                  {interest.lines.map((l) => (
+                    <li key={l.label}>
+                      <span>
+                        {l.label}: {l.basis}
+                      </span>{" "}
+                      <b>{usd(l.amount, 2)}</b>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
               {escrowHeldCents > 0 ? (
                 <div className="dlg-two st-ded-release">
