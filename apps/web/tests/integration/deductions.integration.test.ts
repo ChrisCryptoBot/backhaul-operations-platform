@@ -105,10 +105,13 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     expect(view.deductionOptions.map((o) => [o.label, o.proposedCents, o.note])).toEqual([
       ["Truck lease", 30000, null],
       ["Escrow", 0, "Escrow has reached its $300.00 goal."],
-      ["Occupational accident", 5000, "Only $50.00 left under its $150.00 cap."]
+      ["Occupational accident", 5000, "Only $50.00 left under its $150.00 cap."],
+      // Week 2 came to -$100: carried forward (settlements plan 2.2). Skipped here, so the rest reads as it always did.
+      [expect.stringContaining("Carried forward from"), 10000, expect.any(String)]
     ]);
+    const skips = { [view.deductionOptions[3]!.deductionId]: "Next week" };
     expect(await saveDraft(st.w3, blank({ deductions: { skips: {}, release: { amount: "500", reason: "Lease ended" } } }), W)).toMatchObject({ ok: false, errors: { "release.amount": "Only $300.00 is held in escrow." } });
-    const release = { skips: {}, release: { amount: "250", reason: "Lease ended" } };
+    const release = { skips, release: { amount: "250", reason: "Lease ended" } };
     expect(await finalizeSettlement(st.w3, blank({ deductions: release }), new Date(), W, 300)).toMatchObject({ ok: true });
     const d = await driverDeductions(driverId, W);
     expect(d.escrowHeldCents).toBe(5000);
@@ -135,7 +138,8 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     for (const id of [st.w1!, st.w3!]) expect(await markSettlementPaid(id, { paidOn: "2026-10-30", method: "check" }, new Date("2026-11-01T12:00:00Z"), W)).toMatchObject({ ok: true });
     const r = await contractor1099(2026, {}, W);
     const row = r.rows.find((x) => x.driverId === driverId)!;
-    expect(row).toMatchObject({ gross: 1200, net: 600, statements: 2, unknownKinds: [], rowsDisagree: false });
+    // Week 2 settled itself below zero: its load is gross, and its -$100 is in net.
+    expect(row).toMatchObject({ gross: 1600, net: 500, statements: 3, unknownKinds: [], rowsDisagree: false });
     expect(r.rows.some((x) => x.driverId === employeeId)).toBe(false);
   });
 
@@ -143,7 +147,7 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     // Held: week 1 $200 + week 2 $100 - week 3's $250 release = $50. Voiding week 2 would leave $200 - $250: refused.
     const v2 = await voidSettlement(st.w2!, "Wrong week", new Date(), W);
     expect(v2).toMatchObject({ ok: false, error: expect.stringContaining("already paid back") });
-    expect(await prisma.driverLedgerEntry.count({ where: { settlementId: st.w2 } })).toBe(3);
+    expect(await prisma.driverLedgerEntry.count({ where: { settlementId: st.w2 } })).toBe(4); // lease, escrow, insurance, and the shortfall carried forward
     // Take the paid mark off week 3 (as if it had not been paid yet), void it, then week 2 voids.
     await prisma.settlement.update({ where: { id: st.w3! }, data: { paidAt: null, paidMethod: null } });
     expect(await voidSettlement(st.w3!, "Release on the wrong statement", new Date(), W)).toMatchObject({ ok: true });

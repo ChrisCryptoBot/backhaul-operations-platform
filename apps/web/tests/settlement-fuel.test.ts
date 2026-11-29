@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { computeStatement, statementOf, type FuelLine, type SettlementLoad } from "@/lib/settlement";
+import { computeStatement, statementOf, totalLabel, type FuelLine, type SettlementLoad } from "@/lib/settlement";
 
 const src = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8").replace(/\r\n/g, "\n");
 
@@ -57,12 +57,14 @@ describe("the statement shows its fuel, and the sheet prints it", () => {
       const text = src(f);
       expect(text, f).toContain("<FuelLedger");
       expect(text, f).toContain("<NetPay");
-      expect(text, f).toContain('"Net pay"');
+      // The word over the total is one function's, so the page, the editor and the PDF cannot differ.
+      expect(text, f).toContain("heroLabel={totalLabel(st)}");
     }
   });
 
   it("with no fuel and no deductions the sheet still says Gross pay and one total line", () => {
-    expect(src("src/app/(desk)/settlements/[id]/page.tsx")).toContain('isNetPay(st) ? "Net pay" : "Gross pay"');
+    expect(totalLabel(computeStatement({ loads: [load(1)], hours: {}, adjustments: [] }))).toBe("Gross pay");
+    expect(totalLabel(computeStatement({ loads: [load(1)], hours: {}, adjustments: [], fuel: [fuel(1, 10)] }))).toBe("Net pay");
     expect(src("src/lib/settlement.ts")).toContain("st.fuel.length > 0 || st.deductions.length > 0");
     expect(src("src/components/desk/statement-fuel.tsx")).toContain("Total to ${driverName}");
   });

@@ -9,6 +9,7 @@ import { PageHead, Stat, Tabs } from "@/components/desk/ui";
 import { dayYear, usd } from "@/lib/desk-format";
 import { asPage } from "@/lib/paging";
 import { paidMethodLabel } from "@/lib/pay-method";
+import { nonCashLabel } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { periodText } from "@/lib/settlement";
 import { payrollStateOf } from "@/lib/statement-pay";
@@ -104,7 +105,11 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
       worker: r.workerType ? `${WORKER_TYPES.find((w) => w.key === r.workerType)?.label ?? r.workerType}${r.employeeId ? ` · ${r.employeeId}` : ""}` : <span className="dim">Not set</span>,
       state:
         r.payrollState === "paid" && r.paidAt ? (
-          r.paidMethod === "payroll" ? (
+          nonCashLabel(r.paidMethod) ? (
+            <span className="t-st say" data-tone="ok" title="Settled when it was finalized: there was nothing to pay">
+              {nonCashLabel(r.paidMethod)} {dayYear(r.paidAt)}
+            </span>
+          ) : r.paidMethod === "payroll" ? (
             <span className="t-st say" data-tone="ok" title="The payroll company's run cleared">
               Paid by payroll {dayYear(r.paidAt)}
               {r.reference ? ` · ${r.reference}` : ""}

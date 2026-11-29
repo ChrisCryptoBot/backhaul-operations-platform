@@ -22,6 +22,7 @@ const noon = (d: string) => `${d}T12:00:00Z`;
 async function wipe() {
   for (const id of [W, OTHER]) {
     await prisma.auditEvent.deleteMany({ where: { workspaceId: id } });
+    await prisma.driverLedgerEntry.deleteMany({ where: { workspaceId: id } });
     await prisma.settlement.deleteMany({ where: { workspaceId: id } });
     // An assignment holds its driver (onDelete: Restrict), and the workspace's cascade removes drivers: take the assignments of its loads first.
     await prisma.assignment.deleteMany({ where: { load: { workspaceId: id } } });
@@ -43,8 +44,8 @@ describe.skipIf(!run)("fuel deducted on driver statements", () => {
     await prisma.workspace.create({ data: { id: OTHER, name: "SF other", plan: "enterprise" } });
     truckId = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 1", type: "dry_van" } })).id;
     otherTruckId = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 2", type: "dry_van" } })).id;
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Fuel Driver", assignedVehicleId: truckId } })).id;
-    otherDriverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Other Driver", assignedVehicleId: otherTruckId } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Fuel Driver", payArrangement: "contractor", assignedVehicleId: truckId } })).id;
+    otherDriverId = (await prisma.driver.create({ data: { workspaceId: W, name: "Other Driver", payArrangement: "contractor", assignedVehicleId: otherTruckId } })).id;
     loadId = (await prisma.load.create({ data: { workspaceId: W, vehicleId: truckId, loadNumber: "SF-1", status: "completed", completedAt: new Date(noon("2026-11-05")), quotedRevenue: 1500, loadedMiles: 800, originAddress: "Dallas, TX", destinationAddress: "Atlanta, GA", assignment: { create: { driverId, payKind: "cpm", payRate: 0.5, status: "completed" } } } })).id;
     // Purchases: three on the driver's truck in the week, one the day before it, one on the other driver's truck, and one in another fleet.
     await storePurchases("wex", [P("2026-11-02", 300, "in-1"), P("2026-11-03", 200.5, "in-2"), P("2026-11-06", 99.5, "in-3"), P("2026-10-31", 80, "before")], { workspaceId: W, vehicleId: truckId });
@@ -95,7 +96,8 @@ describe.skipIf(!run)("fuel deducted on driver statements", () => {
     await saveDraft(statementId, { hours: {}, adjustments: [{ label: "Bonus", amount: "25" }], fuel: [a, b] }, W);
     // The person was looking at a different total: refused with the new figure.
     expect(await finalizeSettlement(statementId, { hours: {}, adjustments: [{ label: "Bonus", amount: "25" }], fuel: [a, b] }, new Date(), W, 999)).toMatchObject({ ok: false, error: expect.stringContaining("now comes to") });
-    expect(await finalizeSettlement(statementId, { hours: {}, adjustments: [{ label: "Bonus", amount: "25" }], fuel: [a, b] }, new Date(), W, -75.5)).toEqual({ ok: true, id: statementId });
+    expect(await finalizeSettlement(statementId, { hours: {}, adjustments: [{ label: "Bonus", amount: "25" }], fuel: [a, b] }, new Date(), W, -75.5)).toMatchObject({ ok: false, error: expect.stringContaining("below zero") });
+    expect(await finalizeSettlement(statementId, { hours: {}, adjustments: [{ label: "Bonus", amount: "25" }], fuel: [a, b] }, new Date(), W, -75.5, true)).toEqual({ ok: true, id: statementId });
     const s = await prisma.settlement.findUniqueOrThrow({ where: { id: statementId } });
     expect(Number(s.total)).toBe(-75.5); // 400 - 500.5 + 25
     expect((s.fuel as Array<{ amount: number }>).map((f) => f.amount).sort((x, y) => x - y)).toEqual([200.5, 300]);

@@ -119,9 +119,9 @@ describe.skipIf(!run)("invoices and statements on the demo database", () => {
       await delivered("S4", "2026-09-24");
       const a = await startSettlement({ driverId, start: "2026-09-22", end: "2026-09-28" }, new Date(), W);
       if (!a.ok) throw new Error("setup");
-      expect(await finalizeSettlement(a.id, { hours: {}, adjustments: [{ label: "Advance", amount: "-400" }] }, new Date(), W)).toMatchObject({ ok: true });
+      expect(await finalizeSettlement(a.id, { hours: {}, adjustments: [{ label: "Advance", amount: "-400" }] }, new Date(), W, null, true)).toMatchObject({ ok: true });
       expect(Number((await prisma.settlement.findUniqueOrThrow({ where: { id: a.id } })).total)).toBe(-300);
-      expect(await sendToPayroll([a.id], new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("owes money") });
+      expect(await sendToPayroll([a.id], new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("nothing to send") });
     });
 
     test("a load on a final statement keeps the loaded miles it was paid on", async () => {

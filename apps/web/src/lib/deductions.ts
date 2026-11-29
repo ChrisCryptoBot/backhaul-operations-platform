@@ -38,7 +38,12 @@ export const ADVANCE_METHODS = [
   { key: "fuel_card", label: "Fuel card" },
   { key: "other", label: "Other" }
 ] as const;
-export const advanceMethodLabel = (k: string) => ADVANCE_METHODS.find((m) => m.key === k)?.label ?? k;
+/**
+ * The shortfall of a contractor statement that came to less than nothing, carried forward (settlements plan 2.2): an advance no money was given for, so it is never offered when one is
+ * recorded by hand, never booked as cash, and repaid only as far as a later statement's pay covers it. Its note is the statement it came from.
+ */
+export const CARRIED_METHOD = "negative_statement";
+export const advanceMethodLabel = (k: string) => (k === CARRIED_METHOD ? "Carried forward" : (ADVANCE_METHODS.find((m) => m.key === k)?.label ?? k));
 
 /** An advance: what was given, when and how, and the set amount each statement repays. Cents. */
 export type AdvanceRecord = { id: string; amountCents: number; repayCents: number; givenOn: string; method: string; active: boolean; note: string | null };
@@ -74,6 +79,8 @@ export type DeductionOption = {
   /** Escrow: held so far. Advance: still owed. Others: taken so far. */
   soFarCents: number;
   note: string | null;
+  /** A carried shortfall: it takes what is owed, but never more than the statement's pay covers (computeStatement cuts it), so it cannot take a second statement below zero. */
+  capToPay?: true;
 };
 
 /** A draft's choices: rules skipped on this statement (id to reason) and an escrow release (typed amount and reason). */
@@ -81,7 +88,7 @@ export type DeductionChoices = { skips: Record<string, string>; release: { amoun
 export const NO_CHOICES: DeductionChoices = { skips: {}, release: null };
 
 /** One line on a statement from this step: signed (money off negative, a release positive), in dollars to the cent. */
-export type DeductionLine = { deductionId: string | null; advanceId: string | null; kind: DeductionRowKind; label: string; basis: string | null; amount: number };
+export type DeductionLine = { deductionId: string | null; advanceId: string | null; kind: DeductionRowKind; label: string; basis: string | null; amount: number; capToPay?: true };
 
 const usd = (c: number) => `$${(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -109,20 +116,21 @@ export function proposeDeductions(rules: readonly DeductionRule[], balances: Led
 }
 
 const monthDay = (ymd: string) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-/** "Advance of $500.00, Oct 3, 2026 (cash)". */
-export const advanceLabel = (a: Pick<AdvanceRecord, "amountCents" | "givenOn" | "method">) => `Advance of ${usd(a.amountCents)}, ${monthDay(a.givenOn)} (${advanceMethodLabel(a.method).toLowerCase()})`;
+/** "Advance of $500.00, Oct 3, 2026 (cash)"; a carried shortfall "Carried forward from ST-0042, $120.00, Nov 29, 2026". */
+export const advanceLabel = (a: Pick<AdvanceRecord, "amountCents" | "givenOn" | "method"> & { note?: string | null }) =>
+  a.method === CARRIED_METHOD ? `Carried forward from ${a.note ?? "a statement below zero"}, ${usd(a.amountCents)}, ${monthDay(a.givenOn)}` : `Advance of ${usd(a.amountCents)}, ${monthDay(a.givenOn)} (${advanceMethodLabel(a.method).toLowerCase()})`;
 
 /**
  * The advances a draft repays: each one still owed, given by the end of the period and not paused, proposing its set repayment or what is left, whichever is less. Never more than is owed,
- * so an advance cannot be over-recovered.
+ * so an advance cannot be over-recovered. A shortfall carried forward is owed whatever period the draft is for (it came from an earlier statement, however late that one was finalized).
  */
 export function proposeAdvances(advances: readonly AdvanceRecord[], balances: LedgerBalances, end: string): DeductionOption[] {
   return advances
-    .filter((a) => a.active && a.givenOn <= end && (balances.owedByAdvance?.[a.id] ?? 0) > 0)
+    .filter((a) => a.active && (a.method === CARRIED_METHOD || a.givenOn <= end) && (balances.owedByAdvance?.[a.id] ?? 0) > 0)
     .map((a) => {
       const owed = balances.owedByAdvance?.[a.id] ?? 0;
       const proposed = Math.min(a.repayCents, owed);
-      return { deductionId: a.id, source: "advance", kind: "advance", label: advanceLabel(a), perStatementCents: a.repayCents, proposedCents: proposed, goalCents: a.amountCents, soFarCents: owed, note: proposed < a.repayCents ? `Only ${usd(proposed)} left to repay.` : null };
+      return { deductionId: a.id, source: "advance", kind: "advance", label: advanceLabel(a), perStatementCents: a.repayCents, proposedCents: proposed, goalCents: a.amountCents, soFarCents: owed, note: a.method === CARRIED_METHOD ? "Takes only what this statement covers; the rest waits for the next." : proposed < a.repayCents ? `Only ${usd(proposed)} left to repay.` : null, ...(a.method === CARRIED_METHOD ? { capToPay: true as const } : {}) };
     });
 }
 
@@ -148,7 +156,7 @@ export function deductionLines(options: readonly DeductionOption[], choices: Ded
       continue;
     }
     if (o.proposedCents <= 0) continue;
-    if (o.source === "advance") lines.push({ deductionId: null, advanceId: o.deductionId, kind: "advance_repaid", label: o.label, basis: "Advance repaid", amount: -o.proposedCents / 100 });
+    if (o.source === "advance") lines.push({ deductionId: null, advanceId: o.deductionId, kind: "advance_repaid", label: o.label, basis: o.capToPay ? "Carried forward, repaid" : "Advance repaid", amount: -o.proposedCents / 100, ...(o.capToPay ? { capToPay: true as const } : {}) });
     else lines.push({ deductionId: o.deductionId, advanceId: null, kind: o.kind === "escrow" ? "escrow" : "deduction", label: o.label, basis: deductionKindLabel(o.kind), amount: -o.proposedCents / 100 });
   }
   const r = choices.release;
@@ -174,8 +182,8 @@ export function typedChoices(v: unknown): DeductionChoices {
   return { skips, release };
 }
 
-/** Rule K: a statement with money-off deduction or escrow lines that comes to less than zero needs a person to confirm it. */
-export const needsNegativeConfirm = (totalCents: number, lines: readonly DeductionLine[]): boolean => totalCents < 0 && lines.some((l) => l.amount < 0);
+/** Rule K: a statement that comes to less than zero, whatever took it there (a deduction, fuel, a typed line), is finalized only when a person confirms it (settlements plan 2.2). */
+export const needsNegativeConfirm = (totalCents: number): boolean => totalCents < 0;
 
 // ── Recording an advance ──────────────────────────────────────────────────────────────────────
 

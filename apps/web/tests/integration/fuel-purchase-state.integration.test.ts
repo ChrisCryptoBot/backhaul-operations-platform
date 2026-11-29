@@ -32,7 +32,7 @@ describe.skipIf(!run)("fuel purchases: state, product and status", () => {
     await wipe();
     await prisma.workspace.create({ data: { id: W, name: "FPS desk", plan: "enterprise" } });
     truckId = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 9", type: "reefer" } })).id;
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "State Driver", assignedVehicleId: truckId } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "State Driver", payArrangement: "contractor", assignedVehicleId: truckId } })).id;
     await storePurchases(
       "wex",
       [

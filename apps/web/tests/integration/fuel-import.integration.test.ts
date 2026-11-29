@@ -50,7 +50,7 @@ describe.skipIf(!run)("fuel purchases from a CSV file", () => {
     await prisma.workspace.create({ data: { id: OTHER, name: "FIMP other", plan: "enterprise" } });
     truck = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 7", type: "reefer" } })).id;
     other = (await prisma.vehicle.create({ data: { workspaceId: W, name: "Unit 8", type: "dry_van", costProfile: { create: { estimatedMonthlyMiles: 10000, breakEvenRpm: 1.8, fuelCardProvider: "wex", fuelCardAccountId: "FLEET-77" } } } })).id;
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "File Driver", assignedVehicleId: truck } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "File Driver", payArrangement: "contractor", assignedVehicleId: truck } })).id;
     loadId = (
       await prisma.load.create({
         data: {

@@ -9,7 +9,7 @@ import { ACTION_LABEL } from "@/lib/audit-diff";
 import { dateTime, dayYear, miles, payLabel, shortDate, usd } from "@/lib/desk-format";
 import { ymdOf } from "@/lib/fleet-forms";
 import { paidMethodLabel } from "@/lib/pay-method";
-import { payrollStateOf } from "@/lib/statement-pay";
+import { nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { checkAccess } from "@/server/tl/access";
 import { listAudit } from "@/server/tl/audit";
@@ -88,6 +88,8 @@ export default async function DriverPage({ params }: { params: { id: string } })
     if (st.status === "void") return <span className="tl-chip bad">Void</span>;
     if (st.status === "draft") return <span className="tl-chip info">Draft</span>;
     const pState = payrollStateOf(st);
+    const settled = nonCashLabel(st.paidMethod);
+    if (settled && st.paidAt) return <span className="tl-chip ok">{settled} {dayYear(st.paidAt)}</span>;
     if (pState === "paid" && st.paidAt) return <span className="tl-chip ok">Paid {dayYear(st.paidAt)}{st.paidMethod ? ` · ${paidMethodLabel(st.paidMethod)}` : ""}</span>;
     if (pState === "sending") return <span className="tl-chip warn">Sending to payroll</span>;
     if (pState === "unconfirmed") return <span className="tl-chip warn">Sent, no answer yet</span>;

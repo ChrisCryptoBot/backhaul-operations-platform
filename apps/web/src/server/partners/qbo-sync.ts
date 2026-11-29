@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { ACCOUNT_KEYS, type AccountMap } from "@/lib/accounting-map";
 import { advanceCreditKey, dayIn, factoringWindow, releasedAt, ROW_ACCOUNT_DESCRIPTION, statementPostings, writeOffAccount } from "@/lib/journal";
-import { advanceLabel } from "@/lib/deductions";
+import { advanceLabel, CARRIED_METHOD } from "@/lib/deductions";
 import { normName, sameCompany } from "@/lib/name-match";
 import { recordAudit } from "@/server/tl/audit";
 import { markLoadPaid } from "@/server/tl/invoicing";
@@ -305,7 +305,7 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
     }
     if (p.net <= 0) {
       // QuickBooks takes no bill of nothing or less: a statement on which the driver owes is the fleet's to book by hand (a vendor credit). The journal books it.
-      problems.push(`${s.number} comes to ${(p.net / 100).toFixed(2)}: QuickBooks takes no bill of nothing or less. Book it there as a vendor credit, or by journal.`);
+      problems.push(`${s.number} comes to ${(p.net / 100).toFixed(2)}: QuickBooks takes no bill of nothing or less. Book it there as a vendor credit, or by journal${s.paidMethod === "carried_forward" ? ", with the shortfall in Driver Advances (later bills repay it)" : ""}.`);
       keep.add(s.id);
       continue;
     }
@@ -331,6 +331,8 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
   // Advances given outside a statement: a journal entry each, Driver Advances against cash (or the fuel card), exactly as the journal books them. Rule E: contractors only.
   for (const a of advances) {
     if (workerTypes.get(a.driverId) !== "contractor") continue;
+    // A shortfall carried forward (settlements plan 2.2): QuickBooks refuses a journal line on Accounts Payable with no vendor, and the statement it came from is booked there by hand too.
+    if (a.method === CARRIED_METHOD) continue;
     const amount = cents(a.amount)!;
     const givenOn = a.givenOn.toISOString().slice(0, 10);
     const credit = advanceCreditKey(a.method);

@@ -80,10 +80,11 @@ describe("the statement with deductions (rule K)", () => {
     expect(rowsTotalCents(rows)).toBe(-7533);
   });
 
-  test("below zero from fuel alone is not a deduction's doing; a release can make a statement payable", () => {
-    expect(needsNegativeConfirm(-100, [])).toBe(false);
-    expect(needsNegativeConfirm(-100, [{ deductionId: null, advanceId: null, kind: "escrow_release", label: "x", basis: null, amount: 50 }])).toBe(false);
-    expect(needsNegativeConfirm(0, [{ deductionId: "a", advanceId: null, kind: "deduction", label: "x", basis: null, amount: -50 }])).toBe(false);
+  test("below zero needs a person to confirm it, whatever took it there (settlements plan 2.2); a release can make a statement payable", () => {
+    expect(needsNegativeConfirm(-100)).toBe(true);
+    expect(needsNegativeConfirm(0)).toBe(false);
+    // Fuel or a typed line alone, with no deduction on it: confirmed too.
+    expect(computeStatement({ loads: [load], hours: {}, adjustments: [{ label: "Damage", amount: "-500" }] })).toMatchObject({ total: -100, needsConfirm: true });
     const release = computeStatement({ loads: [], hours: {}, adjustments: [], deductions: [{ deductionId: null, advanceId: null, kind: "escrow_release", label: "Escrow released", basis: "Lease ended", amount: 300 }] });
     expect(release.blockers).toEqual([]);
     expect(release.total).toBe(300);

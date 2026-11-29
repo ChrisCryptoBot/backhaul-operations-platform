@@ -13,7 +13,7 @@ import { can, whoCan } from "@/lib/roles";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { getSettlement } from "@/server/tl/settlement";
 import { lineKey, payNote, totalLabel } from "@/lib/settlement";
-import { isPayrollInternalRef, payrollStateOf } from "@/lib/statement-pay";
+import { CARRIED_FORWARD, isNonCashMethod, isPayrollInternalRef, nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
 import { currentTerminal } from "@/server/tl/terminal";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { currentWorkspaceId } from "@/server/tl/workspace";
@@ -76,6 +76,7 @@ export default async function StatementPage({ params }: { params: { id: string }
           fuelRefunds={s.fuelRefunds}
           canEdit={canBill}
           who={whoCan("bill")}
+          workerType={s.workerType}
           version={s.version}
         />
       </>
@@ -90,11 +91,13 @@ export default async function StatementPage({ params }: { params: { id: string }
     s.status === "final" && !paidOut
       ? (await tinBlocks(currentWorkspaceId(), [{ id: s.id, driverId: s.driver.id, workerType: s.workerType, tinOverrideAt: s.tinOverride ? new Date(s.tinOverride.at) : null }], new Date())).get(s.id)
       : undefined;
+  // Settled at finalize with nothing to pay (settlements plan 2.2): no one was paid, so it says so and can still be voided.
+  const settled = nonCashLabel(s.paidMethod);
   const stamp =
     s.status === "void"
       ? ({ text: "Void", tone: "bad" } as const)
       : pState === "paid" && s.paidAt
-        ? ({ text: s.paidMethod === "payroll" ? `Paid by payroll ${shortDate(s.paidAt)}` : `Paid ${shortDate(s.paidAt)}${s.paidMethod ? ` · ${paidMethodLabel(s.paidMethod)}` : ""}`, tone: "good" } as const)
+        ? ({ text: settled ? `${settled} ${shortDate(s.paidAt)}` : s.paidMethod === "payroll" ? `Paid by payroll ${shortDate(s.paidAt)}` : `Paid ${shortDate(s.paidAt)}${s.paidMethod ? ` · ${paidMethodLabel(s.paidMethod)}` : ""}`, tone: "good" } as const)
         : pState === "sending"
           ? ({ text: "Sending to payroll", tone: "plain" } as const)
           : pState === "unconfirmed"
@@ -106,7 +109,7 @@ export default async function StatementPage({ params }: { params: { id: string }
                 : undefined;
   const payoutText =
     pState === "paid" && s.paidAt
-      ? `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
+      ? s.paidMethod === CARRIED_FORWARD ? `Carried forward ${dayYear(s.paidAt)}: ${usd(-st.total, 2)} taken back on later statements` : settled ? `${settled} ${dayYear(s.paidAt)}: nothing to pay` : `Paid ${dayYear(s.paidAt)}${s.paidMethod ? ` by ${paidMethodLabel(s.paidMethod).toLowerCase()}` : ""}${(s.paidMethod === "payroll" || s.paidMethod === "payroll_outside") && externalRef ? ` (run ${externalRef})` : ""}`
       : pState === "sending"
         ? "Sending to payroll now — waiting for an answer"
         : pState === "unconfirmed" && s.payrollSentAt
@@ -133,6 +136,9 @@ export default async function StatementPage({ params }: { params: { id: string }
         <a className="tl-btn" href={`/settlements/${s.id}/pdf`} target="_blank" rel="noopener">
           Download PDF
         </a>
+        {s.status === "final" && isNonCashMethod(s.paidMethod) ? (
+          canVoid ? <VoidStatement id={s.id} number={s.number} carried={s.paidMethod === CARRIED_FORWARD} /> : canPayout ? <span className="tl-sub">Only an admin can void a finalized statement.</span> : null
+        ) : null}
         {s.status === "final" && !paidOut ? (
           <>
             {canPayout ? <MarkSettlementPaid id={s.id} number={s.number} driverName={s.driver.name} total={st.total} workerType={s.workerType} /> : null}

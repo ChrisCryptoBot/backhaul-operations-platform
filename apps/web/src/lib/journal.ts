@@ -1,5 +1,7 @@
 import { toCsv } from "./csv";
 import type { AccountMap } from "./accounting-map";
+import { CARRIED_METHOD } from "./deductions";
+import { isNonCashMethod } from "./statement-pay";
 import { isFeeShortCode } from "./invoice-records";
 
 /**
@@ -21,7 +23,8 @@ import { isFeeShortCode } from "./invoice-records";
  *                          to the statement's total or nothing is booked. A W-2 driver's statement is never booked here (payroll books it), and one whose driver is not marked either way is
  *                          left out and said. A voided statement is not booked: the journal is made from the records as they stand, so its entry is gone from the next export.
  *   advance given          an advance recorded outside a statement (cash, check, transfer, fuel card) is the asset going up: Driver Advances against cash, or against the fuel card for one
- *                          given on the card. Its repayments come off later statements (above), so the asset returns to nothing as the advance is cleared.
+ *                          given on the card. A contractor statement below zero leaves Accounts Payable in debit for the shortfall; carrying it
+ *                          forward moves that to Driver Advances, and no cash is booked. Its repayments come off later statements (above), so the asset returns to nothing as the advance is cleared.
  *   fuel card purchase     to Fuel, owed to the fuel card.
  */
 export type JInvoice = {
@@ -51,7 +54,7 @@ export type JInvoice = {
   };
 };
 /** A statement with its frozen rows (cents, signed as on the statement). */
-export type JSettlement = { id: string; number: string; driver: string; workerType: string | null; finalizedAt: Date; total: number; rows: Array<{ kind: string; amount: number }>; paidAt: Date | null };
+export type JSettlement = { id: string; number: string; driver: string; workerType: string | null; finalizedAt: Date; total: number; rows: Array<{ kind: string; amount: number }>; paidAt: Date | null; paidMethod?: string | null };
 /** An advance given outside a statement. `method` decides what paid it out: the fuel card, or cash for every other way. */
 export type JAdvance = { id: string; driver: string; workerType: string | null; givenOn: string; method: string; amount: number; label: string };
 
@@ -96,8 +99,8 @@ export function statementPostings(s: Pick<JSettlement, "number" | "total" | "row
   return { postings: [...[...by.entries()].filter(([, v]) => v !== 0), ["accounts_payable", -net]], net };
 }
 
-/** What paid an advance out: the fuel card owes for one given on the card; every other way is cash. */
-export const advanceCreditKey = (method: string) => (method === "fuel_card" ? "fuel_card_payable" : "cash");
+/** What paid an advance out: the fuel card owes for one given on the card; a shortfall carried forward is owed against what the statement left in Accounts Payable (no money moved); every other way is cash. */
+export const advanceCreditKey = (method: string) => (method === "fuel_card" ? "fuel_card_payable" : method === CARRIED_METHOD ? "accounts_payable" : "cash");
 export type JFuel = { id: string; postedAt: Date; amount: number; location: string | null };
 
 export type JSource = "invoice" | "credit_memo" | "payment" | "write_off" | "factoring_funded" | "factoring_fee" | "factoring_release" | "factoring_chargeback" | "settlement" | "settlement_paid" | "advance" | "fuel";
@@ -236,11 +239,13 @@ export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettle
       continue;
     }
     push(entry(`settlement:${s.id}`, day(s.finalizedAt), "settlement", s.number, `Statement ${s.number}, ${s.driver}`, p.postings), `${s.number}: its entry does not balance.`);
-    if (s.paidAt) push(entry(`settlement_paid:${s.id}`, day(s.paidAt), "settlement_paid", s.number, `Paid statement ${s.number}, ${s.driver}`, [["accounts_payable", p.net], ["cash", -p.net]]));
+    // Settled at finalize with nothing to pay (carried forward, or $0.00): no money moved, so there is no payment to book.
+    if (s.paidAt && !isNonCashMethod(s.paidMethod)) push(entry(`settlement_paid:${s.id}`, day(s.paidAt), "settlement_paid", s.number, `Paid statement ${s.number}, ${s.driver}`, [["accounts_payable", p.net], ["cash", -p.net]]));
   }
   for (const a of input.advances ?? []) {
     // Rule E again: a W-2 driver's advance is payroll's (the desk refuses one anyway).
-    if (a.workerType !== "contractor") continue;
+    // A shortfall carried forward came off a contractor's statement, so it is booked whatever the driver is classified as since: without it Accounts Payable would stay in debit.
+    if (a.workerType !== "contractor" && a.method !== CARRIED_METHOD) continue;
     push(entry(`advance:${a.id}`, a.givenOn, "advance", a.label, `${a.label}, ${a.driver}`, [["driver_advances", a.amount], [advanceCreditKey(a.method), -a.amount]]), `${a.label}: its entry does not balance.`);
   }
   if (w2.length > 0) notes.push(`${w2.length} ${w2.length === 1 ? "statement is" : "statements are"} for company drivers (W-2): their pay is booked by payroll, not here.`);

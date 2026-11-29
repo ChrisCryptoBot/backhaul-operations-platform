@@ -15,7 +15,7 @@ import { keyMode } from "./adapters/sandbox";
 import { workspaceReader } from "./credentials";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { payrollParts } from "@/lib/settlement";
-import { LATE_DAYS, NO_WORD_DAYS, PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, daysWithPayroll, isPayrollInternalRef, payrollStateOf, unpaidAge, type AgeTone, type PayrollState } from "@/lib/statement-pay";
+import { LATE_DAYS, nonCashLabel, NO_WORD_DAYS, PAYROLL_CLAIM_MS, PAYROLL_CLAIM_PREFIX, PAYROLL_UNCONFIRMED_PREFIX, daysWithPayroll, isPayrollInternalRef, payrollStateOf, unpaidAge, type AgeTone, type PayrollState } from "@/lib/statement-pay";
 import { callPartner, partnerState, providerName } from "./call";
 import { applyPayrollPaid, applyPayrollRejected } from "./events";
 import { checkMoneyMoving } from "./gates";
@@ -71,15 +71,16 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
 const readiness = (
   d: { payrollEmployeeId: string | null },
-  s: { paidAt?: Date | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number; tinHeld?: string | null },
+  s: { paidAt?: Date | null; paidMethod?: string | null; workerType?: string | null; payrollSentAt: Date | null; payrollReference: string | null; total?: number; wagesCents?: number; tinHeld?: string | null },
   now: Date
 ): string | null => {
   const state = payrollStateOf({ paidAt: s.paidAt ?? null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference }, now);
   if (state === "sending") return "Sending to payroll right now.";
   if (state === "unconfirmed") return "Sent without a clear answer; waiting on payroll confirmation.";
   if (state === "sent") return "Already sent.";
+  if (state === "paid" && nonCashLabel(s.paidMethod)) return `${nonCashLabel(s.paidMethod)} when it was finalized, so there is nothing to send.`;
   if (state === "paid") return "Already marked paid (by check or transfer), so sending it to payroll would pay the driver twice.";
-  if (s.total != null && s.total <= 0) return "It comes to nothing or less: the driver owes money. Carry it as an adjustment on the next statement.";
+  if (s.total != null && s.total <= 0) return s.workerType === "contractor" ? "It comes to nothing or less, so there is nothing to send. Void it and finalize it again: it is then settled, and any shortfall carried forward." : "It comes to nothing or less, so there is nothing to send. Void it and correct it.";
   if (s.wagesCents != null && s.wagesCents < 0) return "Wages after adjustments are below zero. Move non-wage deductions out of wage adjustments before sending to payroll.";
   if (!d.payrollEmployeeId) return "Add the driver's payroll id.";
   if (s.tinHeld) return s.tinHeld;
@@ -181,7 +182,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
       age: pState === "none" ? unpaidAge(s.finalizedAt, now, s.workerType ?? workerTypes.get(s.driverId) ?? null) : null,
       withPayrollDays: pState === "sent" || pState === "unconfirmed" ? daysWithPayroll(s.payrollSentAt, now) : null,
       noWord: (pState === "sent" || pState === "unconfirmed") && (daysWithPayroll(s.payrollSentAt, now) ?? 0) > NO_WORD_DAYS,
-      notReady: readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents, tinHeld: held.has(s.id) ? tinBlockText(held.get(s.id)!) : null }, now)
+      notReady: readiness(s.driver, { paidAt: s.paidAt, paidMethod: s.paidMethod, workerType: s.workerType ?? workerTypes.get(s.driverId) ?? null, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: partsRaw?.wagesCents, tinHeld: held.has(s.id) ? tinBlockText(held.get(s.id)!) : null }, now)
     };
   });
   const hiddenByTerminal = opts.terminal ? Math.max(0, unscopedFinal - (sent + unsent + paidOutside)) : 0;
@@ -243,7 +244,7 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
   const held = await tinBlocks(workspaceId, statements, now);
   for (const s of statements) {
     const tinHeld = held.has(s.id) ? tinBlockText(held.get(s.id)!) : null;
-    const why = readiness(s.driver, { paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id), tinHeld }, now);
+    const why = readiness(s.driver, { paidAt: s.paidAt, paidMethod: s.paidMethod, workerType: s.workerType, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference, total: num(s.total), wagesCents: wagesCentsOf.get(s.id), tinHeld }, now);
     if (why) return { ok: false, error: `${s.number} (${s.driver.name}): ${why}` };
   }
   // Rule E for a live company (Payroll plan Phase 5, Q5): a W-2 driver's pay goes through the payroll company's own scheduled run (hours, withholding), never a one-off

@@ -117,9 +117,10 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
     total: cents(s.total) ?? 0,
     // The frozen rows (Wave 4 step 1), never the statement's JSON: every kind of line the statement carries is booked.
     rows: s.lineRows.map((r) => ({ kind: r.kind, amount: cents(r.amount)! })),
-    paidAt: s.paidAt
+    paidAt: s.paidAt,
+    paidMethod: s.paidMethod
   }));
-  const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method }) }));
+  const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, note: a.note }) }));
 
   const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location })) }, { zone, from, to });
   if (out.problems.length > 0) return { ok: false, error: `${out.problems.length} ${out.problems.length === 1 ? "record cannot" : "records cannot"} be booked as they stand.`, problems: out.problems, unmapped: [] };

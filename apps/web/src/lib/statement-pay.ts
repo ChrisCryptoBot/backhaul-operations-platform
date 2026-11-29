@@ -40,6 +40,17 @@ export function payrollStateOf(s: PayrollRefInput, now: Date | number = Date.now
   return "none";
 }
 
+/**
+ * A contractor statement that came to nothing or less is settled when it is finalized (settlements plan 2.2): stamped paid with one of these, because there is nothing to pay, and no money moves.
+ * Never picked by a person, never sent to payroll, and (unlike a payout) it can still be voided.
+ */
+export const CARRIED_FORWARD = "carried_forward";
+export const SETTLED_ZERO = "settled_zero";
+export const NON_CASH_METHODS: readonly string[] = [CARRIED_FORWARD, SETTLED_ZERO];
+export const isNonCashMethod = (method: string | null | undefined): boolean => !!method && NON_CASH_METHODS.includes(method);
+/** The words for one, or null for a statement that was (or is to be) paid. */
+export const nonCashLabel = (method: string | null | undefined): string | null => (method === CARRIED_FORWARD ? "Carried forward" : method === SETTLED_ZERO ? "Settled ($0.00)" : null);
+
 const METHOD: Record<string, string> = { check: "Check", transfer: "Transfer", cash: "Cash", other: "Other", payroll: "Payroll", payroll_outside: "Our payroll" };
 
 const day = (d: Date | string) => new Date(d).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -48,6 +59,8 @@ export function statementPayBadge(s: { paidAt: Date | string | null; paidMethod:
   const state = payrollStateOf(s, now);
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   if (state === "paid" && s.paidAt) {
+    const settled = nonCashLabel(s.paidMethod);
+    if (settled) return { label: settled, tone: "ok", detail: day(s.paidAt) };
     if (s.paidMethod === "payroll") return { label: "Paid by payroll", tone: "ok", detail: `${day(s.paidAt)}${externalRef ? `, run ${externalRef}` : ""}` };
     return { label: s.paidMethod ? `Paid, ${METHOD[s.paidMethod] ?? s.paidMethod}` : "Paid", tone: "ok", detail: day(s.paidAt) };
   }

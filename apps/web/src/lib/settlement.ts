@@ -147,7 +147,34 @@ export type Statement = {
   cautions: string[];
 };
 
-export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[] }): Statement {
+/**
+ * What keeps a company driver's (W-2) statement from being finalized, marked paid or sent (settlements plan 2.1, Q5), from its rows: wages go through payroll, which cannot run nothing or less,
+ * and a shortfall of wages cannot be taken from the driver on a statement. The same parts payroll is sent. Empty when it can go.
+ */
+export function employeeBlockers(rows: ReadonlyArray<{ kind: string; amount: number }>): string[] {
+  const p = payrollParts(rows);
+  const total = p.wagesCents + p.reimbursementCents + p.otherCents;
+  if (total <= 0) return ["A company driver's statement cannot come to nothing or less: their pay goes through payroll, which cannot run it. Take the deduction off, or carry it to a statement that covers it."];
+  if (p.wagesCents < 0) return ["A company driver's wages cannot come to less than zero after the adjustments. Take the deduction off, or carry it to a statement that covers it."];
+  return [];
+}
+
+/**
+ * A shortfall carried forward takes what is owed, but never more than the statement's own money covers (settlements plan 2.2, Q-E): cut to what is left after everything else, receipts paid
+ * back left out (they are the driver's own money, never pay). A line cut to nothing is not on the statement.
+ */
+function capCarried(lines: readonly DeductionLine[], otherCents: number): DeductionLine[] {
+  let room = lines.reduce((sum, d) => (d.capToPay ? sum : sum + cents(d.amount)), otherCents);
+  return lines.flatMap((d) => {
+    if (!d.capToPay) return [d];
+    const owed = -cents(d.amount);
+    const take = room <= 0 ? 0 : owed < room ? owed : room;
+    room -= take;
+    return take > 0 ? [{ deductionId: d.deductionId, advanceId: d.advanceId, kind: d.kind, label: d.label, basis: d.basis, amount: dollars(-take) }] : [];
+  });
+}
+
+export function computeStatement(input: { loads: SettlementLoad[]; hours: Record<string, string>; adjustments: AdjustmentInput[]; fuel?: FuelLine[]; deductions?: DeductionLine[]; deductionErrors?: Record<string, string>; reimbursements?: readonly { receiptId: string; label: string; amount: number }[]; fuelRefunds?: readonly FuelRefund[]; workerType?: "employee" | "contractor" | null }): Statement {
   const errors: Record<string, string> = { ...(input.deductionErrors ?? {}) };
   const blockers: string[] = [];
   const cautions: string[] = [];
@@ -201,10 +228,11 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
   const adjustmentCents = adjustments.reduce((sum, a) => sum + cents(a.amount), 0);
   const fuel = input.fuel ?? [];
   const fuelCents = fuel.reduce((sum, f) => sum + cents(f.amount), 0);
-  const deductions = input.deductions ?? [];
+  const receiptCents = adjustments.reduce((sum, a) => sum + (a.receiptId ? cents(a.amount) : 0), 0);
+  const deductions = capCarried(input.deductions ?? [], loadsCents - fuelCents + adjustmentCents - receiptCents);
   const deductionCents = deductions.reduce((sum, d) => sum + cents(d.amount), 0);
   const totalCents = loadsCents - fuelCents + adjustmentCents + deductionCents;
-  const needsConfirm = needsNegativeConfirm(totalCents, deductions);
+  const needsConfirm = needsNegativeConfirm(totalCents);
 
   for (const l of lines) {
     const key = lineKey(l);
@@ -215,14 +243,19 @@ export function computeStatement(input: { loads: SettlementLoad[]; hours: Record
   if (Object.keys(errors).length > 0) blockers.unshift("Fix what is marked.");
   if (lines.length === 0 && adjustments.length === 0 && !deductions.some((d) => d.kind === "escrow_release")) blockers.push("There is nothing to pay on this statement.");
 
-  if (needsConfirm) cautions.push("The deductions, escrow and advance repayments take this statement below zero. Finalizing it needs you to confirm that the driver ends up owing; or skip a deduction this time.");
-  else if (totalCents < 0) cautions.push("The deductions come to more than the pay, so this statement is a negative amount: money the driver owes.");
+  const employee = input.workerType === "employee";
+  // Said once every line has its pay: before that the total is not the statement's.
+  if (employee && lines.length + adjustments.length > 0 && lines.every((l) => l.amount != null)) blockers.push(...employeeBlockers(statementRows({ lines, fuel, adjustments, deductions })));
+
+  if (needsConfirm && !employee)
+    cautions.push(`What comes off is more than the pay, which takes this statement below zero, to a negative amount: the driver ends up owing ${usd(dollars(-totalCents), 2)}. Finalizing it needs you to confirm that; the shortfall is then carried forward and taken back on their next statements, as far as each one covers it.`);
+  else if (totalCents === 0 && !employee && blockers.length === 0) cautions.push("This statement comes to $0.00, so there is nothing to pay. Finalizing it settles it.");
   const short = lines.filter((l) => l.brokerStatus === "paid_short").length;
   if (short > 0) cautions.push(`${short} of these ${short === 1 ? "loads was" : "loads were"} paid short by the customer. A percent is worked on the agreed rate, so the driver is paid on the full rate; adjust it below if you share the loss.`);
   const unpaid = lines.filter((l) => l.brokerStatus !== "paid" && l.brokerStatus !== "paid_short").length;
   if (unpaid > 0) cautions.push(`${unpaid} of these ${unpaid === 1 ? "loads is" : "loads are"} not paid by the customer yet. Pay the driver on your own terms; the statement does not wait for it.`);
 
-  const backCents = adjustments.reduce((sum, a) => sum + (a.receiptId ? cents(a.amount) : 0), 0);
+  const backCents = receiptCents;
   const refundCents = adjustments.reduce((sum, a) => sum + (a.fuelRefundId ? cents(a.amount) : 0), 0);
   if (refundCents > 0) cautions.push(`${usd(dollars(refundCents), 2)} of this is fuel card purchases the card voided after an earlier statement took them off: paid back here, once.`);
   if (backCents > 0) cautions.push(`${usd(dollars(backCents), 2)} of this is receipts paid back, not wages. Sent to payroll, it goes as a reimbursement apart from the wages, so it is not taxed as pay.`);

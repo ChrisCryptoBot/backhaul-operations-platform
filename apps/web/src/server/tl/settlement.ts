@@ -7,10 +7,11 @@ import { prisma } from "@/lib/db";
 import type { AuditSnapshot } from "@/lib/audit-diff";
 import { rateConTotal, type PayKind } from "@/lib/pay";
 import { milesGapSummary, type PayMilesBasis } from "@/lib/pay-arrangement";
-import { computeStatement, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type FuelLine, type FuelRefund, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
-import { payrollStateOf } from "@/lib/statement-pay";
-import { DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
+import { computeStatement, dallasDay, employeeBlockers, lineKey, linePay, periodBounds, periodCovering, periodText, rowsTotalCents, statementFingerprint, statementOf, statementRows, validatePeriod, type Adjustment, type AdjustmentInput, type FuelLine, type FuelRefund, type SettlementLoad, type Statement, type StatementLine } from "@/lib/settlement";
+import { CARRIED_FORWARD, isNonCashMethod, nonCashLabel, payrollStateOf, SETTLED_ZERO } from "@/lib/statement-pay";
+import { advanceLabel, CARRIED_METHOD, DEDUCTION_ROW_KINDS, deductionLines, NO_CHOICES, typedChoices, type DeductionChoices, type DeductionLine, type DeductionOption, type DeductionRowKind } from "@/lib/deductions";
 import { recordAudit } from "./audit";
+import type { WorkerType } from "@/lib/pay-arrangement";
 import { resolvedWorkerType, resolvedWorkerTypes } from "./worker-type";
 import { tinBlockText, tinBlocks } from "./tin-block";
 import { emitStatement } from "@/server/webhooks/emit";
@@ -253,9 +254,10 @@ const toFuelLine = (r: Prisma.FuelTransactionGetPayload<{ include: { load: { sel
 /**
  * The fuel card purchases that could come off this driver's pay for the period: bought in it (on the workspace's calendar), on the truck the driver is assigned to or on a load the driver ran, and
  * not already deducted on another statement. Only settled purchases: a pending one may still change, and a declined or voided one was never charged. They are offered, never taken: a
- * dispatcher picks which come off.
+ * dispatcher picks which come off. A company driver (W-2) is offered none (settlements plan 2.1, Q5): the fleet's fuel is never taken out of wages.
  */
-export async function eligibleFuel(driverId: string, start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<FuelLine[]> {
+export async function eligibleFuel(driverId: string, start: string, end: string, workspaceId = currentWorkspaceId(), db: Db = prisma, workerType?: WorkerType | null): Promise<FuelLine[]> {
+  if ((workerType === undefined ? await resolvedWorkerType(workspaceId, driverId, db) : workerType) === "employee") return [];
   const bounds = periodBounds(start, end, await workspaceTimezone(workspaceId));
   if (!bounds) return [];
   const driver = await db.driver.findFirst({ where: { id: driverId, workspaceId }, select: { assignedVehicleId: true } });
@@ -296,12 +298,16 @@ export async function startSettlement(input: { driverId: string; start: string; 
   if (loads.length === 0) return { ok: false, error: `No delivered loads for ${driver.name} between ${periodText(period.start, period.end)} that are not already on a statement.` };
 
   // One draft per driver and stretch of dates: a second one over the same loads only invites paying them twice.
-  const open = await prisma.settlement.findFirst({ where: { workspaceId, driverId: driver.id, status: "draft", periodStart: { lte: new Date(`${period.end}T00:00:00Z`) }, periodEnd: { gte: new Date(`${period.start}T00:00:00Z`) } }, select: { number: true } });
-  if (open) return { ok: false, error: `${open.number} is already a draft for ${driver.name} over these dates. Open it, or discard it first.` };
+  const openDraft = (db: Db) => db.settlement.findFirst({ where: { workspaceId, driverId: driver.id, status: "draft", periodStart: { lte: new Date(`${period.end}T00:00:00Z`) }, periodEnd: { gte: new Date(`${period.start}T00:00:00Z`) } }, select: { number: true } });
+  const alreadyOpen = (number: string): SettleResult => ({ ok: false, error: `${number} is already a draft for ${driver.name} over these dates. Open it, or discard it first.` });
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const made = await prisma.$transaction(async (tx) => {
+        // The driver is locked first, so a double click (or two people) starts one draft: the second sees the first's.
+        await tx.$queryRaw`select id from drivers where id = ${driver.id} for update`;
+        const open = await openDraft(tx);
+        if (open) return { open: open.number };
         const number = await nextNumber(tx, workspaceId);
         const s = await tx.settlement.create({ data: { workspaceId, driverId: driver.id, number, periodStart: new Date(`${period.start}T00:00:00Z`), periodEnd: new Date(`${period.end}T00:00:00Z`) } });
         await recordAudit(
@@ -310,6 +316,7 @@ export async function startSettlement(input: { driverId: string; start: string; 
         );
         return s;
       });
+      if ("open" in made) return alreadyOpen(made.open);
       return { ok: true, id: made.id };
     } catch (e) {
       if (!isUniqueViolation(e)) throw e;
@@ -319,7 +326,7 @@ export async function startSettlement(input: { driverId: string; start: string; 
 }
 
 /** What a draft says today: its loads from the database, and the totals those and the typed values come to. */
-type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; fuelRefunds: FuelRefund[]; statement: Statement };
+type DraftParts = { loads: SettlementLoad[]; fuelOptions: FuelLine[]; deductionOptions: DeductionOption[]; escrowHeldCents: number; choices: DeductionChoices; reimbursements: Reimbursement[]; fuelRefunds: FuelRefund[]; statement: Statement; workerType: WorkerType };
 
 /** A draft's choices kept only for the deductions it is offered: a skip of a rule that is not on offer any more means nothing. */
 function cleanChoices(choices: DeductionChoices, options: readonly DeductionOption[]): DeductionChoices {
@@ -334,10 +341,10 @@ function cleanChoices(choices: DeductionChoices, options: readonly DeductionOpti
 async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = prisma): Promise<DraftParts> {
   const start = ymd(s.periodStart);
   const end = ymd(s.periodEnd);
-  const workerType = await resolvedWorkerType(s.workspaceId, s.driverId, db);
+  const workerType = (await resolvedWorkerType(s.workspaceId, s.driverId, db)) ?? "employee";
   const [loads, fuelOptions, [ded], back, refunds] = await Promise.all([
     eligibleLoads(s.driverId, start, end, s.workspaceId, db),
-    eligibleFuel(s.driverId, start, end, s.workspaceId, db),
+    eligibleFuel(s.driverId, start, end, s.workspaceId, db, workerType),
     draftDeductionOptions(db, s.workspaceId, [{ driverId: s.driverId, start, end, workerType }]),
     openReimbursements(db, s.workspaceId, [s.driverId]),
     fuelRefundsOwed(db, s.workspaceId, [s.driverId])
@@ -348,7 +355,7 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
   const fuel = fuelOptions.filter((f) => picked.has(f.id));
   const choices = cleanChoices(draft.deductions ?? NO_CHOICES, ded!.options);
   const { lines: deductions, errors: deductionErrors } = deductionLines(ded!.options, choices, ded!.escrowHeldCents);
-  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, statement: computeStatement({ loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions, deductionErrors, reimbursements, fuelRefunds }) };
+  return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, statement: computeStatement({ loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions, deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
 }
 
 /** Keep what has been typed. Hours and lines can be saved unfinished; only what is plainly wrong (a bad number) is refused. */
@@ -386,9 +393,12 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
  * `confirmedTotal` is the total the person was looking at when they pressed Finalize. If the loads or their pay changed since (a load delivered, a rate corrected) the statement now
  * comes to something else, and it is refused with the new figure rather than frozen at a number nobody saw.
  *
- * Rule K: when its deductions or escrow take the statement below zero it is finalized only with `confirmNegative`. The deductions are worked out again inside the transaction, with the driver
- * locked, against the ledger as it then stands: if a cap or the escrow goal was reached by another statement a moment ago, it is refused rather than taking more than the rule allows. The ledger
- * rows are written in the same transaction as the statement rows.
+ * Rule K: a statement below zero, whatever took it there, is finalized only with `confirmNegative`. The whole statement is worked out again inside the transaction, with the driver locked: the
+ * loads, the fuel, the receipts, and the deductions against the ledger as it then stands. If anything on it moved a moment ago (a load's pay corrected, a cap or the escrow goal reached by
+ * another statement) it is refused. The ledger rows are written in the same transaction as the statement rows.
+ *
+ * Settlements plan 2.2: a contractor's statement that comes to $0.00 or less has nothing to pay, so it is settled here: stamped paid with a method that moves no money. Below zero, the shortfall
+ * is carried forward as an advance (CARRIED_METHOD) whose ledger entry is this statement's, so voiding it takes the advance back too.
  */
 export async function finalizeSettlement(id: string, draft: Draft, now = new Date(), workspaceId = currentWorkspaceId(), confirmed: Confirmed = null, confirmNegative = false, allowed?: Terminals): Promise<SettleResult> {
   const confirmedTotal = confirmed == null ? null : typeof confirmed === "number" ? confirmed : confirmed.total;
@@ -405,7 +415,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
   if (confirmedTotal != null && !new Prisma.Decimal(statement.total).toDecimalPlaces(2).equals(new Prisma.Decimal(confirmedTotal).toDecimalPlaces(2))) return { ok: false, error: `${s.number} now comes to ${money(statement.total)}, not the ${money(confirmedTotal)} you were looking at: a load or its pay changed. Review it, then finalize again.` };
   if (confirmedLines != null && statementFingerprint(statement) !== confirmedLines) return { ok: false, error: `${s.number} changed while you were looking at it: a load, a fuel purchase, a receipt or a deduction on it is not the one you saw. Review it, then finalize again.` };
 
-  if (statement.needsConfirm && !confirmNegative) return { ok: false, error: `The deductions take ${s.number} below zero, to ${money(statement.total)}. Confirm that ${s.driver.name} ends up owing, or skip a deduction this time.` };
+  if (statement.needsConfirm && !confirmNegative) return { ok: false, error: `What comes off takes ${s.number} below zero, to ${money(statement.total)}. Confirm that ${s.driver.name} ends up owing it, or take something off this time.` };
 
   const period = periodText(ymd(s.periodStart), ymd(s.periodEnd));
   const after: AuditSnapshot = { Statement: s.number, Driver: s.driver.name, Period: period, Loads: statement.lines.length, "Pay for loads": money(statement.loadsTotal), Adjustments: money(statement.adjustmentsTotal), ...(statement.fuel.length > 0 ? { "Fuel card": `-${money(statement.fuelTotal)}` } : {}), ...(statement.deductions.length > 0 ? { "Deductions, escrow and advances": money(statement.deductionsTotal) } : {}), ...(statement.needsConfirm ? { "Below zero": "Confirmed" } : {}), Total: money(statement.total) };
@@ -415,14 +425,20 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
     await prisma.$transaction(async (tx) => {
       // The driver is locked first, so two statements for one driver finalize one after the other and each sees the ledger the other left.
       await tx.$queryRaw`select id from drivers where id = ${s.driverId} for update`;
-      // The one classification (Payroll plan Phase 2): the driver's resolved pay arrangement, read under the lock and frozen on the statement below, so a later
-      // reclassification never rewrites what this statement was paid as.
-      const workerType = (await resolvedWorkerType(workspaceId, s.driverId, tx)) ?? "employee";
-      if (statement.deductions.length > 0 || Object.keys(choices.skips).length > 0) {
-        const [again] = await draftDeductionOptions(tx, workspaceId, [{ driverId: s.driverId, start: ymd(s.periodStart), end: ymd(s.periodEnd), workerType }]);
-        const fresh = deductionLines(again!.options, choices, again!.escrowHeldCents);
-        if (Object.keys(fresh.errors).length > 0 || JSON.stringify(fresh.lines) !== JSON.stringify(statement.deductions)) throw new DeductionsMoved();
+      // Worked out again under the lock (settlements plan 2.7), and what moved is said. Its worker type is the one classification (Payroll plan Phase 2): the driver's resolved pay
+      // arrangement, frozen on the statement below, so a later reclassification never rewrites what this statement was paid as.
+      const { statement: fresh, workerType } = await draftStatement(s, draft, tx);
+      if (Object.keys(fresh.errors).some((k) => k.startsWith("skip.") || k.startsWith("release.")) || JSON.stringify(fresh.deductions) !== JSON.stringify(statement.deductions)) {
+        // A carried shortfall is cut to the pay, so it moves with a load: only a deduction that moved on its own is said to be one.
+        if (statementFingerprint({ ...fresh, deductions: [] }) === statementFingerprint({ ...statement, deductions: [] })) throw new DeductionsMoved();
       }
+      if (JSON.stringify(fresh.fuel.map((f) => f.id)) !== JSON.stringify(statement.fuel.map((f) => f.id))) throw new FuelTaken();
+      const back = (st: Statement) => JSON.stringify(st.adjustments.filter((a) => a.receiptId || a.fuelRefundId).map((a) => [a.receiptId, a.fuelRefundId, a.amount]));
+      if (back(fresh) !== back(statement)) throw new ReceiptsMoved();
+      if (Object.keys(fresh.errors).length > 0 || fresh.blockers.length > 0 || statementFingerprint(fresh) !== statementFingerprint(statement)) throw new StatementMoved(fresh.blockers[0] ?? null);
+      // Nothing to pay on a contractor's statement: settled now (see above). An employee's never gets here at or below zero (employeeBlockers).
+      const totalCents = new Prisma.Decimal(statement.total).times(100).toDecimalPlaces(0);
+      const settledAs = workerType !== "contractor" || totalCents.gt(0) ? null : totalCents.lt(0) ? CARRIED_FORWARD : SETTLED_ZERO;
       // Claimed from the state it was read in: a draft finalized or discarded a moment ago is not finalized again.
       const claimed = await tx.settlement.updateMany({
         where: { id, workspaceId, status: "draft", ...(draft.version != null ? { updatedAt: s.updatedAt } : {}) },
@@ -435,6 +451,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
           hours: hours as Prisma.InputJsonObject,
           total: new Prisma.Decimal(statement.total),
           finalizedAt: now,
+          ...(settledAs ? { paidAt: now, paidMethod: settledAs } : {}),
           workerType,
           payrollEmployeeId: s.driver.payrollEmployeeId
         }
@@ -478,6 +495,15 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
         await tx.driverLedgerEntry.createMany({
           data: statement.deductions.map((d) => ({ workspaceId, driverId: s.driverId, deductionId: d.deductionId, advanceId: d.advanceId, settlementId: id, kind: d.kind, label: d.label, amount: new Prisma.Decimal(d.amount), reason: d.kind === "escrow_release" ? d.basis : null }))
         });
+      // The shortfall, carried forward: owed back by the driver on later statements, as far as each covers it. Its entry is this statement's (its settlementId), which is how a void finds it.
+      if (settledAs === CARRIED_FORWARD) {
+        const shortfall = totalCents.negated().div(100);
+        const givenOn = dallasDay(now.getTime(), await workspaceTimezone(workspaceId));
+        const label = advanceLabel({ amountCents: totalCents.negated().toNumber(), givenOn, method: CARRIED_METHOD, note: s.number });
+        const a = await tx.driverAdvance.create({ data: { workspaceId, driverId: s.driverId, amount: shortfall, givenOn: new Date(`${givenOn}T00:00:00Z`), method: CARRIED_METHOD, repayAmount: shortfall, note: s.number } });
+        await tx.driverLedgerEntry.create({ data: { workspaceId, driverId: s.driverId, advanceId: a.id, settlementId: id, kind: "advance", label, amount: shortfall, reason: `${s.number} came to ${money(statement.total)}` } });
+        await recordAudit({ entity: "fleet", action: "advance_given", summary: `${s.driver.name}: ${money(shortfall.toNumber())} carried forward from ${s.number}, taken back on later statements as far as each covers it`, before: null, after: { "Carried forward": money(shortfall.toNumber()), From: s.number }, at: now, workspaceId }, tx);
+      }
       // Each fuel purchase comes off one statement, once: taken from the state it was read in, so one a second statement took a moment ago stops this one rather than coming off twice. It
       // must still be settled: a purchase the card voided since the draft was read stops the finalize the same way.
       if (statement.fuel.length > 0) {
@@ -502,7 +528,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
       }
       await emitStatement(tx, workspaceId, id, "finalized", now);
       await recordAudit(
-        { entity: "settlement", action: "statement_finalized", summary: `${s.number} finalized for ${s.driver.name}: ${statement.lines.length} ${statement.lines.length === 1 ? "load" : "loads"}, ${money(statement.total)}`, before: { Status: "Draft" }, after, at: now, workspaceId },
+        { entity: "settlement", action: "statement_finalized", summary: `${s.number} finalized for ${s.driver.name}: ${statement.lines.length} ${statement.lines.length === 1 ? "load" : "loads"}, ${money(statement.total)}`, before: { Status: "Draft" }, after: settledAs ? { ...after, Settled: nonCashLabel(settledAs) } : after, at: now, workspaceId },
         tx
       );
     });
@@ -513,11 +539,18 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
     }
     if (e instanceof FuelTaken) return { ok: false, error: "A fuel purchase on this statement was just deducted on another statement, or the card voided it. Reload it and pick again." };
     if (e instanceof ReceiptsMoved) return { ok: false, error: `A receipt or a fuel refund on ${s.number} was just changed or paid back on another statement. Reload it and review.` };
+    if (e instanceof StatementMoved) return { ok: false, error: e.why ?? `A load on ${s.number}, or its pay, was just changed or settled on another statement. Reload it and review.` };
     if (e instanceof DeductionsMoved) return { ok: false, error: `${s.driver.name}'s deductions or escrow balance changed while you were looking (another statement was finalized or voided). Reload ${s.number} and review it.` };
     if (isUniqueViolation(e)) return { ok: false, error: "A load or leg on this statement was just settled on another one. Reload it and try again." };
     throw e;
   }
   return { ok: true, id };
+}
+
+class StatementMoved extends Error {
+  constructor(readonly why: string | null) {
+    super("a load or its pay moved");
+  }
 }
 
 class ReceiptsMoved extends Error {
@@ -529,6 +562,12 @@ class ReceiptsMoved extends Error {
 class DeductionsMoved extends Error {
   constructor() {
     super("the deductions or the escrow balance moved");
+  }
+}
+
+class CarriedRepaid extends Error {
+  constructor(readonly number: string | null) {
+    super("a carried shortfall was already repaid");
   }
 }
 
@@ -566,7 +605,9 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement can be voided." };
   // Voiding frees its loads to be paid on another statement. Once the statement has been sent to payroll the driver has been paid on it, so that would pay them twice.
   const pState = payrollStateOf(s, now);
-  if (pState === "paid") return { ok: false, error: `${s.number} was marked paid${s.paidAt ? ` ${ymd(s.paidAt)}` : ""}, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
+  // One settled at finalize with nothing to pay (settlements plan 2.2) paid no one, so it can be taken back; any other paid statement cannot.
+  const settledAs = isNonCashMethod(s.paidMethod) ? s.paidMethod : null;
+  if (pState === "paid" && !settledAs) return { ok: false, error: `${s.number} was marked paid${s.paidAt ? ` ${ymd(s.paidAt)}` : ""}, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
   if (pState === "sending") return { ok: false, error: `${s.number} is being sent to payroll right now. Wait a moment and reload it.` };
   if (pState === "unconfirmed") return { ok: false, error: `${s.number} was sent to payroll without a clear answer. Wait for confirmation or ask an admin to resolve its payroll status before voiding.` };
   if (pState === "sent") return { ok: false, error: `${s.number} was sent to payroll, so the driver has been paid on it. It cannot be voided; correct it on the next statement.` };
@@ -574,7 +615,7 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
   try {
     await prisma.$transaction(async (tx) => {
       // Checked again in the transaction that voids it: a statement sent to payroll a moment ago is not voided.
-      const voided = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, paidAt: null }, data: { status: "void", voidedAt: now, voidReason: why } });
+      const voided = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, ...(settledAs ? { paidMethod: settledAs } : { paidAt: null }) }, data: { status: "void", voidedAt: now, voidReason: why, ...(settledAs ? { paidAt: null, paidMethod: null } : {}) } });
       if (voided.count !== 1) throw new PaidAlready();
       const [freed, freedLegs] = await Promise.all([
         tx.settlementLoad.findMany({ where: { settlementId: id }, select: { load: { select: { id: true, loadNumber: true } } } }),
@@ -590,7 +631,13 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
       await tx.fuelTransaction.updateMany({ where: { refundSettlementId: id, workspaceId }, data: { refundSettlementId: null } });
       // The ledger entries this statement made go with it (its statement rows stay, rule J). Escrow it held that a later statement already paid back would leave less than nothing held.
       await tx.$queryRaw`select id from drivers where id = ${s.driverId} for update`;
-      const mine = await tx.driverLedgerEntry.findMany({ where: { settlementId: id, workspaceId }, select: { advanceId: true } });
+      const mine = await tx.driverLedgerEntry.findMany({ where: { settlementId: id, workspaceId }, select: { advanceId: true, kind: true } });
+      // The shortfall this statement carried forward: once a later statement has taken any of it back, that one is voided first.
+      const carried = mine.flatMap((e) => (e.kind === "advance" && e.advanceId ? [e.advanceId] : []));
+      if (carried.length > 0) {
+        const repaid = await tx.driverLedgerEntry.findFirst({ where: { workspaceId, advanceId: { in: carried }, kind: "advance_repaid" }, select: { settlement: { select: { number: true } } } });
+        if (repaid) throw new CarriedRepaid(repaid.settlement?.number ?? null);
+      }
       const removed = await tx.driverLedgerEntry.deleteMany({ where: { settlementId: id, workspaceId } });
       if (removed.count > 0) {
         const held = await tx.driverLedgerEntry.aggregate({ where: { workspaceId, driverId: s.driverId, kind: { in: ["escrow", "escrow_release"] } }, _sum: { amount: true } });
@@ -608,6 +655,8 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
           }
         }
       }
+      // The carried advance goes with its entry: left behind, the books would go on reading it.
+      if (carried.length > 0) await tx.driverAdvance.deleteMany({ where: { id: { in: carried }, workspaceId, method: CARRIED_METHOD } });
       for (const f of freed) await recordAudit({ entity: "settlement", action: "load_released", loadId: f.load.id, loadNumber: f.load.loadNumber, summary: `Released from ${s.number}: it can be paid on another statement`, reason: why, before: { Statement: s.number }, after: { Statement: null }, at: now, workspaceId }, tx);
       for (const fl of freedLegs) await recordAudit({ entity: "settlement", action: "load_released", loadId: fl.load.id, loadNumber: fl.load.loadNumber, summary: `Leg ${fl.loadLeg.seq} released from ${s.number}: it can be paid on another statement`, reason: why, before: { Statement: s.number, Leg: fl.loadLeg.seq }, after: { Statement: null }, at: now, workspaceId }, tx);
       await emitStatement(tx, workspaceId, id, "voided", now);
@@ -618,6 +667,7 @@ export async function voidSettlement(id: string, reason: string, now = new Date(
     });
   } catch (e) {
     if (e instanceof PaidAlready) return { ok: false, error: `${s.number} was just paid or sent to payroll, so it cannot be voided.` };
+    if (e instanceof CarriedRepaid) return { ok: false, error: `The shortfall ${s.number} carried forward was already taken back${e.number ? ` on ${e.number}` : ""}. Void that one first.` };
     if (e instanceof AdvanceBroken) return { ok: false, error: `Voiding ${s.number} would leave an advance owing less than nothing or more than was given. Check ${s.driver.name}'s advances before voiding it.` };
     if (e instanceof EscrowSpent) return { ok: false, error: `Escrow held on ${s.number} was already paid back to ${s.driver.name} on a later statement. Void that one first.` };
     throw e;
@@ -639,13 +689,16 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   if (input.paidOn > ymd(new Date(now.getTime() + 24 * 3_600_000))) return { ok: false, errors: { paidOn: "That day has not come yet." } };
   if (!(STATEMENT_PAID_METHODS as readonly string[]).includes(input.method)) return { ok: false, errors: { method: "Pick how the driver was paid." } };
   const al = await allowedFor(workspaceId, allowed);
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement is paid." };
+  if (isNonCashMethod(s.paidMethod)) return { ok: false, error: `${s.number} was settled when it was finalized (${nonCashLabel(s.paidMethod)}): there is nothing to pay.` };
   // Rule E (Payroll plan Phase 2): a company driver's (W-2) wages are paid only through payroll, so their statement is recorded paid only as paid in the fleet's own
   // payroll run, with that run's reference. A check, transfer or cash would be wages paid with nothing withheld.
   const workerType = s.workerType ?? (await resolvedWorkerType(workspaceId, s.driverId));
   if (workerType === "employee" && input.method !== PAID_OUTSIDE_PAYROLL) return { ok: false, errors: { method: `${s.driver.name} is a company driver (W-2): their pay goes only through payroll. Record it as paid through your payroll, with the run's reference.` } };
+  const unpayable = nothingToPay(s, workerType);
+  if (unpayable) return { ok: false, error: unpayable };
   const reference = (input.reference ?? "").trim();
   if (input.method === PAID_OUTSIDE_PAYROLL && reference === "") return { ok: false, errors: { reference: "The payroll run or check number, so the books can find it." } };
   if (reference.length > 80) return { ok: false, errors: { reference: "That reference is too long (80 characters at most)." } };
@@ -669,6 +722,20 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
   return { ok: true, id };
 }
 
+/**
+ * Why a final statement has nothing to be paid (settlements plan 2.1 and 2.2), or null. An employee's at or below zero, or with wages below zero, is one finalized before that was refused; a
+ * contractor's is one finalized before it settled itself. Marking either paid would book money coming in from the driver.
+ */
+function nothingToPay(s: { number: string; total: unknown; lineRows: ReadonlyArray<{ kind: string; amount: Prisma.Decimal }> }, workerType: string | null): string | null {
+  const total = new Prisma.Decimal((s.total as Prisma.Decimal | null) ?? 0);
+  if (workerType === "employee") {
+    const why = s.lineRows.length > 0 ? employeeBlockers(s.lineRows.map((r) => ({ kind: r.kind, amount: num(r.amount) })))[0] : undefined;
+    if (why || total.lte(0)) return `${s.number}: ${why ?? "it comes to nothing or less, so there is nothing to pay."} Void it and correct it.`;
+    return null;
+  }
+  return total.lte(0) ? `${s.number} comes to ${money(total.toNumber())}, so there is nothing to pay. Void it and finalize it again: it is then settled${total.lt(0) ? " and the shortfall carried forward" : ""}.` : null;
+}
+
 export type BatchPaidResult = { ok: true; paid: number } | { ok: false; error?: string; errors?: Record<string, string> };
 /** At most this many statements are marked paid in one go (the payroll page's batch). */
 export const PAID_BATCH_MAX = 200;
@@ -690,7 +757,7 @@ export async function markPaidBatch(statementIds: string[], input: { paidOn: str
   if (outside && reference === "") return { ok: false, errors: { reference: "The payroll run or check number, so the books can find it." } };
   if (reference.length > 80) return { ok: false, errors: { reference: "That reference is too long (80 characters at most)." } };
   const al = await allowedFor(workspaceId, allowed);
-  const rows = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, ...driverIn(al) }, include: { driver: true } });
+  const rows = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, ...driverIn(al) }, include: { driver: true, lineRows: { select: { kind: true, amount: true } } } });
   if (rows.length !== ids.length) return { ok: false, error: "A statement in the batch does not exist." };
   const types = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
   const paidDay = new Date(`${input.paidOn}T17:00:00Z`);
@@ -699,9 +766,12 @@ export async function markPaidBatch(statementIds: string[], input: { paidOn: str
     const name = `${s.number} (${s.driver.name})`;
     if (s.status !== "final") return { ok: false, error: `${name} is not finalized.` };
     const st = payrollStateOf(s, now);
+    if (isNonCashMethod(s.paidMethod)) return { ok: false, error: `${name} was settled when it was finalized (${nonCashLabel(s.paidMethod)}): there is nothing to pay.` };
     if (st === "paid") return { ok: false, error: `${name} was already marked paid.` };
     if (st !== "none") return { ok: false, error: `${name} is with payroll, so the driver is being paid on it there.` };
     if ((s.workerType ?? types.get(s.driverId)) === "employee" && !outside) return { ok: false, errors: { method: `${name} is a company driver (W-2): their pay goes only through payroll. Mark the batch paid through your payroll, or leave them out.` } };
+    const unpayable = nothingToPay(s, s.workerType ?? types.get(s.driverId) ?? null);
+    if (unpayable) return { ok: false, error: `${s.driver.name}, ${unpayable}` };
     const h = held.get(s.id);
     if (h) return { ok: false, error: `${name}: ${tinBlockText(h)}` };
   }
@@ -958,7 +1028,7 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
     }
     // The fuel purchases picked on these drafts, read together: still available (not deducted elsewhere) and picked on that draft.
     const pickedIds = [...new Set(drafts.flatMap((d) => typedFuelIds(d.fuelIds)))];
-    const pickedFuel = pickedIds.length > 0 ? (await prisma.fuelTransaction.findMany({ where: { id: { in: pickedIds }, workspaceId, settlementId: null }, include: { load: { select: { loadNumber: true } } } })).map(toFuelLine) : [];
+    const pickedFuel = pickedIds.length > 0 ? (await prisma.fuelTransaction.findMany({ where: { id: { in: pickedIds }, workspaceId, settlementId: null, status: "settled" }, include: { load: { select: { loadNumber: true } } } })).map(toFuelLine) : [];
     // The deductions each draft is offered, against the ledger as it stands, read for all of them at once.
     const workerTypes = await resolvedWorkerTypes(workspaceId, drafts.map((d) => d.driverId));
     const offered = await draftDeductionOptions(prisma, workspaceId, drafts.map((d) => ({ driverId: d.driverId, start: ymd(d.periodStart), end: ymd(d.periodEnd), workerType: workerTypes.get(d.driverId) ?? null })));
@@ -974,8 +1044,10 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
         : [];
       const mine = new Set(typedFuelIds(s.fuelIds));
       const ded = offered[k]!;
+      // A driver moved to W-2 while a draft had fuel ticked: none of it comes off wages (settlements plan 2.1), in this list as on the draft.
+      const workerType = workerTypes.get(s.driverId) ?? "employee";
       const { lines: deductions, errors: deductionErrors } = deductionLines(ded.options, cleanChoices(typedChoices(s.deductionChoices), ded.options), ded.escrowHeldCents);
-      const statement = computeStatement({ loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: pickedFuel.filter((f) => mine.has(f.id)), deductions, deductionErrors, reimbursements: back.get(s.driverId) ?? [], fuelRefunds: refunds.get(s.driverId) ?? [] });
+      const statement = computeStatement({ loads, hours: typedHours(s.hours), adjustments: typedAdjustments(s.adjustments), fuel: workerType === "employee" ? [] : pickedFuel.filter((f) => mine.has(f.id)), deductions, deductionErrors, reimbursements: back.get(s.driverId) ?? [], fuelRefunds: refunds.get(s.driverId) ?? [], workerType });
       draftMap.set(s.id, { loads, statement });
     }
   }

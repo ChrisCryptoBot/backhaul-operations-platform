@@ -188,6 +188,7 @@ export function SettlementEditor({
   fuelRefunds = [],
   canEdit = true,
   who = "Accounting or Admin",
+  workerType = "contractor",
   version: savedVersion
 }: {
   id: string;
@@ -211,6 +212,8 @@ export function SettlementEditor({
   fuelRefunds?: { fuelId: string; label: string; amount: number }[];
   canEdit?: boolean;
   who?: string;
+  /** W-2 or 1099, as the driver is classified now: a company driver's statement cannot come to nothing or less (settlements plan 2.1). */
+  workerType?: "employee" | "contractor";
   /** The draft as the page read it: a save or finalize from an older one is refused, so a colleague's save in between is never written over. */
   version?: string;
 }) {
@@ -239,7 +242,7 @@ export function SettlementEditor({
   const choices = form.deductions ?? initialDeductions;
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
-  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements, fuelRefunds });
+  const st = computeStatement({ loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: ded.lines, deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
   const errors = { ...(tried ? st.errors : {}), ...serverErrors };
   const draft = { hours, adjustments: rows, fuel: pickedFuel, deductions: choices, version };
   // A copy kept from before someone else saved this draft (plan 1.5): the lines they saved that are not in it are named, so saving never drops them unseen, and can be added back.
@@ -496,18 +499,20 @@ export function SettlementEditor({
                     {deductionOptions.map((o) => {
                       const skipped = choices.skips[o.deductionId] != null;
                       const err = errors[`skip.${o.deductionId}`];
+                      // A carried shortfall takes only what this statement covers, so the figure is the line's, not the rule's.
+                      const takes = o.capToPay ? -(st.deductions.find((d) => d.advanceId === o.deductionId)?.amount ?? 0) : o.proposedCents / 100;
                       return (
                         <tr key={o.deductionId}>
                           <td>
                             {o.label}
                             <div className="tl-sub">
-                              {o.source === "advance" ? "Advance" : deductionKindLabel(o.kind)} · {usd(o.perStatementCents / 100, 2)} a statement
+                              {o.capToPay ? "Carried forward" : `${o.source === "advance" ? "Advance" : deductionKindLabel(o.kind)} · ${usd(o.perStatementCents / 100, 2)} a statement`}
                               {o.source === "rule" && o.goalCents != null ? ` · ${o.kind === "escrow" ? "goal" : "cap"} ${usd(o.goalCents / 100, 2)}` : ""}
                             </div>
                             {o.note ? <div className="tl-sub">{o.note}</div> : null}
                           </td>
                           <td>{`${usd(o.soFarCents / 100, 2)} ${o.source === "advance" ? "owed" : o.kind === "escrow" ? "held" : "taken"}`}</td>
-                          <td className="num">{skipped || o.proposedCents === 0 ? <span className="dim">—</span> : usd(-o.proposedCents / 100, 2)}</td>
+                          <td className="num">{skipped || takes === 0 ? <span className="dim">—</span> : usd(-takes, 2)}</td>
                           <td>
                             {o.proposedCents > 0 ? (
                               <>
@@ -600,7 +605,7 @@ export function SettlementEditor({
         <ConfirmDialog open={confirm === "finalize"} onClose={() => busy == null && setConfirm(null)} onConfirm={() => void finalize()} confirmDisabled={st.needsConfirm && !confirmNegative} eyebrow="Finalize" title={`Finalize ${number} for ${usd(st.total, 2)}?`} confirmLabel="Finalize">
           {st.needsConfirm ? (
             <label className="st-ded-confirm">
-              <input type="checkbox" checked={confirmNegative} onChange={(e) => setConfirmNegative(e.target.checked)} /> The deductions take this statement below zero, to {usd(st.total, 2)}. I confirm {driverName} ends up owing it.
+              <input type="checkbox" checked={confirmNegative} onChange={(e) => setConfirmNegative(e.target.checked)} /> This statement comes to {usd(st.total, 2)}, below zero. I confirm {driverName} ends up owing it, carried forward to their next statements.
             </label>
           ) : null}
           <p className="tl-note">
@@ -881,7 +886,8 @@ export function AllowWithoutTin({ id, number }: { id: string; number: string }) 
 
 // ── Void ───────────────────────────────────────────────────────────────────────────────────────
 
-export function VoidStatement({ id, number }: { id: string; number: string }) {
+/** `carried`: it was settled below zero and its shortfall carried forward, which the void takes back with it. */
+export function VoidStatement({ id, number, carried = false }: { id: string; number: string; carried?: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
@@ -925,7 +931,7 @@ export function VoidStatement({ id, number }: { id: string; number: string }) {
         {busy ? "Voiding…" : "Void statement"}
       </button>
       <ConfirmDialog open={open} onClose={() => !busy && setOpen(false)} onConfirm={(reason) => void run(reason)} eyebrow="Void" title={`Void ${number}?`} confirmLabel={busy ? "Voiding…" : "Void it"} destructive askReason>
-        <p className="tl-note">It stays on record as void, with your reason. Its loads are released, so they can go on a new statement. Use it for a statement that was wrong and has not been paid.</p>
+        <p className="tl-note">It stays on record as void, with your reason. Its loads are released, so they can go on a new statement. Use it for a statement that was wrong and has not been paid.{carried ? " The shortfall it carried forward is taken back too." : ""}</p>
         {message ? <p className="tl-note warn" role="alert">{message}</p> : null}
       </ConfirmDialog>
     </>

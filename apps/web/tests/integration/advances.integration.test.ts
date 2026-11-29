@@ -100,7 +100,7 @@ describe.skipIf(!run)("advances", () => {
     const repaid = await prisma.driverLedgerEntry.aggregate({ where: { advanceId: adv.two, kind: "advance_repaid" }, _sum: { amount: true } });
     expect(repaid._sum.amount!.toString()).toBe("-1000");
     // A statement refused in the race is still a draft, and now offers nothing for the cleared advance.
-    for (const [i, o] of out.entries()) if (!o.ok) expect((await getSettlement([a.id, b.id][i]!, W))!.deductionOptions).toEqual([]);
+    for (const [i, o] of out.entries()) if (!o.ok) expect((await getSettlement([a.id, b.id][i]!, W))!.deductionOptions.filter((x) => !x.capToPay)).toEqual([]);
   });
 
   test("a cleared advance is no longer proposed; pausing one stops its proposal without changing what is owed", async () => {
@@ -109,7 +109,8 @@ describe.skipIf(!run)("advances", () => {
     adv.three = three.id;
     expect(await setAdvanceActive(adv.three, false, NOW, W)).toEqual({ ok: true });
     const draft = await prisma.settlement.findFirst({ where: { workspaceId: W, status: "draft" } });
-    if (draft) expect((await getSettlement(draft.id, W))!.deductionOptions).toEqual([]);
+    // Only what earlier statements carried forward (settlements plan 2.2) is proposed, neither the cleared advance nor the paused one.
+    if (draft) expect((await getSettlement(draft.id, W))!.deductionOptions.filter((x) => !x.capToPay)).toEqual([]);
     expect(await owedOf(adv.three)).toBe(20000);
   });
 
@@ -130,6 +131,8 @@ describe.skipIf(!run)("advances", () => {
   test("the 1099: a repayment is pass-through, so gross is the loads and net is the statements", async () => {
     expect(await markSettlementPaid(st.w1!, { paidOn: "2026-10-30", method: "check" }, NOW, W)).toMatchObject({ ok: true });
     const r = await contractor1099(2026, {}, W);
-    expect(r.rows.find((x) => x.driverId === driverId)).toMatchObject({ gross: 400, net: 100, unknownKinds: [], rowsDisagree: false });
+    // Week 1 (paid by check), and the statements below zero that settled themselves: their loads are gross too, whatever they netted to.
+    const carried = await prisma.settlement.findMany({ where: { workspaceId: W, status: "final", paidMethod: "carried_forward" }, select: { total: true } });
+    expect(r.rows.find((x) => x.driverId === driverId)).toMatchObject({ gross: 400 * (1 + carried.length), net: carried.reduce((n, s) => n + Number(s.total), 100), unknownKinds: [], rowsDisagree: false });
   });
 });
