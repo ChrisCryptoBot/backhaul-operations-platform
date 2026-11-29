@@ -96,7 +96,7 @@ describe.skipIf(!run)("statements at or below zero", () => {
     expect(await finalizeSettlement(id, adj("-920"), now, W, null, false, null)).toMatchObject({ ok: false, error: expect.stringContaining("below zero") });
     expect(await finalizeSettlement(id, adj("-920"), now, W, null, true, null)).toMatchObject({ ok: true });
     expect(await row(id)).toMatchObject({ status: "final", paidMethod: "carried_forward", paidAt: now });
-    const d = await driverDeductions(co, W);
+    const d = (await driverDeductions(co, W))!;
     expect(d.owedCents).toBe(12000);
     expect(d.advances[0]).toMatchObject({ owedCents: 12000, advance: { method: "negative_statement", amountCents: 12000, repayCents: 12000, note: "ST-0001" } });
     const p = await listPayroll({ filter: "ready", now: new Date(now.getTime() + 30 * 86_400_000) }, W);
@@ -123,13 +123,13 @@ describe.skipIf(!run)("statements at or below zero", () => {
     expect(view.statement).toMatchObject({ total: 0, deductionsTotal: -50, needsConfirm: false });
     expect(await finalizeSettlement(second, { hours: {}, adjustments: [] }, now, W, { total: 0, lines: statementFingerprint(view.statement) }, false, null)).toMatchObject({ ok: true });
     expect(await row(second)).toMatchObject({ paidMethod: "settled_zero" });
-    expect((await driverDeductions(co, W)).owedCents).toBe(7000);
+    expect((await driverDeductions(co, W))!.owedCents).toBe(7000);
     // The shortfall was taken back on the second, so the second goes first.
     expect(await voidSettlement(first, "Wrong period", now, W, null)).toMatchObject({ ok: false, error: expect.stringContaining("ST-0002") });
     expect(await row(first)).toMatchObject({ status: "final", paidMethod: "carried_forward" });
     expect(await voidSettlement(second, "Wrong period", now, W, null)).toMatchObject({ ok: true });
     expect(await row(second)).toMatchObject({ status: "void", paidAt: null, paidMethod: null });
-    expect((await driverDeductions(co, W)).owedCents).toBe(12000);
+    expect((await driverDeductions(co, W))!.owedCents).toBe(12000);
     expect(await voidSettlement(first, "Wrong period", now, W, null)).toMatchObject({ ok: true });
     expect(await carriedOf()).toEqual([]);
     expect(await prisma.driverLedgerEntry.count({ where: { workspaceId: W } })).toBe(0);
@@ -149,7 +149,7 @@ describe.skipIf(!run)("statements at or below zero", () => {
     const third = await start(co, { start: "2026-11-16", end: "2026-11-22" });
     expect(await finalizeSettlement(third, { hours: {}, adjustments: [] }, now, W, null, false, null)).toMatchObject({ ok: true });
     expect(Number((await row(third)).total)).toBe(780);
-    expect((await driverDeductions(co, W)).owedCents).toBe(0);
+    expect((await driverDeductions(co, W))!.owedCents).toBe(0);
   });
 
   test("2.2: a statement paid by check still cannot be voided, and one left unpaid below zero from before points to void and finalize again", async () => {

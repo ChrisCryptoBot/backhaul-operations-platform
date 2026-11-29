@@ -113,7 +113,7 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     expect(await saveDraft(st.w3, blank({ deductions: { skips: {}, release: { amount: "500", reason: "Lease ended" } } }), W)).toMatchObject({ ok: false, errors: { "release.amount": "Only $300.00 is held in escrow." } });
     const release = { skips, release: { amount: "250", reason: "Lease ended" } };
     expect(await finalizeSettlement(st.w3, blank({ deductions: release }), new Date(), W, 300)).toMatchObject({ ok: true });
-    const d = await driverDeductions(driverId, W);
+    const d = (await driverDeductions(driverId, W))!;
     expect(d.escrowHeldCents).toBe(5000);
     expect(d.rules.find((r) => r.rule.id === rule.ins)!.soFarCents).toBe(15000);
     const relRow = await prisma.driverLedgerEntry.findFirstOrThrow({ where: { settlementId: st.w3, kind: "escrow_release" } });
@@ -156,7 +156,7 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     expect(await voidSettlement(st.w2!, "Wrong week", new Date(), W)).toMatchObject({ ok: true });
     expect(await prisma.driverLedgerEntry.count({ where: { settlementId: st.w2 } })).toBe(0);
     expect(await prisma.driverLedgerEntry.count({ where: { settlementId: st.w1 } })).toBe(2);
-    expect((await driverDeductions(driverId, W)).escrowHeldCents).toBe(20000);
+    expect((await driverDeductions(driverId, W))!.escrowHeldCents).toBe(20000);
   });
 
   test("two statements finalized at once never take escrow past its goal or a deduction past its cap", async () => {
@@ -167,7 +167,7 @@ describe.skipIf(!run)("recurring deductions and escrow", () => {
     const out = await Promise.all([finalizeSettlement(a.id, blank(), new Date(), W, null, true), finalizeSettlement(b.id, blank(), new Date(), W, null, true)]);
     // Either the second saw the first's ledger (both finalize, the second taking less) or it was refused to be reviewed; never both at the stale figures.
     for (const o of out) if (!o.ok) expect(o.error).toContain("changed while you were looking");
-    const d = await driverDeductions(driverId, W);
+    const d = (await driverDeductions(driverId, W))!;
     expect(d.escrowHeldCents).toBeLessThanOrEqual(30000);
     expect(d.rules.find((r) => r.rule.id === rule.ins)!.soFarCents).toBeLessThanOrEqual(15000);
     expect(out.some((o) => o.ok)).toBe(true);

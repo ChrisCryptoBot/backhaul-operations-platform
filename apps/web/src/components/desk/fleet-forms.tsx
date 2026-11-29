@@ -69,14 +69,16 @@ function useShownErrors<K extends string>() {
 
 export type DriverRow = { id: string; name: string; phone: string | null; email: string | null; cdlClass: string | null; cdlExpiry: string; medicalCardExpiry: string; truckId: string | null; truckName: string | null; payArrangement: string; payKind: string; payRate: string; terminal: string; carrierMc: string; carrierDot: string; phoneUserId: string; active: boolean; onLoads: number; onLoadNumbers: string[] };
 
-function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }: { open: boolean; onClose: () => void; driver?: DriverRow; defaultArrangement?: PayArrangement }) {
+/** `seesPay` false: the usual pay of a driver on file is not in the form (nor in what the page sent), and the server keeps it as it is. A new driver's can still be typed. */
+function DriverDialog({ open, onClose, driver, defaultArrangement = "company", seesPay = true }: { open: boolean; onClose: () => void; driver?: DriverRow; defaultArrangement?: PayArrangement; seesPay?: boolean }) {
+  const payShown = seesPay || !driver;
   const terminalNames = useTerminalNames();
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
   const blank: Record<keyof DriverValues, string> = { name: "", phone: "", email: "", cdlClass: "A", cdlExpiry: "", medicalCardExpiry: "", assignedVehicleId: "", payArrangement: "", payKind: "", payRate: "", terminal: "", carrierMc: "", carrierDot: "", phoneUserId: "" };
   const initial = driver ? { name: driver.name, phone: driver.phone ?? "", email: driver.email ?? "", cdlClass: driver.cdlClass ?? "", cdlExpiry: driver.cdlExpiry, medicalCardExpiry: driver.medicalCardExpiry, assignedVehicleId: driver.truckId ?? "", payArrangement: driver.payArrangement, payKind: driver.payKind, payRate: driver.payRate, terminal: driver.terminal, carrierMc: driver.carrierMc, carrierDot: driver.carrierDot, phoneUserId: driver.phoneUserId } : blank;
-  const [values, setValues, draft] = useDraft<Record<keyof DriverValues, string>>(`driver:${driver?.id ?? "new"}`, initial);
+  const [values, setValues, draft] = useDraft<Record<keyof DriverValues, string>>(`driver:${driver?.id ?? "new"}${payShown ? "" : ":no-pay"}`, initial);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof DriverValues, string>>>({});
   const [message, setMessage] = React.useState("");
   const shown = useShownErrors<keyof DriverValues>();
@@ -162,6 +164,7 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }:
             ))}
           </select>
         </Field>
+        {payShown ? (
         <div className="dlg-two">
           <Field label="Usual pay" error={errors.payKind} hint="New loads start from it. The pay on a load can still be changed.">
             <select value={values.payKind} onChange={set("payKind")}>
@@ -177,6 +180,7 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company" }:
             <input value={values.payRate} onChange={set("payRate")} inputMode="decimal" autoComplete="off" disabled={!values.payKind} />
           </Field>
         </div>
+        ) : null}
         <div className="dlg-two">
           <Field label="CDL good through" error={errors.cdlExpiry} hint="A card that has lapsed blocks assignments.">
             <DateInput type="date" value={values.cdlExpiry} onChange={set("cdlExpiry")} />
@@ -393,7 +397,7 @@ export function AddDriver({ use, defaultArrangement = "company" }: { use?: UnitU
 
 /** Edit, and take out of service or bring back. A driver on an open load shows that and cannot be taken out until they are off it. */
 /** `list`: in a table the row opens the driver, so only Edit is there (and Reactivate on one out of service); taking someone out of service is on their page. */
-export function DriverRowActions({ driver, list = false, defaultArrangement = "company" }: { driver: DriverRow; list?: boolean; defaultArrangement?: PayArrangement }) {
+export function DriverRowActions({ driver, list = false, defaultArrangement = "company", seesPay = false }: { driver: DriverRow; list?: boolean; defaultArrangement?: PayArrangement; seesPay?: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
@@ -440,7 +444,7 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
           Reactivate
         </button>
       )}
-      <DriverDialog open={open} onClose={() => setOpen(false)} driver={driver} defaultArrangement={defaultArrangement} />
+      <DriverDialog open={open} onClose={() => setOpen(false)} driver={driver} defaultArrangement={defaultArrangement} seesPay={seesPay} />
     </div>
   );
 }

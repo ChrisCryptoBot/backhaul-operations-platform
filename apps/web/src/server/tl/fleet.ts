@@ -53,9 +53,13 @@ function driverSnapshot(v: DriverValues, truckName: string | null): AuditSnapsho
 /**
  * `canPayout`: whether the person may also change how a driver is paid once money has gone to them (Payroll plan Phase 2, Q10): a dispatcher picks company or
  * contractor when adding a driver; after the driver's first finalized statement only the billing office (payout) changes it. `allowed` stands in for the request's
- * terminal limit in tests.
+ * terminal limit in tests. `keepPay`: the person may not see driver pay (settlements plan 2.3), so their form has no usual pay in it; the pay on file stays, whatever was sent.
  */
-export async function saveDriver(raw: Record<string, unknown>, id: string | null, now = new Date(), opts: { canPayout?: boolean; allowed?: Terminals } = {}): Promise<SaveResult<keyof DriverValues>> {
+export async function saveDriver(raw: Record<string, unknown>, id: string | null, now = new Date(), opts: { canPayout?: boolean; keepPay?: boolean; allowed?: Terminals } = {}): Promise<SaveResult<keyof DriverValues>> {
+  if (opts.keepPay && id != null) {
+    const on = await prisma.driver.findFirst({ where: { id, workspaceId: (await currentWorkspace()).id }, select: { defaultPayKind: true, defaultPayRate: true } });
+    raw = { ...raw, payKind: on?.defaultPayKind ?? "", payRate: on?.defaultPayRate == null ? "" : String(num(on.defaultPayRate)) };
+  }
   const check = validateDriver(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
   const ws = await currentWorkspace();

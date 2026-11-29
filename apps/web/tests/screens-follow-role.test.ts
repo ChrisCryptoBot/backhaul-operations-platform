@@ -76,6 +76,23 @@ describe("screens switch off the controls a role cannot use", () => {
     expect(src("src/app/(desk)/drivers/pick/route.ts")).toContain('checkAccess("billing_details")');
   });
 
+  it("a driver's pay on the Drivers list and the driver page follows the billing grant, in the page, in the edit form's data and on the server (settlements plan 2.3)", () => {
+    const page = src("src/app/(desk)/drivers/[id]/page.tsx");
+    const list = src("src/app/(desk)/drivers/page.tsx");
+    expect(list).toContain('checkAccess("billing_details")');
+    for (const [f, flag] of [[page, "seeTax"], [list, "seesPay"]] as const) {
+      expect(f).toMatch(new RegExp(`payKind: ${flag} \\?`));
+      expect(f).toMatch(new RegExp(`payRate: !${flag} \\|\\|`));
+      expect(f).toMatch(new RegExp(`<DriverRowActions [^>]*seesPay=\\{${flag}\\}`));
+      // Every pay figure is behind the flag.
+      for (const m of f.matchAll(/payLabel\(/g)) expect(f.slice(Math.max(0, m.index - 220), m.index)).toContain(`${flag} ?`);
+    }
+    for (const bit of ["usd(s.pay, 2)", "usd(l.pay, 2)"]) expect(page.slice(page.indexOf(bit) - 90, page.indexOf(bit))).toContain("seeTax ?");
+    // The driver is read, held to the person's terminals, before anything else of theirs is.
+    expect(page.indexOf("notFound();")).toBeLessThan(page.indexOf("driverDeductions(params.id)"));
+    expect(src("src/app/(desk)/actions.ts")).toContain("keepPay: !seesPay(me)");
+  });
+
   it("the Planner's Assign buttons only show to someone who may dispatch", () => {
     const page = src("src/app/(desk)/planner/page.tsx");
     expect(page).toContain('checkAccess("dispatch")');

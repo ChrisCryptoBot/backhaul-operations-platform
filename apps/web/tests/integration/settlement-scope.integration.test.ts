@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { sendToPayroll } from "@/server/partners/payroll";
-import { recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive } from "@/server/tl/deductions";
+import { getDriverDetail } from "@/server/tl/driver-detail";
+import { driverDeductions, recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive } from "@/server/tl/deductions";
 import { discardSettlement, finalizeSettlement, listDriverSettlements, markSettlementPaid, saveDraft, startSettlement, voidSettlement } from "@/server/tl/settlement";
 
 /**
@@ -92,6 +93,19 @@ describe.skipIf(!run)("settlement writes are held to the person's terminals", ()
     expect((await listDriverSettlements(memphisDriver, W, 25, DALLAS)).rows).toEqual([]);
     expect((await listDriverSettlements(memphisDriver, W, 25, null)).total).toBeGreaterThan(0);
     expect((await listDriverSettlements(dallasDriver, W, 25, DALLAS)).total).toBe(1);
+  });
+
+  test("2.3: the driver page of a driver outside the limit, or with no terminal, is not there, and neither are their deductions, advances and ledger", async () => {
+    for (const id of [memphisDriver, homelessDriver]) {
+      expect(await getDriverDetail(id, W, DALLAS)).toBeNull();
+      expect(await driverDeductions(id, W, DALLAS)).toBeNull();
+      expect(await getDriverDetail(id, W, null)).not.toBeNull();
+      expect(await driverDeductions(id, W, null)).not.toBeNull();
+    }
+    // Inside it, whatever case the terminal was typed in, as every read does.
+    expect((await getDriverDetail(dallasDriver, W, ["dallas"]))!.driver.id).toBe(dallasDriver);
+    expect(await driverDeductions(dallasDriver, W, DALLAS)).not.toBeNull();
+    expect(await getDriverDetail("no-such-driver", W, null)).toBeNull();
   });
 
   test("deductions and advances of a driver outside the limit cannot be set or changed by id", async () => {

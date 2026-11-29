@@ -29,7 +29,7 @@ describe.skipIf(!run)("advances", () => {
   let employeeId = "";
   const adv: Record<string, string> = {};
   const st: Record<string, string> = {};
-  const owedOf = async (id: string) => (await driverDeductions(driverId, W)).advances.find((a) => a.advance.id === id)!.owedCents;
+  const owedOf = async (id: string) => (await driverDeductions(driverId, W))!.advances.find((a) => a.advance.id === id)!.owedCents;
 
   beforeAll(async () => {
     await wipe();

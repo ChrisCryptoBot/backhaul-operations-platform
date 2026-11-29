@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/db";
 import { driverScorecard, type ScoreLoad } from "@/lib/driver-scorecard";
+import { inScope, type Terminals } from "@/lib/scope";
 import { num, numOrNull } from "./convert";
 import { driverBlocker } from "./dispatch";
+import { allowedFor } from "./scope";
 import { currentWorkspaceId } from "./workspace";
 
 /**
@@ -12,12 +14,13 @@ const OPEN_ASSIGNMENT = ["draft", "dispatched", "accepted", "in_progress"];
 const OPEN_LOAD = ["draft", "accepted", "in_progress"];
 const RECENT = 8;
 
-export async function getDriverDetail(id: string, workspaceId = currentWorkspaceId()) {
+/** Held to the person's terminal limit (settlements plan 2.3): a driver outside it, or with no terminal, reads as not there, as their statements do. */
+export async function getDriverDetail(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
   const d = await prisma.driver.findFirst({
     where: { id, workspaceId },
     include: { assignedVehicle: true, assignments: { include: { load: { include: { stops: { orderBy: { stopSequence: "asc" } } } } }, orderBy: { updatedAt: "desc" } } }
   });
-  if (!d) return null;
+  if (!d || !inScope(await allowedFor(workspaceId, allowed), d.terminal)) return null;
   const live = d.assignments.filter((a) => a.load.deletedAt == null && a.load.status !== "quote");
   const delivered: ScoreLoad[] = live
     .filter((a) => a.load.status === "completed" && a.status === "completed")

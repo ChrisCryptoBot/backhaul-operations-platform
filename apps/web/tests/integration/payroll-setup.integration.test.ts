@@ -160,6 +160,15 @@ describe.skipIf(!run)("payroll setup and one classification (Payroll plan Phase 
     expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "company" }, d.id, NOW, { canPayout: false, allowed: null })).toMatchObject({ ok: true, changed: true });
     await statement(d.id, { workspaceId: DEMO, workerType: "employee" });
     expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "contractor" }, d.id, NOW, { canPayout: false, allowed: null })).toMatchObject({ ok: false, errors: { payArrangement: expect.stringContaining("billing office") } });
+    // Settlements plan 2.3: someone who may not see driver pay is sent none and sends none, so the pay on file stays, whatever their form says; a person who may see it can clear it.
+    await prisma.driver.update({ where: { id: d.id }, data: { defaultPayKind: "cpm", defaultPayRate: 0.62 } });
+    const pay = async () => prisma.driver.findUniqueOrThrow({ where: { id: d.id } }).then((x) => [x.defaultPayKind, x.defaultPayRate == null ? null : Number(x.defaultPayRate), x.phone]);
+    expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "company", phone: "555-0199" }, d.id, NOW, { canPayout: false, keepPay: true, allowed: null })).toMatchObject({ ok: true, changed: true });
+    expect(await pay()).toEqual(["cpm", 0.62, "555-0199"]);
+    expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "company", payKind: "flat", payRate: "9999" }, d.id, NOW, { canPayout: false, keepPay: true, allowed: null })).toMatchObject({ ok: true });
+    expect(await pay()).toEqual(["cpm", 0.62, null]);
+    expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "company" }, d.id, NOW, { canPayout: false, allowed: null })).toMatchObject({ ok: true, changed: true });
+    expect(await pay()).toEqual([null, null, null]);
     expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "contractor" }, d.id, NOW, { canPayout: true, allowed: null })).toMatchObject({ ok: true, changed: true });
     // Other fields still save for a dispatcher.
     expect(await saveDriver({ name: `${TAG}Form Driver`, payArrangement: "contractor", phone: "555-0142" }, d.id, NOW, { canPayout: false, allowed: null })).toMatchObject({ ok: true, changed: true });

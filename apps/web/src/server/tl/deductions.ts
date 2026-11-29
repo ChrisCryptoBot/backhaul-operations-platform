@@ -68,7 +68,10 @@ export type DeductionSummary = { rule: DeductionRule; soFarCents: number };
 export type AdvanceSummary = { advance: AdvanceRecord; owedCents: number };
 export type LedgerRow = { id: string; kind: string; label: string; amount: number; reason: string | null; statementId: string | null; statementNumber: string | null; at: Date };
 
-export async function driverDeductions(driverId: string, workspaceId = currentWorkspaceId()) {
+/** A driver's rules, advances, balances and recent ledger. Held to the person's terminal limit (settlements plan 2.3): null for a driver outside it, as if they were not there. */
+export async function driverDeductions(driverId: string, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
+  const al = await allowedFor(workspaceId, allowed);
+  if (al != null && !(await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIn(al) }, select: { id: true } }))) return null;
   const [rules, advances, balances, recent, driver] = await Promise.all([
     prisma.driverDeduction.findMany({ where: { workspaceId, driverId }, orderBy: [{ active: "desc" }, { createdAt: "asc" }] }),
     prisma.driverAdvance.findMany({ where: { workspaceId, driverId }, orderBy: [{ givenOn: "desc" }, { createdAt: "desc" }] }),

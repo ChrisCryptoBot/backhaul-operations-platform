@@ -17,6 +17,7 @@ import { numOrNull } from "@/server/tl/convert";
 import { getDriverDetail } from "@/server/tl/driver-detail";
 import { workspacePaySettings } from "@/server/tl/dispatch";
 import { PAY_ARRANGEMENT_LABEL, WORKER_TYPE_LABEL, resolvePayArrangement, workerTypeOf } from "@/lib/pay-arrangement";
+import { totalLabel } from "@/lib/settlement";
 import { listDriverSettlements } from "@/server/tl/settlement";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { DriverCodeEdit } from "@/components/desk/driver-code-edit";
@@ -36,14 +37,11 @@ const late = (m: number | null) => (m == null ? null : m >= 120 ? `${Math.round(
 
 /** One driver: whether they can take a load, what they are on now, and how they have done on the loads they delivered. */
 export default async function DriverPage({ params }: { params: { id: string } }) {
-  const [d, statements, access, deductions, link] = await Promise.all([
-    getDriverDetail(params.id),
-    listDriverSettlements(params.id),
-    checkAccess("read"),
-    driverDeductions(params.id),
-    driverLinkView(params.id)
-  ]);
+  // First, and on its own: a driver outside the person's terminals is not found, and nothing else of theirs is read (settlements plan 2.3).
+  const d = await getDriverDetail(params.id);
   if (!d) notFound();
+  const [statements, access, deductions, link] = await Promise.all([listDriverSettlements(params.id), checkAccess("read"), driverDeductions(params.id), driverLinkView(params.id)]);
+  if (!deductions) notFound();
   const me = access.ok ? access.identity : null;
   const canBill = !!me && can(me.role, me.grants, "bill");
   const seeTax = !!me && can(me.role, me.grants, "billing_details");
@@ -69,8 +67,9 @@ export default async function DriverPage({ params }: { params: { id: string } })
     truckId: p.assignedVehicleId,
     truckName: p.assignedVehicle?.name ?? null,
     payArrangement: p.payArrangement ?? "",
-    payKind: p.defaultPayKind ?? "",
-    payRate: p.defaultPayRate == null ? "" : String(numOrNull(p.defaultPayRate)),
+    // Driver pay is the billing office's: the edit form of anyone else is sent none, and the server keeps what is on file.
+    payKind: seeTax ? (p.defaultPayKind ?? "") : "",
+    payRate: !seeTax || p.defaultPayRate == null ? "" : String(numOrNull(p.defaultPayRate)),
     terminal: p.terminal ?? "",
     carrierMc: p.carrierMcNumber ?? "",
     carrierDot: p.carrierDotNumber ?? "",
@@ -128,10 +127,10 @@ export default async function DriverPage({ params }: { params: { id: string } })
       {s.loads === 0 ? (
         <p className="tl-note" style={{ marginBottom: 14 }}>No delivered loads yet, so there is nothing to score. The figures below fill in as this driver delivers.</p>
       ) : (
-        <div className="tl-grid cols-4" style={{ marginBottom: 14 }}>
+        <div className={`tl-grid ${seeTax ? "cols-4" : "cols-3"}`} style={{ marginBottom: 14 }}>
           <Stat label="On time" value={pct(s.onTime.rate)} sub={`${s.onTime.onTime} of ${s.onTime.scored} stops${late(s.worstLateMinutes) ? ` · ${late(s.worstLateMinutes)}` : ""}`} />
           <Stat label="Empty miles" value={pct(s.empty.share)} sub={`${miles(s.empty.miles)} of ${miles(s.empty.total)} driven`} />
-          <Stat label="Owed on delivered loads" value={usd(s.pay, 2)} sub={`${s.loads} ${s.loads === 1 ? "load" : "loads"}, estimates at each load's pay`} />
+          {seeTax ? <Stat label="Owed on delivered loads" value={usd(s.pay, 2)} sub={`${s.loads} ${s.loads === 1 ? "load" : "loads"}, estimates at each load's pay`} /> : null}
           <Stat label="Short-paid by the customer" value={String(s.shortPaid.loads)} sub={s.shortPaid.loads > 0 ? `${usd(s.shortPaid.dollars, 2)} below the invoices` : "None paid below the invoice"} tone={s.shortPaid.loads > 0 ? "warn" : undefined} />
         </div>
       )}
@@ -161,7 +160,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
           title="Details"
           action={
             <CanGate caps={["dispatch"]}>
-              <DriverRowActions driver={row} defaultArrangement={(await workspacePaySettings()).defaultPayArrangement} />
+              <DriverRowActions driver={row} seesPay={seeTax} defaultArrangement={(await workspacePaySettings()).defaultPayArrangement} />
             </CanGate>
           }>
           <dl className="tl-kv">
@@ -178,8 +177,12 @@ export default async function DriverPage({ params }: { params: { id: string } })
               {PAY_ARRANGEMENT_LABEL[arrangement]}
               {p.payArrangement ? null : <span className="dim"> (default)</span>}
             </dd>
-            <dt>Usual pay</dt>
-            <dd>{payLabel(p.defaultPayKind, numOrNull(p.defaultPayRate))}</dd>
+            {seeTax ? (
+              <>
+                <dt>Usual pay</dt>
+                <dd>{payLabel(p.defaultPayKind, numOrNull(p.defaultPayRate))}</dd>
+              </>
+            ) : null}
             <dt>Driver code</dt>
             <dd>
               {canRoster ? (
@@ -262,7 +265,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
                 <th>Delivered</th>
                 <th className="num">On time</th>
                 <th className="num">Empty</th>
-                <th className="num">Pay</th>
+                {seeTax ? <th className="num">Pay</th> : null}
                 <th className="num">Short-paid</th>
               </tr>
             </thead>
@@ -274,7 +277,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
                   <td>{shortDate(l.completedAt)}</td>
                   <td className="num">{l.stopsScored === 0 ? <span className="dim">—</span> : `${l.stopsOnTime} of ${l.stopsScored}`}</td>
                   <td className="num">{miles(l.emptyMiles)}</td>
-                  <td className="num">{usd(l.pay, 2)}</td>
+                  {seeTax ? <td className="num">{usd(l.pay, 2)}</td> : null}
                   <td className="num">{l.shortBy > 0 ? usd(l.shortBy, 2) : <span className="dim">—</span>}</td>
                 </tr>
               ))}
@@ -305,7 +308,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
                 <th>Period</th>
                 <th>Status</th>
                 <th className="num">Loads</th>
-                <th className="num">Gross pay</th>
+                <th className="num">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -317,7 +320,10 @@ export default async function DriverPage({ params }: { params: { id: string } })
                   <td>{st.periodLabel}</td>
                   <td>{statementStatus(st)}</td>
                   <td className="num">{st.loads}</td>
-                  <td className="num">{st.total == null ? "—" : usd(st.total, 2)}</td>
+                  <td className="num">
+                    {st.total == null ? "—" : usd(st.total, 2)}
+                    {st.total == null ? null : <span className="sub">{totalLabel(st.statement)}</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>

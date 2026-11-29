@@ -641,7 +641,7 @@ const refreshFleet = () => revalidatePath("/", "layout");
 export async function saveDriverAction(values: Record<string, string>, id: string | null): Promise<SaveResult<keyof DriverValues>> {
   const me = await requireCan("dispatch");
   // How a driver is paid is locked to the billing office once they have a finalized statement (Payroll plan Phase 2); the server checks, the form only explains.
-  const out = await saveDriver(values, id, new Date(), { canPayout: can(me.role, me.grants, "payout") });
+  const out = await saveDriver(values, id, new Date(), { canPayout: can(me.role, me.grants, "payout"), keepPay: !seesPay(me) });
   if (out.ok) refreshFleet();
   return out;
 }

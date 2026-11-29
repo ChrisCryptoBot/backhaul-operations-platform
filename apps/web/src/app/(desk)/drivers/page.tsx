@@ -20,6 +20,7 @@ import { vetLabel } from "@/server/partners/vetting";
 import { VetButton } from "@/components/desk/partner-actions";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { CarrierStatus } from "@/components/desk/carrier-status";
+import { checkAccess } from "@/server/tl/access";
 
 export const metadata = { title: "Drivers · TrueLane" };
 
@@ -45,6 +46,8 @@ const NOW_ORDER = ["in_progress", "accepted", "dispatched", "draft"];
 
 export default async function DriversPage({ searchParams }: { searchParams?: { q?: string; sort?: string; page?: string } }) {
   const terminal = await currentTerminal();
+  // Driver pay is the billing office's (settlements plan 2.3): anyone else gets no figure, in the table or in what the edit form is sent.
+  const seesPay = (await checkAccess("billing_details")).ok;
   const [vetState, pageData, paySettings] = await Promise.all([
     partnerState("vetting"),
     listDriversPage({ q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal }),
@@ -74,8 +77,8 @@ export default async function DriversPage({ searchParams }: { searchParams?: { q
       truckId: d.truckId,
       truckName: d.truck,
       payArrangement: d.payArrangement ?? "",
-      payKind: d.payKind ?? "",
-      payRate: d.payRate == null ? "" : String(d.payRate),
+      payKind: seesPay ? (d.payKind ?? "") : "",
+      payRate: !seesPay || d.payRate == null ? "" : String(d.payRate),
       terminal: d.terminal ?? "",
       carrierMc: d.carrierMc ?? "",
       carrierDot: d.carrierDot ?? "",
@@ -121,7 +124,7 @@ export default async function DriversPage({ searchParams }: { searchParams?: { q
           ) : (
             <span className="dim">—</span>
           ),
-        pay: payLabel(d.payKind, d.payRate),
+        ...(seesPay ? { pay: payLabel(d.payKind, d.payRate) } : {}),
         cdl: d.cdlClass || d.cdlExpiry ? [d.cdlClass ? `Class ${d.cdlClass}` : null, d.cdlExpiry ? `to ${shortDate(d.cdlExpiry)}` : "no date"].filter(Boolean).join(" · ") : <span className="dim">Not on file</span>,
         medical: d.medicalCardExpiry ? `to ${shortDate(d.medicalCardExpiry)}` : <span className="dim">Not on file</span>,
         clearance: !d.active ? <span className="dim">—</span> : d.blocker ? <span className="tl-chip bad">{d.blocker}</span> : <span className="dim">—</span>,
@@ -137,7 +140,7 @@ export default async function DriversPage({ searchParams }: { searchParams?: { q
         delivered: d.delivered,
         act: (
           <CanGate caps={["dispatch"]}>
-            <DriverRowActions driver={row} list defaultArrangement={paySettings.defaultPayArrangement} />
+            <DriverRowActions driver={row} list seesPay={seesPay} defaultArrangement={paySettings.defaultPayArrangement} />
           </CanGate>
         )
       }
@@ -154,7 +157,7 @@ export default async function DriversPage({ searchParams }: { searchParams?: { q
         </CanGate>
       </PageHead>
       <DataTableTools tableId="drivers-table" total={pageData.total} placeholder="Search driver, code, phone, truck…" server={{ path: "/drivers", q: pageData.q, keep: searchParams?.sort ? { sort: searchParams.sort } : {} }} />
-      <DataTable id="drivers-table" label="Drivers" columns={COLUMNS} rows={rows} sortHref={sortHref} empty={<EmptyState icon="drivers" title="No drivers yet">Add a driver and they show up here with their CDL and medical card dates.</EmptyState>} />
+      <DataTable id="drivers-table" label="Drivers" columns={seesPay ? COLUMNS : COLUMNS.filter((c) => c.key !== "pay")} rows={rows} sortHref={sortHref} empty={<EmptyState icon="drivers" title="No drivers yet">Add a driver and they show up here with their CDL and medical card dates.</EmptyState>} />
       <Pager page={pageData.page} pageSize={pageData.pageSize} total={pageData.total} hrefFor={(n) => href({ sort: searchParams?.sort, page: n })} newer="Previous" older="Next" />
     </>
   );
