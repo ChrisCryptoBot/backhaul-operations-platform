@@ -3,7 +3,7 @@ import { currentTerminal } from "@/server/tl/terminal";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React from "react";
-import { DriverRowActions, DriverTaxEdit, type DriverRow } from "@/components/desk/fleet-forms";
+import { DriverRowActions, DriverTaxEdit, FreightFiguresSwitch, type DriverRow } from "@/components/desk/fleet-forms";
 import { AssignmentChip, Card, PageHead, Stat } from "@/components/desk/ui";
 import { ACTION_LABEL } from "@/lib/audit-diff";
 import { dateTime, dayYear, miles, payLabel, shortDate, usd } from "@/lib/desk-format";
@@ -83,6 +83,8 @@ export default async function DriverPage({ params }: { params: { id: string } })
   // The one classification (Payroll plan Phase 2): the resolved pay arrangement decides W-2 or 1099.
   const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: (await workspacePaySettings()).defaultPayArrangement });
   const workerType = workerTypeOf(arrangement);
+  // A contractor paid by percent (usually, or on any load): their statements can carry what the loads were rated at (settlements plan 3.4).
+  const showFigures = workerType === "contractor" && (p.freightFigures || p.defaultPayKind === "percent" || p.assignments.some((a) => a.payKind === "percent"));
 
   const statementStatus = (st: (typeof statements.rows)[number]) => {
     if (st.status === "void") return <span className="tl-chip bad">Void</span>;
@@ -239,6 +241,14 @@ export default async function DriverPage({ params }: { params: { id: string } })
               <dd>{p.tinLast4 ? `${tinTypeLabel(p.tinType) ?? "TIN"} ending ${p.tinLast4}` : <span className="dim">Not on file</span>}</dd>
               <dt>TIN status</dt>
               <dd>{tinStatusLabel(p.tinStatus)}</dd>
+              {showFigures ? (
+                <>
+                  <dt>Freight bill figures</dt>
+                  <dd>
+                    <FreightFiguresSwitch driverId={p.id} on={p.freightFigures} canEdit={!!me && can(me.role, me.grants, "payout")} />
+                  </dd>
+                </>
+              ) : null}
               <dt>Mailing address</dt>
               <dd>{addressText(p) ?? <span className="dim">Not on file</span>}</dd>
             </dl>

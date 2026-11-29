@@ -48,7 +48,7 @@ import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-in
 import { applySchedule, clearSchedule, removeTimeOff, saveSchedule, saveTimeOff, type ShiftResult, type TimeOffInput } from "@/server/tl/shifts";
 import { addTerminal, archiveTerminal, renameTerminal, setDriverCode, setDriversHome, type TerminalResult } from "@/server/tl/terminal-list";
 import { recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive, type AdvanceSave, type DeductionSave } from "@/server/tl/deductions";
-import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
+import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setFreightFigures, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
 import type { DriverTaxValues, DriverValues, ProfileKey, TruckValues } from "@/lib/fleet-forms";
 import type { Thresholds } from "@/lib/thresholds";
 import type { PayKind } from "@/server/tl/projector";
@@ -898,6 +898,14 @@ export async function setDriverActiveAction(id: string, active: boolean, leaseEn
 export async function setLeaseEndAction(id: string, day: string): Promise<ActResult> {
   await requireCan("bill");
   const out = await setLeaseEnd(String(id), String(day ?? ""));
+  if (out.ok) refreshFleet();
+  return out;
+}
+
+/** Rated freight bill figures on a percent-paid contractor's statements: the payroll office's (payout), as the rest of the payroll and tax card is. */
+export async function setFreightFiguresAction(id: string, on: boolean): Promise<ActResult> {
+  await requireCan("payout");
+  const out = await setFreightFigures(String(id), on === true);
   if (out.ok) refreshFleet();
   return out;
 }

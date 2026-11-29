@@ -4,6 +4,8 @@ import { currentWorkspaceId } from "@/server/tl/workspace";
 import { mirrorDriverPay } from "@/server/bridge/pay";
 import { memoryTransport } from "@/server/bridge/transport";
 import { recordAdvance } from "@/server/tl/deductions";
+import { setFreightFigures } from "@/server/tl/fleet";
+import { statementPdfData } from "@/server/tl/statement-pdf";
 import { finalizeSettlement, markSettlementPaid, startSettlement, voidSettlement } from "@/server/tl/settlement";
 
 /**
@@ -87,6 +89,51 @@ describe.skipIf(!run)("driver pay over the bridge", () => {
     expect(new TextDecoder("latin1").decode(pdf.slice(0, 5))).toBe("%PDF-");
     expect(t.balances.find((b) => b.driver_sub === PHONE)).toMatchObject({ unsettled_cents: 0, unsettled_loads: 0, ytd: { statements: 1, pay_cents: 54750, net_cents: 44750 } });
     expect(await mirror()).toMatchObject({ statements: 0, balances: 0 });
+  });
+
+  test("settlements 3.4: the freight bill figures go only when turned on, for a contractor; on or off, what is on the phone is sent again", async () => {
+    const id = mine()[0]!.desk_statement_id;
+    const detail = () => mine()[0]!.lines.find((l) => l.load_number === "PAY-2")!.detail;
+    const path = mine()[0]!.pdf_path;
+    expect(detail()).toContain("Your share of the load");
+    expect((await statementPdfData(id, ws))!.freight).toBeUndefined();
+    const load = await prisma.load.findFirstOrThrow({ where: { workspaceId: ws, loadNumber: "PAY-2" } });
+    const inv = await prisma.invoice.create({ data: { workspaceId: ws, number: "PAY-INV-1", kind: "invoice", status: "open", issuedAt: now, termsDays: 30, total: 1300, billToName: "Secret Shipper Inc", lines: { create: [{ loadId: load.id, kind: "linehaul", label: "Line haul", amount: 1150 }, { loadId: load.id, kind: "detention", label: "Detention at Secret Shipper", amount: 150, sort: 1 }] } } as never });
+    try {
+      expect(await setFreightFigures(driverId, true, new Date(), ws, "Nowhere")).toMatchObject({ ok: false });
+      expect(await setFreightFigures(driverId, true, new Date(), ws, null)).toEqual({ ok: true });
+      expect(await mirror()).toMatchObject({ statements: 1, failed: 0 });
+      expect(detail()).toContain("25% of $1,150.00");
+      expect(mine()[0]!.pdf_path).not.toBe(path);
+      // Only the percent line changed, and nothing else of what the load pays is on the row.
+      expect(JSON.stringify(mine()[0])).not.toMatch(/1,?300|Secret/);
+      const data = (await statementPdfData(id, ws))!;
+      expect(data.freight).toEqual([{ loadNumber: "PAY-2", lane: expect.any(String), deliveredAt: expect.any(String), rateCents: 115000, fuelSurchargeCents: 0, accessorials: [{ label: "Detention", cents: 15000 }], totalCents: 130000, share: "25% of $1,150.00", payCents: 28750 }]);
+      // Never the customer, nor the words typed on a line.
+      expect(JSON.stringify(data.freight)).not.toContain("Secret");
+      expect(await mirror()).toMatchObject({ statements: 0 });
+      // A void invoice's charges are not figures.
+      await prisma.invoice.update({ where: { id: inv.id }, data: { status: "void" } });
+      expect((await statementPdfData(id, ws))!.freight![0]!).toMatchObject({ accessorials: [], totalCents: 115000 });
+      // A statement frozen as a company driver's never carries them, whatever the switch says.
+      await prisma.settlement.update({ where: { id }, data: { workerType: "employee" } });
+      expect((await statementPdfData(id, ws))!.freight).toBeUndefined();
+      expect(await mirror()).toMatchObject({ statements: 1, failed: 0 });
+      expect(detail()).toContain("Your share of the load");
+      await prisma.settlement.update({ where: { id }, data: { workerType: "contractor" } });
+      await mirror();
+      expect(detail()).toContain("25% of $1,150.00");
+      expect(await setFreightFigures(driverId, false, new Date(), ws, null)).toEqual({ ok: true });
+      expect(await mirror()).toMatchObject({ statements: 1, failed: 0 });
+      expect(detail()).toContain("Your share of the load");
+      expect((await statementPdfData(id, ws))!.freight).toBeUndefined();
+      // Not for a company driver.
+      await prisma.driver.update({ where: { id: driverId }, data: { payArrangement: "company" } });
+      expect(await setFreightFigures(driverId, true, new Date(), ws, null)).toMatchObject({ ok: false, error: expect.stringContaining("company driver") });
+      await prisma.driver.update({ where: { id: driverId }, data: { payArrangement: "contractor" } });
+    } finally {
+      await prisma.invoice.delete({ where: { id: inv.id } });
+    }
   });
 
   test("a paid statement says so, with one PDF kept; a voided one says taken back", async () => {

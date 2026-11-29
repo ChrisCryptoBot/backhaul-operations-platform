@@ -4,7 +4,7 @@ import { escrowAccounting, type EscrowAccounting } from "@/lib/deductions";
 import { paidMethodLabel } from "@/lib/pay-method";
 import type { Terminals } from "@/lib/scope";
 import { CARRIED_FORWARD, isPayrollInternalRef, nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
-import { buildStatementPdf, ytdFromRows, type StatementPdfData, type StatementYtd } from "@/lib/statement-pdf";
+import { buildStatementPdf, ytdFromRows, type FreightFigures, type StatementPdfData, type StatementYtd } from "@/lib/statement-pdf";
 import { centralMidnight, centralParts } from "@/lib/zoned";
 import { ledgerBalances } from "./deductions";
 import { getSettlement, type SettlementView } from "./settlement";
@@ -45,7 +45,7 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
   if (!s) return null;
   const zone = await workspaceTimezone(workspaceId);
   const day = (iso: string | null) => (iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: zone }).format(new Date(iso)) : null);
-  const [b, ytd] = await Promise.all([statementBalances(s, workspaceId, now), statementYtd(s.driver.id, s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now, workspaceId, zone)]);
+  const [b, freight, ytd] = await Promise.all([statementBalances(s, workspaceId, now), freightFigures(s, workspaceId), statementYtd(s.driver.id, s.status === "final" && s.finalizedAt ? new Date(s.finalizedAt) : now, workspaceId, zone)]);
   const state = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const settled = nonCashLabel(s.paidMethod);
@@ -71,8 +71,42 @@ export async function statementPdfData(id: string, workspaceId = currentWorkspac
     statement: s.statement,
     balances: { escrowHeldCents: b.escrowHeldCents, advanceOwedCents: b.advanceOwedCents, asOf: day(b.at.toISOString())!, escrow: b.escrow },
     ytd,
-    zone
+    zone,
+    ...(freight.length > 0 ? { freight } : {})
   };
+}
+
+/** What an invoice line is called on the figures page: its kind, never the words typed on it (they can name a customer). */
+const ACCESSORIAL: Record<string, string> = { detention: "Detention", lumper: "Lumper", layover: "Layover", tonu: "Truck ordered, not used", stop_off: "Stop-off", credit: "Credit", other: "Other charge" };
+
+/**
+ * The rated freight bill figures of a statement's percent-paid loads (settlements plan 3.4; 49 CFR 376.12(g)): the rate, the fuel surcharge, and the accessorials billed on invoices that stand
+ * (before it is billed, the layover on the load). One entry a load, with what its lines on this statement pay. Only for a contractor whose statements carry them.
+ */
+export async function freightFigures(s: Pick<SettlementView, "driver" | "workerType" | "statement">, workspaceId: string): Promise<FreightFigures[]> {
+  const lines = s.statement.lines.filter((l) => l.payKind === "percent");
+  if (lines.length === 0 || s.workerType !== "contractor") return [];
+  const driver = await prisma.driver.findFirst({ where: { id: s.driver.id, workspaceId }, select: { freightFigures: true } });
+  if (!driver?.freightFigures) return [];
+  const ids = [...new Set(lines.map((l) => l.loadId))];
+  const [loads, billed] = await Promise.all([
+    prisma.load.findMany({ where: { workspaceId, id: { in: ids } }, select: { id: true, quotedRevenue: true, fuelSurcharge: true, layoverPay: true } }),
+    prisma.invoiceLine.findMany({ where: { loadId: { in: ids }, invoice: { workspaceId, status: { not: "void" } } }, select: { loadId: true, kind: true, amount: true } })
+  ]);
+  const c = (d: Prisma.Decimal | null) => (d == null ? 0 : cents(d));
+  return ids.flatMap((id): FreightFigures[] => {
+    const load = loads.find((l) => l.id === id);
+    if (!load) return [];
+    const mine = lines.filter((l) => l.loadId === id);
+    const on = billed.filter((b) => b.loadId === id);
+    const by = new Map<string, number>();
+    for (const b of on) if (b.kind !== "linehaul" && b.kind !== "fuel_surcharge") by.set(b.kind, (by.get(b.kind) ?? 0) + cents(b.amount));
+    if (on.length === 0 && c(load.layoverPay) > 0) by.set("layover", c(load.layoverPay));
+    const accessorials = [...by].filter(([, v]) => v !== 0).map(([kind, v]) => ({ label: ACCESSORIAL[kind] ?? "Other charge", cents: v }));
+    const rateCents = c(load.quotedRevenue);
+    const fuelSurchargeCents = c(load.fuelSurcharge);
+    return [{ loadNumber: mine[0]!.loadNumber, lane: mine[0]!.lane, deliveredAt: mine[0]!.deliveredAt, rateCents, fuelSurchargeCents, accessorials, totalCents: accessorials.reduce((n, a) => n + a.cents, rateCents + fuelSurchargeCents), share: mine.map((l) => l.basis).join("; "), payCents: mine.reduce((n, l) => n + cents(new Prisma.Decimal(l.amount ?? 0)), 0) }];
+  });
 }
 
 /** The file: bytes and a name that says when it is not a final statement. */

@@ -112,6 +112,7 @@ export type AuditAction =
   | "advance_resumed"
   | "driver_deactivated"
   | "lease_end_set"
+  | "freight_figures_set"
   | "driver_reactivated"
   | "schedule_changed"
   | "time_off_added"
@@ -291,6 +292,7 @@ export const ACTION_LABEL: Record<string, string> = {
   advance_resumed: "Advance repayment resumed",
   driver_deactivated: "Driver deactivated",
   lease_end_set: "Lease end date set",
+  freight_figures_set: "Freight bill figures on statements",
   driver_reactivated: "Driver reactivated",
   schedule_changed: "Shift schedule changed",
   time_off_added: "Time off or shift change added",
@@ -462,6 +464,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   advance_resumed: "ok",
   driver_deactivated: "bad",
   lease_end_set: "info",
+  freight_figures_set: "info",
   driver_reactivated: "ok",
   schedule_changed: "muted",
   time_off_added: "muted",

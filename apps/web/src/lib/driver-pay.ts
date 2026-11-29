@@ -51,9 +51,12 @@ const cut = (s: string, n = 160): string => s.slice(0, n);
 export const SHARE_OF_LOAD = "Your share of the load";
 export const driverBasis = (l: Pick<StatementLine, "payKind" | "basis">): string => (l.payKind === "percent" ? SHARE_OF_LOAD : l.basis);
 
-/** The statement with every percent-paid line's sum taken out: what the phone's PDF is drawn from. */
-export function driverSafeStatement<T extends Pick<Statement, "lines">>(st: T): T {
-  return { ...st, lines: st.lines.map((l) => ({ ...l, basis: driverBasis(l) })) };
+/**
+ * The statement with every percent-paid line's sum taken out: what the phone's PDF is drawn from. `figures`: a leased owner-operator paid by percent whose statements carry the rated freight bill
+ * figures (settlements plan 3.4, 49 CFR 376.12(g)) keeps it, "25% of $2,400.00"; nobody else ever does.
+ */
+export function driverSafeStatement<T extends Pick<Statement, "lines">>(st: T, figures = false): T {
+  return figures ? st : { ...st, lines: st.lines.map((l) => ({ ...l, basis: driverBasis(l) })) };
 }
 
 export function payState(s: { status: string; paidAt: string | null; payrollSentAt: string | null; payrollReference?: string | null; payrollRejectedAt?: string | null }): PayState {
@@ -68,17 +71,17 @@ export function payState(s: { status: string; paidAt: string | null; payrollSent
  * The phone copy's revision (Payroll plan Phase 4): only what the phone shows (status, dates, how paid, the state it reads, the total), never the row's updatedAt, so a
  * payroll status check that only stamps when it asked re-uploads nothing.
  */
-export function phoneRev(s: { status: string; finalizedAt: Date | null; voidedAt: Date | null; paidAt: Date | null; paidMethod: string | null; payrollSentAt: Date | null; payrollReference: string | null; payrollRejectedAt: Date | null; total: { toString(): string } | null }): string {
+export function phoneRev(s: { status: string; finalizedAt: Date | null; voidedAt: Date | null; paidAt: Date | null; paidMethod: string | null; payrollSentAt: Date | null; payrollReference: string | null; payrollRejectedAt: Date | null; total: { toString(): string } | null }, figures = false): string {
   const iso = (d: Date | null) => (d ? d.toISOString() : "");
   const state = payState({ status: s.status, paidAt: s.paidAt ? s.paidAt.toISOString() : null, payrollSentAt: s.payrollSentAt ? s.payrollSentAt.toISOString() : null, payrollReference: s.payrollReference, payrollRejectedAt: s.payrollRejectedAt ? s.payrollRejectedAt.toISOString() : null });
-  return [s.status, state, iso(s.finalizedAt), iso(s.voidedAt), iso(s.paidAt), s.paidMethod ?? "", s.total == null ? "" : s.total.toString()].join("|");
+  return [s.status, state, iso(s.finalizedAt), iso(s.voidedAt), iso(s.paidAt), s.paidMethod ?? "", s.total == null ? "" : s.total.toString(), ...(figures ? ["figures"] : [])].join("|");
 }
 
 const day = (iso: string, zone: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: zone });
 
 /** A statement's lines in its own order. They add up to its total to the cent, or the statement is not sent. A delivery is dated in the workspace's own zone, as the PDF is. */
-export function payLines(st: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions">, tz: string = DEFAULT_TZ): PayLine[] {
-  const safe = driverSafeStatement(st);
+export function payLines(st: Pick<Statement, "lines" | "fuel" | "adjustments" | "deductions">, tz: string = DEFAULT_TZ, figures = false): PayLine[] {
+  const safe = driverSafeStatement(st, figures);
   return statementRows(safe).map((r): PayLine => {
     const detail =
       r.kind === "load"
@@ -116,6 +119,8 @@ export function toStatementRow(i: {
   pdfPath: string | null;
   rev: string;
   tz?: string;
+  /** The driver's statements carry the rated freight bill figures (settlements plan 3.4). */
+  figures?: boolean;
 }): DriverStatementRow {
   const state = payState(i.s);
   return {
@@ -127,7 +132,7 @@ export function toStatementRow(i: {
     period_start: i.s.start,
     period_end: i.s.end,
     total_cents: cents(i.s.statement.total),
-    lines: payLines(i.s.statement, i.tz),
+    lines: payLines(i.s.statement, i.tz, i.figures),
     finalized_at: i.s.finalizedAt,
     paid_on: state === "paid" && i.s.paidAt ? toCentralLocal(new Date(i.s.paidAt).getTime(), i.tz ?? DEFAULT_TZ).slice(0, 10) : null,
     paid_method: state === "paid" && i.s.paidMethod ? cut(paidMethodLabel(i.s.paidMethod), 40) : null,

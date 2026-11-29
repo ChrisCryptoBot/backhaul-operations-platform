@@ -16,6 +16,7 @@ import { allocateDriverCode } from "./driver-codes";
 import { canonicalTerminals, cleanTerminalName } from "./terminal-list";
 import { allowedFor } from "./scope";
 import { ledgerBalances } from "./deductions";
+import { resolvedWorkerType } from "./worker-type";
 import { workspaceTimezone } from "./zone";
 import { checkLeaseEnd, ESCROW_RETURN_DAYS, escrowDueBy } from "@/lib/lease-end";
 import { toCentralLocal } from "@/lib/zoned";
@@ -194,6 +195,22 @@ export async function setDriverActive(id: string, active: boolean, now = new Dat
     return null;
   });
   return refused ? { ok: false, error: refused } : { ok: true };
+}
+
+/**
+ * Whether a percent-paid contractor's statements carry the rated freight bill figures (settlements plan 3.4; 49 CFR 376.12(g)): what their loads were rated at, which no other driver is ever
+ * shown. The payroll office's (the caller checks payout), only for a contractor, audited.
+ */
+export async function setFreightFigures(id: string, on: boolean, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<ActResult> {
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) }, select: { name: true, freightFigures: true } });
+  if (!d) return { ok: false, error: "That driver does not exist." };
+  if (on && (await resolvedWorkerType(workspaceId, id)) !== "contractor") return { ok: false, error: `${d.name} is a company driver: what a load was rated at is shown only to a contractor paid a percent of it.` };
+  if (d.freightFigures === on) return { ok: true };
+  await prisma.$transaction(async (tx) => {
+    await tx.driver.update({ where: { id }, data: { freightFigures: on } });
+    await recordAudit({ entity: "fleet", action: "freight_figures_set", summary: `${d.name}: rated freight bill figures ${on ? "put on" : "taken off"} their statements`, before: { "Freight bill figures": d.freightFigures ? "On" : "Off" }, after: { "Freight bill figures": on ? "On" : "Off" }, at: now, workspaceId }, tx);
+  });
+  return { ok: true };
 }
 
 /** Enter or correct the day a driver's lease ended (the billing office's): only for a driver out of service. Audited; the date escrow is due back moves with it. */

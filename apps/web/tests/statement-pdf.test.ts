@@ -95,6 +95,30 @@ describe("the year to date (settlements plan 2.4)", () => {
   });
 });
 
+describe("the rated freight bill figures page (settlements plan 3.4)", () => {
+  const freight = [
+    { loadNumber: "DM-1", lane: "Dallas, TX → Austin, TX", deliveredAt: "2026-10-06T17:00:00Z", rateCents: 215000, fuelSurchargeCents: 25000, accessorials: [{ label: "Detention", cents: 15000 }], totalCents: 255000, share: "25% of $2,400.00", payCents: 60000 },
+    { loadNumber: "DM-2", lane: "Waco, TX → Tulsa, OK", deliveredAt: null, rateCents: 90000, fuelSurchargeCents: 0, accessorials: [], totalCents: 90000, share: "25% of $900.00", payCents: 22500 }
+  ];
+
+  test("each load with its rate, surcharge, accessorials and total, adding up, and the driver's share", () => {
+    const m = statementPdfModel({ ...base, freight, zone: "America/Chicago" });
+    expect(m.freight[0]).toEqual({ title: "DM-1, Dallas, TX → Austin, TX", detail: "Delivered Oct 6, 2026", rows: [{ label: "Rate", amount: 2150 }, { label: "Fuel surcharge", amount: 250 }, { label: "Detention", amount: 150 }, { label: "Total for the load", amount: 2550 }], share: "25% of $2,400.00", pay: 600 });
+    for (const f of m.freight) expect(f.rows.slice(0, -1).reduce((n, r) => n + r.amount, 0)).toBe(f.rows.at(-1)!.amount);
+    expect(statementPdfModel(base).freight).toEqual([]);
+  });
+
+  test("it is a page of its own, drawn and stamped; with none there is no such page", async () => {
+    const pages = async (d: StatementPdfData) => (await PDFDocument.load(await buildStatementPdf(d))).getPageCount();
+    expect(await pages({ ...base, freight })).toBe((await pages(base)) + 1);
+    const text = await drawnText(await buildStatementPdf({ ...base, status: "draft", freight }));
+    for (const bit of ["RATED FREIGHT BILL FIGURES", "Detention", "$150.00", "$2,550.00", "Your pay: 25% of $2,400.00", "$600.00"]) expect(text).toContain(bit);
+    expect(await drawnText(await buildStatementPdf(base))).not.toContain("RATED FREIGHT");
+    // Many loads run on to more pages rather than off this one.
+    expect(await pages({ ...base, freight: Array.from({ length: 40 }, () => freight[0]!) })).toBeGreaterThan((await pages(base)) + 3);
+  });
+});
+
 describe("what the statement PDF says", () => {
   test("every section with its total, the same bottom line and footnote as the statement page", () => {
     const m = statementPdfModel(base);

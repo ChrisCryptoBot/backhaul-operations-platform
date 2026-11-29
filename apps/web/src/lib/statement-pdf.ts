@@ -31,6 +31,12 @@ export type StatementYtd = {
   netCents: number;
 };
 
+/**
+ * The rated freight bill figures of one percent-paid load (settlements plan 3.4; 49 CFR 376.12(g)): what it was rated at, its fuel surcharge, and its accessorials by kind. Never the customer's
+ * name or a typed line's words, which the rule lets the carrier leave off.
+ */
+export type FreightFigures = { loadNumber: string | null; lane: string; deliveredAt: string | null; rateCents: number; fuelSurchargeCents: number; accessorials: Array<{ label: string; cents: number }>; totalCents: number; share: string; payCents: number };
+
 export type StatementPdfData = {
   number: string;
   status: "draft" | "final" | "void";
@@ -49,6 +55,8 @@ export type StatementPdfData = {
   ytd: StatementYtd | null;
   /** The workspace's own zone: the day a load was delivered is the fleet's day, not UTC's. */
   zone?: string;
+  /** The rated freight bill figures page: only for a percent-paid contractor whose statements carry it. */
+  freight?: FreightFigures[];
 };
 
 /** The year to date from frozen statement rows: each row's kind and signed amount in cents. Net is every row; the rest split it, so they always add back up to net. */
@@ -80,6 +88,8 @@ export type StatementPdfModel = {
   note: string;
   balances: Array<{ label: string; amount: number }>;
   ytd: Array<{ label: string; amount: number | null; count?: number }>;
+  /** One block per load: its heading and its figures, the last the load's total. */
+  freight: Array<{ title: string; detail: string | null; rows: Array<{ label: string; amount: number }>; share: string; pay: number }>;
 };
 
 const c2d = (c: number) => c / 100;
@@ -130,6 +140,18 @@ export function statementPdfModel(d: StatementPdfData): StatementPdfModel {
       { label: "Escrow held for the driver", amount: c2d(d.balances.escrowHeldCents) },
       { label: "Advances still owed", amount: c2d(d.balances.advanceOwedCents) }
     ],
+    freight: (d.freight ?? []).map((f) => ({
+      title: `${f.loadNumber ?? "Load"}, ${f.lane}`,
+      detail: f.deliveredAt ? `Delivered ${day(f.deliveredAt, d.zone ?? DEFAULT_TZ)}` : null,
+      rows: [
+        { label: "Rate", amount: c2d(f.rateCents) },
+        { label: "Fuel surcharge", amount: c2d(f.fuelSurchargeCents) },
+        ...f.accessorials.map((a) => ({ label: a.label, amount: c2d(a.cents) })),
+        { label: "Total for the load", amount: c2d(f.totalCents) }
+      ],
+      share: f.share,
+      pay: c2d(f.payCents)
+    })),
     ytd: y
       ? [
           { label: "Finalized statements", amount: null, count: y.statements },
@@ -298,6 +320,42 @@ export async function buildStatementPdf(d: StatementPdfData): Promise<Uint8Array
     ensure(20);
     text("No finalized statements in this calendar year yet.", M, 9, font, DIM);
     y -= 13;
+  }
+
+  // The rated freight bill figures, on a page of their own.
+  if (m.freight.length > 0) {
+    page = doc.addPage([PAGE_W, PAGE_H]);
+    stampOnPage();
+    y = PAGE_H - M;
+    text("RATED FREIGHT BILL FIGURES", M, 13, bold);
+    y -= 16;
+    for (const l of wrap("The figures each percent-paid load on this statement was rated at. Your percent is of the rate and the fuel surcharge. Customer names are left off.", font, 8, PAGE_W - 2 * M)) {
+      text(l, M, 8, font, DIM);
+      y -= 11;
+    }
+    y -= 8;
+    for (const f of m.freight) {
+      ensure(40 + f.rows.length * 13 + 16);
+      for (const l of wrap(f.title, bold, 10, PAGE_W - 2 * M)) {
+        text(l, M, 10, bold);
+        y -= 13;
+      }
+      if (f.detail) {
+        text(f.detail, M, 8, font, DIM);
+        y -= 12;
+      }
+      for (const [i, r] of f.rows.entries()) {
+        const total = i === f.rows.length - 1;
+        text(r.label, M + 10, 10, total ? bold : font);
+        right(usdText(r.amount), amountX, 10, total ? bold : font);
+        y -= 13;
+      }
+      text(`Your pay: ${f.share}`, M + 10, 10);
+      right(usdText(f.pay), amountX, 10);
+      y -= 13;
+      rule(y + 8);
+      y -= 10;
+    }
   }
 
   const pages = doc.getPages();

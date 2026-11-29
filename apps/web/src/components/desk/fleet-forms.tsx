@@ -6,7 +6,7 @@ import { TruckPicker } from "./truck-picker";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
-import { saveCostProfileAction, saveDriverAction, saveDriverTaxAction, saveTruckAction, setDriverActiveAction, setTruckArchivedAction } from "@/app/(desk)/actions";
+import { saveCostProfileAction, saveDriverAction, saveDriverTaxAction, saveTruckAction, setDriverActiveAction, setFreightFiguresAction, setTruckArchivedAction } from "@/app/(desk)/actions";
 import { CDL_CLASSES, DEFAULT_BURDEN_PERCENT, DEFAULT_CARRIER_CUT_PERCENT, FUEL_TYPES, PAY_KINDS, PROFILE_FIELDS, TRUCK_TYPES, canonicalTruckType, industryValues, previewOf, profileField, profileSummary, profileWarnings, readChoices, truckMpg, typicalBands, validateDriver, validateDriverTax, validateProfile, validateTruck, type DriverTaxValues, type DriverValues, type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type ProfileValues, type TruckValues } from "@/lib/fleet-forms";
 import { pickMake, pickModel, specFill, truckMakes, truckModels, truckYears, withCurrent } from "@/lib/truck-specs";
 import { RATE_CON_BASIS } from "@/lib/pay";
@@ -392,6 +392,37 @@ export function AddDriver({ use, defaultArrangement = "company" }: { use?: UnitU
         Add a driver{countText(use)}
       </button>
       <DriverDialog open={open} onClose={() => setOpen(false)} defaultArrangement={defaultArrangement} />
+    </>
+  );
+}
+
+/** The switch on the payroll and tax card: a percent-paid contractor's statements carry what their loads were rated at (49 CFR 376.12(g)). */
+export function FreightFiguresSwitch({ driverId, on, canEdit }: { driverId: string; on: boolean; canEdit: boolean }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [pending, start] = React.useTransition();
+  return (
+    <>
+      {on ? "On their statements" : <span className="dim">Not on their statements</span>}
+      {canEdit ? (
+        <>
+          {" "}
+          <button
+            type="button"
+            className="tl-btn ghost sm"
+            disabled={pending}
+            title="Each percent-paid load's rate, fuel surcharge and accessorials, on the PDF and on their phone. Customer names are left off."
+            onClick={() =>
+              start(async () => {
+                const out = await setFreightFiguresAction(driverId, !on);
+                toast(out.ok ? { text: on ? "Freight bill figures taken off their statements." : "Freight bill figures put on their statements.", tone: "ok" } : { text: out.error, tone: "bad" });
+                if (out.ok) router.refresh();
+              })
+            }>
+            {on ? "Turn off" : "Turn on"}
+          </button>
+        </>
+      ) : null}
     </>
   );
 }

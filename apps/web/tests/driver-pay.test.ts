@@ -24,6 +24,11 @@ describe("a statement for the phone", () => {
     expect(row.lines.reduce((n, l) => n + l.amount_cents, 0)).toBe(25750);
     expect(row.lines[0]).toEqual({ kind: "load", label: "DM-1, Dallas, TX to Reno, NV", detail: "Delivered Nov 10 · $0.65 a mile × 400 mi", amount_cents: 26000, load_number: "DM-1" });
     expect(row.lines[1]!.detail).toBe(`Delivered Nov 10 · ${SHARE_OF_LOAD}`);
+    // Settlements plan 3.4: with the figures on, and only then, the percent keeps the total it is of.
+    const fig = toStatementRow({ orgId: "o", driverSub: "u", s, pdfPath: null, rev: "r", figures: true });
+    expect(fig.lines[1]!.detail).toBe("Delivered Nov 10 · 25% of $1,150.00");
+    expect(() => assertStatementSafe(fig, [1150])).toThrow("carries what the load pays");
+    expect(() => assertStatementSafe(fig, [])).not.toThrow();
     // Settlements plan 2.4: the day is the fleet's own. 10 p.m. Central on Nov 8 is Nov 9 in UTC; a fuel purchase's day is a calendar date and never moves.
     const late = payLines({ lines: [line({ deliveredAt: "2026-11-09T04:00:00Z" })], fuel: [{ id: "f", on: "2026-11-09", location: null, gallons: null, pricePerGallon: null, discount: null, amount: 1, loadNumber: null }], adjustments: [], deductions: [] }, "America/Chicago");
     expect(late.map((l) => l.detail)).toEqual([expect.stringContaining("Delivered Nov 8 "), "Nov 9"]);

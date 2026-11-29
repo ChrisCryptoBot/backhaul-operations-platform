@@ -42,6 +42,9 @@ describe("the phone's state and revision (Q9, P-15)", () => {
     // A status check stamping payrollCheckedAt (or anything else unseen) changes nothing here.
     expect(phoneRev({ ...s })).toBe(phoneRev({ ...s }));
     expect(phoneRev({ ...s, paidAt: ago(1), paidMethod: "payroll" })).not.toBe(phoneRev(s));
+    // Settlements plan 3.4: turning the freight bill figures on or off re-sends what is already there.
+    expect(phoneRev(s, true)).not.toBe(phoneRev(s));
+    expect(phoneRev(s, false)).toBe(phoneRev(s));
     expect(phoneRev({ ...s, payrollSentAt: null, payrollReference: null, payrollRejectedAt: ago(2) })).not.toBe(phoneRev(s));
   });
   test("the phone project's table accepts every state the desk writes (bridge migration 20261127000000)", () => {

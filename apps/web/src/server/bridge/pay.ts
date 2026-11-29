@@ -5,6 +5,7 @@ import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { advanceLabel } from "@/lib/deductions";
 import { assertStatementSafe, driverSafeStatement, payPlan, phoneRev, toBalanceRow, toStatementRow, type DriverBalanceRow } from "@/lib/driver-pay";
 import { deskFileFolder } from "@/lib/load-documents";
+import { rateConTotal } from "@/lib/pay";
 import { loadSecrets } from "@/lib/secret-text";
 import { linePay } from "@/lib/settlement";
 import { milesGapSummary } from "@/lib/pay-arrangement";
@@ -40,13 +41,17 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
   const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { bridgeOrgId: true } });
   if (!ws?.bridgeOrgId) return out;
   const orgId = ws.bridgeOrgId;
-  const drivers = await prisma.driver.findMany({ where: { workspaceId, phoneUserId: { not: null } }, select: { id: true, phoneUserId: true } });
+  const drivers = await prisma.driver.findMany({ where: { workspaceId, phoneUserId: { not: null } }, select: { id: true, phoneUserId: true, freightFigures: true } });
+  const figuresOn = new Set(drivers.filter((d) => d.freightFigures).map((d) => d.id));
   const subOf = new Map(drivers.map((d) => [d.id, d.phoneUserId!]));
   const since = new Date(now.getTime() - STATEMENT_DAYS * 86_400_000);
-  const settled = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: drivers.map((d) => d.id) }, status: { in: ["final", "void"] }, finalizedAt: { gte: since } }, select: { id: true, driverId: true, status: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, payrollSentAt: true, payrollReference: true, payrollRejectedAt: true, total: true } });
+  const settled = await prisma.settlement.findMany({ where: { workspaceId, driverId: { in: drivers.map((d) => d.id) }, status: { in: ["final", "void"] }, finalizedAt: { gte: since } }, select: { id: true, driverId: true, status: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, payrollSentAt: true, payrollReference: true, payrollRejectedAt: true, total: true, workerType: true } });
+  // The rated freight bill figures go only on a contractor's statement, of a driver the billing office turned them on for (settlements plan 3.4). Turning it on or off re-sends what is there.
+  const typesNow = await resolvedWorkerTypes(workspaceId, settled.filter((s) => !s.workerType && figuresOn.has(s.driverId)).map((s) => s.driverId));
+  const figuresFor = new Map(settled.map((s) => [s.id, figuresOn.has(s.driverId) && (s.workerType ?? typesNow.get(s.driverId)) === "contractor"]));
 
   const plan = payPlan({
-    statements: settled.map((s) => ({ driverSub: subOf.get(s.driverId)!, id: s.id, rev: `${SHAPE}:${createHash("sha256").update(phoneRev(s)).digest("hex").slice(0, 24)}` })),
+    statements: settled.map((s) => ({ driverSub: subOf.get(s.driverId)!, id: s.id, rev: `${SHAPE}:${createHash("sha256").update(phoneRev(s, figuresFor.get(s.id))).digest("hex").slice(0, 24)}` })),
     thereStatements: await transport.driverStatementRows(orgId),
     balances: await balanceRows(orgId, workspaceId, drivers, now),
     thereBalances: await transport.driverBalanceRows(orgId)
@@ -65,10 +70,12 @@ export async function mirrorDriverPay(transport: BridgeTransport, opts: { worksp
       const data = await statementPdfData(w.id, workspaceId, null, now);
       if (!s || !data || s.status === "draft") continue;
       const loads = await prisma.load.findMany({ where: { workspaceId, id: { in: s.statement.lines.map((l) => l.loadId) } }, select: { quotedRevenue: true, actualRevenue: true, fuelSurcharge: true, tonuRevenue: true, layoverPay: true, invoicedAmount: true } });
-      const secrets = loads.flatMap((l) => loadSecrets(l));
-      const pdf = await buildStatementPdf({ ...data, voidReason: null, statement: driverSafeStatement(data.statement) });
+      const figures = figuresFor.get(w.id) ?? false;
+      // With the figures on, the total a percent is taken of is the driver's to see; what else the load pays never is.
+      const secrets = loads.flatMap((l) => loadSecrets(l).filter((n) => !figures || n !== rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge))));
+      const pdf = await buildStatementPdf({ ...data, freight: figures ? data.freight : undefined, voidReason: null, statement: driverSafeStatement(data.statement, figures) });
       const path = `${deskFileFolder(orgId, w.driverSub)}st-${w.id}-${createHash("sha256").update(pdf).digest("hex").slice(0, 10)}.pdf`;
-      const row = toStatementRow({ orgId, driverSub: w.driverSub, s, pdfPath: path, rev: w.rev, tz });
+      const row = toStatementRow({ orgId, driverSub: w.driverSub, s, pdfPath: path, rev: w.rev, tz, figures });
       assertStatementSafe(row, secrets);
       await transport.uploadDeskFile(path, pdf, "application/pdf");
       await transport.upsertDriverStatement(row);
