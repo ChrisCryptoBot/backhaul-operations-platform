@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/marketVerdict.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/marketVerdict.ts @ ea3fa137. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Market Variance verdict — layers market position on top of the break-even / route-minimum floor.
  *

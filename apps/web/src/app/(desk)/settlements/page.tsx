@@ -18,6 +18,8 @@ import { can, whoCan } from "@/lib/roles";
 import { periodPresets } from "@/lib/settlement";
 import { checkAccess, requirePage } from "@/server/tl/access";
 import { NoPayOwed } from "@/components/desk/no-pay-owed";
+import { AnswerQuestion } from "@/components/desk/statement-questions";
+import { openQuestions } from "@/server/tl/statement-questions";
 import { payItems } from "@/server/tl/pay-decisions";
 import { receiptQueue } from "@/server/tl/receipts";
 import { countSettlements, listSettlements, settlementCounts, STATEMENTS_PAGE, unsettledByDriver } from "@/server/tl/settlement";
@@ -43,6 +45,15 @@ const STATEMENTS: Column[] = [
   { key: "loads", label: "Loads", align: "num", priority: 2 },
   { key: "total", label: "Total", align: "num" },
   { key: "when", label: "When", max: 250 }
+];
+
+const QUESTIONS: Column[] = [
+  { key: "driver", label: "Driver", sticky: true, width: 170 },
+  { key: "statement", label: "Statement", width: 100, priority: 2 },
+  { key: "line", label: "Line", max: 220 },
+  { key: "asked", label: "They asked", max: 300 },
+  { key: "when", label: "When", priority: 2 },
+  { key: "act", label: "", align: "num" }
 ];
 
 const DECIDE: Column[] = [
@@ -96,6 +107,8 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
     listSettlements(undefined, { status: "void", terminal, skip: (voidPage - 1) * STATEMENTS_PAGE, take: STATEMENTS_PAGE })
   ]);
   const items = await payItems(currentWorkspaceId(), { terminal });
+  // Settlements plan Phase 6: drivers' questions about their statement lines, oldest first. A caution, never a hold on paying.
+  const questions = await openQuestions(undefined, terminal);
   const decidePage = Math.min(asPage(searchParams?.decide), Math.max(1, Math.ceil(items.length / DECIDE_PAGE)));
   // "Last week" and "this month" are the workspace's own calendar, not the browser's.
   const presets = periodPresets(Date.now(), await workspaceTimezone(currentWorkspaceId()));
@@ -212,6 +225,42 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
       </div>
 
       <ReceiptQueue waiting={receipts.waiting} decided={receipts.decided} canDecide={canBill} />
+
+      {questions.total > 0 ? (
+        <Card title={`Questions from drivers · ${questions.total}`}>
+          <DataTable
+            id="settle-questions"
+            label="Questions from drivers"
+            columns={QUESTIONS}
+            rows={questions.rows.map((q) => ({
+              id: q.id,
+              search: [q.driverName, q.statementNumber, q.lineLabel, q.note].join(" "),
+              cells: {
+                driver: (
+                  <>
+                    <Link href={`/drivers/${q.driverId}`}>{q.driverName}</Link>
+                    <span className="sub fold-2">
+                      <Link href={`/settlements/${q.settlementId}`}>{q.statementNumber}</Link> · {shortDate(q.askedAt)}
+                    </span>
+                  </>
+                ),
+                statement: <Link href={`/settlements/${q.settlementId}`}>{q.statementNumber}</Link>,
+                line: (
+                  <>
+                    <span className="cut" title={q.lineLabel}>{q.lineLabel}</span>
+                    {q.lineCents != null ? <span className="sub">{usd(q.lineCents / 100, 2)}</span> : null}
+                  </>
+                ),
+                asked: <span className="cut" title={q.note}>{q.note}</span>,
+                when: shortDate(q.askedAt),
+                act: canBill ? <AnswerQuestion id={q.id} driverName={q.driverName} statementNumber={q.statementNumber} lineLabel={q.lineLabel} lineCents={q.lineCents} note={q.note} /> : null
+              }
+            }))}
+          />
+          {questions.total > questions.rows.length ? <p className="tl-note">The oldest {questions.rows.length} of {questions.total} are listed.</p> : null}
+          <p className="tl-note">Asked from the driver&apos;s Wallet. The answer goes back to their phone. An open question never holds the statement&apos;s payout.</p>
+        </Card>
+      ) : null}
 
       <Card title={`Delivered and not yet settled · ${unsettled.length}`} action={canBill && unsettled.length > 0 ? <StartAllStatements presets={presets} /> : undefined}>
         <DataTable

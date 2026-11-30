@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/evaluateLoad.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/evaluateLoad.ts @ ea3fa137. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * The Calculate screen's math in one pure function — the screen, the math parity test and the formula-map
  * generator (scripts/formula-map) all call this, so the numbers an outside verifier checks are the numbers

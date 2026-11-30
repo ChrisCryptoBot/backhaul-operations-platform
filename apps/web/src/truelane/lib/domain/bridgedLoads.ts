@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/domain/bridgedLoads.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/domain/bridgedLoads.ts @ ea3fa137. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Bridged loads are the carrier's, not the driver's (Wallet + Bridge plan, Phase 2 step 1). A load the carrier's desk sent through the bridge carries `external_dispatch_id` (v27,
  * local-only). Its pay, costs and misses belong to the carrier's books: they never enter the driver's own P&L (Analytics, the Wallet), their taxes (Tax info, the tax CSV) or their

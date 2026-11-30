@@ -1,3 +1,4 @@
+import { statementsWithOpenQuestions } from "@/server/tl/statement-questions";
 import { terminalFilter, type Terminals } from "@/lib/scope";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -44,6 +45,8 @@ export type PayrollRow = {
   reference: string | null;
   /** A check number or transfer reference it was marked paid with outside payroll (settlements plan 5.4). */
   paidReference: string | null;
+  /** The driver asked about a line and nobody has answered yet (settlements plan Phase 6): a caution, never a hold. */
+  questionOpen: boolean;
   payrollState: PayrollState;
   parts: { wages: number; reimbursements: number; other: number } | null;
   /** When the payroll company's run cleared, and how the statement was paid ("payroll" when its event said so). */
@@ -159,6 +162,8 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
   ]);
   // The worker type each statement was frozen as at finalize (Payroll plan Phase 2); only a statement from before that column falls back to the driver's now.
   const workerTypes = await resolvedWorkerTypes(workspaceId, rows.filter((s) => !s.workerType).map((s) => s.driverId));
+  // Settlements plan Phase 6: statements a driver asked about and nobody answered yet. Said on the row; never holds the send or the payment (Q-D).
+  const asked = await statementsWithOpenQuestions(workspaceId, rows.map((s) => s.id));
   const list: PayrollRow[] = rows.map((s) => {
     const pState = payrollStateOf(s, now);
     const hasRows = s.lineRows.length > 0;
@@ -177,6 +182,7 @@ export async function listPayroll(opts: PayrollQuery = {}, workspaceId = current
       sentAt: s.payrollSentAt,
       reference: isPayrollInternalRef(s.payrollReference) ? null : s.payrollReference,
       paidReference: s.paidReference,
+      questionOpen: asked.has(s.id),
       payrollState: pState,
       parts: partsRaw ? { wages: partsRaw.wagesCents / 100, reimbursements: partsRaw.reimbursementCents / 100, other: partsRaw.otherCents / 100 } : null,
       paidAt: s.paidAt,

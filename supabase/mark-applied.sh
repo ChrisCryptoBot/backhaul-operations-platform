@@ -99,6 +99,7 @@ for m in \
   20270120000000_negative_statement \
   20270121000000_lessor_escrow \
   20270122000000_settlement_road \
-  20270123000000_settlement_scale; do
+  20270123000000_settlement_scale \
+  20270124000000_statement_questions; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

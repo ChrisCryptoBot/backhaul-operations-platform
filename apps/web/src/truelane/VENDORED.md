@@ -1,6 +1,6 @@
 # Vendored TrueLane domain code
 
-Source: TrueLane checkout at commit `fa1d815b0f9a23f46763f32a0c01de8b2c6c0fc8`.
+Source: TrueLane checkout at commit `ea3fa1372d6ab37a8ba1cf9c617d557027078ca7`.
 Refresh with `node scripts/vendor-truelane.mjs` (set `TRUELANE_ROOT` if the checkout is elsewhere), then run `npm test`.
 These are the same modules the phone uses for the break-even floor, the verdict, market variance, load economics, invoices and analytics.
 The golden tests in `tests/truelane-domain.test.ts` pin the figures on the TrueLane site ($650 over 545 mi = $1.19/mi, over 308 mi = $2.11/mi).

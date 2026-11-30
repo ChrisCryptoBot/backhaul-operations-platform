@@ -85,7 +85,16 @@ export default async function PayrollPage({ searchParams }: { searchParams?: Par
           <span className="sub fold-2">{periodText(r.periodStart.toISOString().slice(0, 10), r.periodEnd.toISOString().slice(0, 10))}</span>
         </>
       ),
-      driver: <Link href={`/drivers/${r.driverId}`}>{r.driverName}</Link>,
+      driver: (
+        <>
+          <Link href={`/drivers/${r.driverId}`}>{r.driverName}</Link>
+          {r.questionOpen ? (
+            <Link href={`/settlements/${r.id}`} className="sub tone-warn" title="The driver asked about a line of this statement. Paying it is not held.">
+              Driver question open
+            </Link>
+          ) : null}
+        </>
+      ),
       period: periodText(r.periodStart.toISOString().slice(0, 10), r.periodEnd.toISOString().slice(0, 10)),
       total:
         r.parts && (r.parts.reimbursements !== 0 || r.parts.other !== 0) ? (

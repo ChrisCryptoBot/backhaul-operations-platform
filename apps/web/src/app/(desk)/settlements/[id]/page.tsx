@@ -6,7 +6,7 @@ import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { DeductionLedger, EscrowLedger, FuelLedger, NetPay } from "@/components/desk/statement-fuel";
 import { PrintButton } from "@/components/desk/kpi/print-button";
 import { AllowWithoutTin, MarkSettlementPaid, PayrollStatusModal, SettlementEditor, VoidStatement } from "@/components/desk/settlement-forms";
-import { PageHead } from "@/components/desk/ui";
+import { Card, PageHead } from "@/components/desk/ui";
 import { dateTime, dayYear, shortDate, usd } from "@/lib/desk-format";
 import { paidMethodLabel } from "@/lib/pay-method";
 import { can, whoCan } from "@/lib/roles";
@@ -19,6 +19,8 @@ import { statementBalances } from "@/server/tl/statement-pdf";
 import { currentTerminal } from "@/server/tl/terminal";
 import { tinBlockText, tinBlocks } from "@/server/tl/tin-block";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { questionsOf } from "@/server/tl/statement-questions";
+import { AnswerQuestion } from "@/components/desk/statement-questions";
 
 export const dynamic = "force-dynamic";
 
@@ -96,6 +98,9 @@ export default async function StatementPage({ params }: { params: { id: string }
     );
   }
 
+  // Settlements plan Phase 6: what the driver asked about this statement's lines, and the answers.
+  const questions = await questionsOf(s.id, undefined, terminal);
+  const open = questions.filter((q) => !q.answeredAt).length;
   const pState = payrollStateOf({ paidAt: s.paidAt, payrollSentAt: s.payrollSentAt, payrollReference: s.payrollReference });
   const externalRef = s.payrollReference && !isPayrollInternalRef(s.payrollReference) ? s.payrollReference : null;
   const paidOut = pState !== "none";
@@ -171,6 +176,31 @@ export default async function StatementPage({ params }: { params: { id: string }
         <p className="tl-note no-print">
           Allowed to be paid with no TIN on file by {s.tinOverride.by ?? "an admin"}, {dayYear(s.tinOverride.at)}: {s.tinOverride.reason}. Backup withholding applies.
         </p>
+      ) : null}
+      {questions.length > 0 ? (
+        <Card title={`Questions from ${s.driver.name} · ${questions.length}`} className="no-print st-asked">
+          {open > 0 ? <p className="tl-note warn">{open === 1 ? "A question is" : `${open} questions are`} waiting for an answer. Paying this statement is not held by it.</p> : null}
+          {questions.map((q) => (
+            <dl key={q.id} className="st-question">
+              <dt>{q.lineLabel}{q.lineCents != null ? ` · ${usd(q.lineCents / 100, 2)}` : ""}</dt>
+              <dd>
+                <b>Asked {dayYear(q.askedAt)}:</b> {q.note}
+              </dd>
+              <dt />
+              <dd>
+                {q.answer ? (
+                  <>
+                    <b>Answered {q.answeredAt ? dayYear(q.answeredAt) : ""}{q.answeredBy ? ` by ${q.answeredBy}` : ""}:</b> {q.answer}
+                  </>
+                ) : canBill ? (
+                  <AnswerQuestion id={q.id} driverName={s.driver.name} statementNumber={s.number} lineLabel={q.lineLabel} lineCents={q.lineCents} note={q.note} />
+                ) : (
+                  <span className="dim">Not answered yet.</span>
+                )}
+              </dd>
+            </dl>
+          ))}
+        </Card>
       ) : null}
       <article className="rp">
         <DocHead

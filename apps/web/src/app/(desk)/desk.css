@@ -554,6 +554,9 @@ a.al:hover { background: var(--db-bg-elev-1); }
 .rp h2 { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: #5d534b; margin: 26px 0 8px; padding-bottom: 4px; border-bottom: 1px solid #d6c8b6; font-family: var(--db-font-sans); font-weight: 700; }
 .rp p { margin: 4px 0; color: #3a322b; }
 .rp .rp-meta { color: #5d534b; font-size: 12px; }
+/* A load number on the sheet opens its drawer (settlements plan 5.2): the sheet's own ink, underlined, never the desk's dark-theme link colour; on paper, plain text. */
+.rp .rp-link { color: #1b1712; text-decoration: underline; text-decoration-color: #b9a58e; text-underline-offset: 2px; }
+@media print { .rp .rp-link { text-decoration: none; } }
 .rp .rp-pre { white-space: pre-line; }
 .ap-share { width: 110px; text-align: right; }
 .rp table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -1329,6 +1332,12 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .st-covers { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 /* Settlements plan 5.1: what "Start statements for a period" started and skipped, a scrolling list in its dialog. */
 .st-started { margin: 4px 0 0 18px; max-height: 220px; overflow: auto; }
+/* Settlements plan Phase 6: what a driver asked about, above the answer box, and the questions on a statement. */
+.st-question { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 12px; }
+.st-question dt { color: var(--db-fg-dim); }
+.st-question dd { margin: 0; white-space: pre-wrap; }
+.st-asked { margin-bottom: 16px; }
+.st-foot-err { margin-right: auto; }
 .st-covers label { display: inline-flex; align-items: center; gap: 6px; }
 .st-ded-release { margin-top: 12px; }
 .st-ded-confirm { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }

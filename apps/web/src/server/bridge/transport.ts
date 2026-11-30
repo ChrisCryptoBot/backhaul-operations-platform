@@ -81,7 +81,30 @@ export interface BridgeTransport {
   /** What the phone is told now, for receipts sent since `since`. */
   receiptStates(orgId: string, since: Date): Promise<Pick<BridgeReceiptRow, "id" | "state" | "reason" | "statement_number">[]>;
   patchReceipt(orgId: string, id: string, changes: Record<string, unknown>): Promise<void>;
+  /** Settlements plan Phase 6: this fleet's statement questions the desk has not taken, oldest first. */
+  questionsToTake(orgId: string, limit: number): Promise<BridgeQuestionRow[]>;
+  /** Mark a question taken, or write its answer back. */
+  patchQuestion(orgId: string, id: string, changes: Record<string, unknown>): Promise<void>;
 }
+
+/** A row of `bridge.statement_questions` (the phone project's supabase/migrations/20261129000100_bridge_statement_questions.sql), as the desk reads it. */
+export type BridgeQuestionRow = {
+  id: string;
+  org_id: string;
+  driver_sub: string;
+  client_id: string;
+  statement_id: string | null;
+  desk_statement_id: string;
+  statement_number: string;
+  line_index: number;
+  line_label: string;
+  line_cents: number | null;
+  note: string;
+  created_at: string;
+  taken_at: string | null;
+  answer: string | null;
+  answered_at: string | null;
+};
 
 export type StatementThere = { id: string; driver_sub: string; desk_statement_id: string; desk_rev: string; pdf_path: string | null };
 
@@ -124,6 +147,7 @@ export function supabaseTransport(cfg: BridgeConfig, fetchImpl: typeof fetch = f
   const statements = `${cfg.url}/rest/v1/driver_statements`;
   const balances = `${cfg.url}/rest/v1/driver_balances`;
   const receipts = `${cfg.url}/rest/v1/driver_receipts`;
+  const questions = `${cfg.url}/rest/v1/statement_questions`;
   const inList = (ids: string[]) => `(${ids.map(plain).join(",")})`;
   const LINK_COLUMNS = "id,org_id,desk_driver_id,driver_role,claimed_by,claimed_at,revoked_at,ended_by";
   const headers = (write: boolean): Record<string, string> => ({
@@ -336,6 +360,14 @@ export function supabaseTransport(cfg: BridgeConfig, fetchImpl: typeof fetch = f
     },
     async patchReceipt(orgId, id, changes) {
       await call(`${receipts}?org_id=eq.${plain(orgId)}&id=eq.${plain(id)}`, { method: "PATCH", headers: { ...headers(true), Prefer: "return=minimal" }, body: JSON.stringify(changes) });
+    },
+    async questionsToTake(orgId, limit) {
+      const q = `?org_id=eq.${plain(orgId)}&taken_at=is.null&order=created_at.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
+      const out = await call(questions + q, { method: "GET", headers: headers(false) });
+      return Array.isArray(out) ? (out as BridgeQuestionRow[]) : [];
+    },
+    async patchQuestion(orgId, id, changes) {
+      await call(`${questions}?org_id=eq.${plain(orgId)}&id=eq.${plain(id)}`, { method: "PATCH", headers: { ...headers(true), Prefer: "return=minimal" }, body: JSON.stringify(changes) });
     }
   };
 }
@@ -365,6 +397,7 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
   const statementTable: (DriverStatementRow & { id: string })[] = [];
   const balanceTable: (DriverBalanceRow & { as_of: string })[] = [];
   const receiptTable: BridgeReceiptRow[] = [];
+  const questionTable: BridgeQuestionRow[] = [];
   const stopEvents: StopEventRow[] = [];
   let statusWrites = 0;
   const transport: BridgeTransport & {
@@ -377,6 +410,10 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
     balances: (DriverBalanceRow & { as_of: string })[];
     /** bridge.driver_receipts: a phone puts its photo in `files` and its row here. */
     receipts: BridgeReceiptRow[];
+    /** bridge.statement_questions (settlements plan Phase 6). */
+    questions: BridgeQuestionRow[];
+    /** The phone asks about a line the way bridge.ask_about_statement_line does: only on its own statement there, about a line on it; a repeat client id is the same question. */
+    phoneAsks: (i: { driverSub: string; clientId: string; statementId: string; line: number; note: string; at?: Date }) => BridgeQuestionRow | "statement_not_found" | "line_not_found";
     statusWrites: () => number;
     table: BridgeRow[];
     links: MemLink[];
@@ -402,6 +439,27 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
     statements: statementTable,
     balances: balanceTable,
     receipts: receiptTable,
+    questions: questionTable,
+    phoneAsks(i) {
+      const same = questionTable.find((q) => q.driver_sub === i.driverSub && q.client_id === i.clientId);
+      if (same) return same;
+      const st = statementTable.find((s) => s.id === i.statementId && s.driver_sub === i.driverSub);
+      if (!st) return "statement_not_found";
+      const line = st.lines[i.line];
+      if (!line) return "line_not_found";
+      const row: BridgeQuestionRow = { id: `q-${++n}`, org_id: st.org_id, driver_sub: i.driverSub, client_id: i.clientId, statement_id: st.id, desk_statement_id: st.desk_statement_id, statement_number: st.number, line_index: i.line, line_label: line.label, line_cents: line.amount_cents, note: i.note.trim(), created_at: (i.at ?? new Date()).toISOString(), taken_at: null, answer: null, answered_at: null };
+      questionTable.push(row);
+      return row;
+    },
+    async questionsToTake(orgId, limit) {
+      guard();
+      return questionTable.filter((q) => q.org_id === orgId && !q.taken_at).slice(0, limit).map((q) => ({ ...q }));
+    },
+    async patchQuestion(orgId, id, changes) {
+      guard();
+      const i = questionTable.findIndex((q) => q.org_id === orgId && q.id === id);
+      if (i >= 0) questionTable[i] = { ...questionTable[i]!, ...changes } as BridgeQuestionRow;
+    },
     async receiptsToTake(orgId, limit) {
       guard();
       return receiptTable.filter((r) => r.org_id === orgId && !r.taken_at).slice(0, limit).map((r) => ({ ...r }));

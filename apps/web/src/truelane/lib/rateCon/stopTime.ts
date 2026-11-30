@@ -1,4 +1,4 @@
-// VENDORED from TrueLane lib/rateCon/stopTime.ts @ fa1d815b. Do not edit; run scripts/vendor-truelane.mjs.
+// VENDORED from TrueLane lib/rateCon/stopTime.ts @ ea3fa137. Do not edit; run scripts/vendor-truelane.mjs.
 /**
  * Appointment times in the STOP's timezone. Pure (Intl only, no native code).
  *

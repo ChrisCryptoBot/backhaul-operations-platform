@@ -147,6 +147,7 @@ model Workspace {
   factoringBatches      FactoringBatch[]
   invoicePayments       InvoicePayment[]
   loadClaims            LoadClaim[]
+  statementQuestions    StatementQuestion[]
 
   @@map("workspaces")
 }
@@ -612,20 +613,21 @@ model Driver {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  workspace       Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  assignedVehicle Vehicle?               @relation(fields: [assignedVehicleId], references: [id], onDelete: SetNull)
-  assignments     Assignment[]
-  thread          Thread?
-  settlements     Settlement[]
-  schedule        DriverSchedule?
-  deductions      DriverDeduction[]
-  advances        DriverAdvance[]
-  ledger          DriverLedgerEntry[]
-  interestClaims  EscrowInterestClaim[]
-  payDecisions    DriverPayDecision[]
-  receipts        DriverReceipt[]
-  timeOff         DriverShiftException[]
-  linkInvites     DriverLinkInvite[]
+  workspace          Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  assignedVehicle    Vehicle?               @relation(fields: [assignedVehicleId], references: [id], onDelete: SetNull)
+  assignments        Assignment[]
+  thread             Thread?
+  settlements        Settlement[]
+  schedule           DriverSchedule?
+  deductions         DriverDeduction[]
+  advances           DriverAdvance[]
+  ledger             DriverLedgerEntry[]
+  interestClaims     EscrowInterestClaim[]
+  payDecisions       DriverPayDecision[]
+  receipts           DriverReceipt[]
+  timeOff            DriverShiftException[]
+  linkInvites        DriverLinkInvite[]
+  statementQuestions StatementQuestion[]
 
   @@unique([workspaceId, phoneUserId])
   @@unique([workspaceId, code])
@@ -898,6 +900,7 @@ model Settlement {
   ledger              DriverLedgerEntry[]
   interestClaims      EscrowInterestClaim[]
   receipts            DriverReceipt[]
+  questions           StatementQuestion[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
@@ -2545,4 +2548,32 @@ model LoadClaim {
   @@index([workspaceId, loadId])
   @@index([workspaceId, status, ackBy])
   @@map("load_claims")
+}
+
+/// Settlements plan Phase 6: a driver's question about one line of their pay statement, sent from the phone. Only the billing office sees it; an answer goes back to the phone. It never holds
+/// the payout (Q-D). `bridgeId` is the bridge row's id, so a question is taken once.
+model StatementQuestion {
+  id           String    @id @default(cuid())
+  workspaceId  String    @map("workspace_id")
+  settlementId String    @map("settlement_id")
+  driverId     String    @map("driver_id")
+  bridgeId     String    @unique @map("bridge_id")
+  lineLabel    String    @map("line_label")
+  lineCents    Int?      @map("line_cents")
+  note         String
+  askedAt      DateTime  @map("asked_at")
+  answer       String?
+  answeredAt   DateTime? @map("answered_at")
+  answeredBy   String?   @map("answered_by")
+  /// When the answer reached the bridge; null while it is still to be sent.
+  answerSentAt DateTime? @map("answer_sent_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  workspace  Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  driver     Driver     @relation(fields: [driverId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, answeredAt])
+  @@index([settlementId])
+  @@map("statement_questions")
 }

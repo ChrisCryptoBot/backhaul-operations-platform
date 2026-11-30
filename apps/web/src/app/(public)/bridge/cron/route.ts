@@ -7,6 +7,7 @@ import { pullStopEvents } from "@/server/bridge/stops";
 import { mirrorLoadDocuments } from "@/server/bridge/documents";
 import { mirrorDriverPay } from "@/server/bridge/pay";
 import { syncDriverReceipts } from "@/server/bridge/receipts";
+import { syncStatementQuestions } from "@/server/bridge/statement-questions";
 import { supabaseTransport } from "@/server/bridge/transport";
 import { fleetsWithLinksToPull, pullDriverLinks } from "@/server/bridge/links";
 
@@ -57,7 +58,7 @@ async function run(given: string) {
     }
   }
   const fleets = await prisma.workspace.findMany({ where: { bridgeOrgId: { not: null } }, select: { id: true } });
-  const out = { fleets: fleets.length, delivered: 0, failed: 0, retrying: 0, read: 0, applied: 0, flagged: 0, stopEvents: 0, messages: 0, purged: 0, clocks: 0, documents: 0, pay: 0, receipts: 0, ...links };
+  const out = { fleets: fleets.length, delivered: 0, failed: 0, retrying: 0, read: 0, applied: 0, flagged: 0, stopEvents: 0, messages: 0, purged: 0, clocks: 0, documents: 0, pay: 0, receipts: 0, questions: 0, ...links };
   for (const f of fleets) {
     // One fleet failing (the link down, a bad row) never stops the others.
     try {
@@ -94,6 +95,9 @@ async function run(given: string) {
       const slips = await syncDriverReceipts(transport, { workspaceId: f.id });
       out.receipts += slips.taken + slips.told;
       out.retrying += slips.waiting;
+      // Settlements plan Phase 6: drivers' questions about their statement lines in, and the answers back out.
+      const asked = await syncStatementQuestions(transport, { workspaceId: f.id });
+      out.questions += asked.taken + asked.answered;
     } catch {
       out.retrying += 1;
     }

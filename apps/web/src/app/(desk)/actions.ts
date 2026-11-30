@@ -131,6 +131,7 @@ import { cancelFactoringBatch, retryFactoringBatch, sendFactoringBatch, type Bat
 import { importFactorStatus, type ImportResult as FactorStatusResult } from "@/server/partners/factor-status-import";
 import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
+import { answerQuestion, type AnswerResult } from "@/server/tl/statement-questions";
 import { allowWithoutPod, discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, startSettlementsFor, type StartAllResult, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
 import { checkAttachment } from "@/lib/attachments";
 import { readRateCon } from "@/server/ratecon/reader";
@@ -1746,6 +1747,18 @@ export async function allowWithoutPodAction(id: string, loadId: string, reason: 
   const me = await requireCan("bill");
   const out = await allowWithoutPod(String(id), String(loadId), String(reason), me.name || me.email || "");
   if (out.ok) refreshSettlements(id);
+  return out;
+}
+
+/** Settlements plan Phase 6: answer a driver's question about a statement line (Q-D: anyone with the billing grant). The answer reaches the phone on the next bridge run. */
+export async function answerStatementQuestionAction(id: string, answer: string): Promise<AnswerResult> {
+  const me = await requireCan("bill");
+  const out = await answerQuestion(String(id), String(answer ?? ""), me.name || me.email || "");
+  if (out.ok) {
+    refreshSettlements();
+    revalidatePath("/settlements/[id]", "page");
+    revalidatePath("/payroll");
+  }
   return out;
 }
 
