@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { addressText, form1099Threshold, fromCents, isExemptClassification, paidThroughPayroll, profileGaps, tallyLines, taxClassificationLabel, thresholdNote, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
 import { providerName } from "@/server/partners/call";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { centralMidnight } from "@/lib/zoned";
 import { toCsv, type CsvCell } from "@/lib/csv";
 import { INTEREST_1099_CENTS } from "@/lib/escrow-interest";
@@ -106,7 +106,7 @@ export async function contractor1099(year: number, opts: { terminal?: Terminals 
   // before that column goes by the driver's resolved pay arrangement.
   // Not an employee: frozen as a contractor, or not frozen yet (NULL, which a plain "not employee" filter would drop in SQL).
   const notEmployee = { OR: [{ workerType: "contractor" }, { workerType: null }] };
-  const scoped = opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {};
+  const scoped = opts.terminal != null ? { driver: terminalIs(opts.terminal) } : {};
   const paidWhere = { workspaceId, status: "final", paidAt: { gte: from, lt: to }, ...notEmployee, ...scoped };
   const unpaidWhere = { workspaceId, status: "final", paidAt: null, finalizedAt: { lt: to }, ...notEmployee, ...scoped };
 

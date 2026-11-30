@@ -46,9 +46,16 @@ export async function emitPayment(tx: Tx, workspaceId: string, payment: Prisma.I
   return emitPartnerEvent(tx, workspaceId, change === "applied" ? "payment.applied" : "payment.reversed", shapePayment(payment), now);
 }
 
-/** statement.finalized / statement.voided, from the statement as it now stands. */
-export async function emitStatement(tx: Tx, workspaceId: string, settlementId: string, change: "finalized" | "voided", now: Date = new Date()): Promise<number> {
+/** The statement event each change sends (settlements plan 7.1 added the payroll and paid ones). */
+const STATEMENT_EVENT = { finalized: "statement.finalized", voided: "statement.voided", sent_to_payroll: "statement.sent_to_payroll", payroll_rejected: "statement.payroll_rejected", paid: "statement.paid" } as const satisfies Record<string, WebhookEvent>;
+export type StatementChange = keyof typeof STATEMENT_EVENT;
+
+/**
+ * statement.finalized / voided / sent_to_payroll / payroll_rejected / paid, from the statement as it now stands. `paid` is for money that moved (a check, a transfer, cash, a payroll run
+ * cleared): a statement settled at finalize with nothing to pay (carried forward, $0.00) sends only statement.finalized, with its paid fields set.
+ */
+export async function emitStatement(tx: Tx, workspaceId: string, settlementId: string, change: StatementChange, now: Date = new Date()): Promise<number> {
   const s = await tx.settlement.findFirst({ where: { id: settlementId, workspaceId }, select: SETTLEMENT_SELECT });
   if (!s) return 0;
-  return emitPartnerEvent(tx, workspaceId, change === "finalized" ? "statement.finalized" : "statement.voided", shapeSettlement(s), now);
+  return emitPartnerEvent(tx, workspaceId, STATEMENT_EVENT[change], shapeSettlement(s), now);
 }

@@ -151,6 +151,20 @@ export function choiceFor(ticked: readonly string[], regions: readonly RegionInf
 }
 
 /** A Prisma filter on a terminal column for a scope: nothing for everything (undefined is no filter), the name for one terminal, `in` for several. */
+/**
+ * Settlements plan 7.3: a driver's terminal inside the scope, ignoring case, as `inScope` reads it. A Prisma where on the driver (or on whatever has a `terminal` column): null is no filter, an
+ * empty list matches nothing. Used by the driver-pay code (statements, deductions, receipts, questions, payroll, the 1099), so a statement that opens for someone also takes their writes; the
+ * rest of the desk still matches exactly (`terminalFilter`).
+ */
+export const terminalIs = (t: Terminals): { OR?: Array<{ terminal: { equals: string; mode: "insensitive" } }>; terminal?: { in: string[] } } => {
+  const l = termList(t);
+  if (l == null) return {};
+  if (l.length === 0) return { terminal: { in: [] } };
+  return { OR: l.map((name) => ({ terminal: { equals: name, mode: "insensitive" as const } })) };
+};
+/** The scope's terminals lowered, for raw SQL that compares `lower(terminal)` (settlements plan 7.3). */
+export const termListLower = (t: Terminals): string[] | null => termList(t)?.map((n) => n.toLowerCase()) ?? null;
+
 export const terminalFilter = (t: Terminals): string | { in: string[] } | undefined => (t == null ? undefined : typeof t === "string" ? t : { in: [...t] });
 
 /** A scope in words for a sentence: "Dallas terminal", "3 terminals"; null for everything. */

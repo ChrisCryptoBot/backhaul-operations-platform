@@ -8,12 +8,12 @@ import { usd } from "@/lib/desk-format";
 import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { interestOwed } from "./escrow-interest";
 import { resolvedWorkerType, resolvedWorkerTypes } from "./worker-type";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so a rule or an advance cannot be set or changed by id alone. */
-const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
+const terminalIn = (al: Terminals): Prisma.DriverWhereInput => terminalIs(al);
 
 /**
  * Recurring deductions and escrow (docs/MONEY_PLAN.md, Wave 4 step 3, rule K): the rules on a driver, the ledger balances they are checked against, and what a draft statement is offered.

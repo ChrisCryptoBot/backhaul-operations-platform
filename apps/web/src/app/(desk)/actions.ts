@@ -1837,9 +1837,9 @@ export async function voidSettlementAction(id: string, reason: string): Promise<
   return out;
 }
 
-export async function discardSettlementAction(id: string): Promise<SettleResult> {
+export async function discardSettlementAction(id: string, reason: string): Promise<SettleResult> {
   await requireCan("bill");
-  const out = await discardSettlement(id);
+  const out = await discardSettlement(id, String(reason ?? ""));
   if (out.ok) refreshSettlements();
   return out;
 }

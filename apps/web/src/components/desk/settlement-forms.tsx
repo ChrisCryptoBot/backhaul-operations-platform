@@ -557,18 +557,26 @@ export function SettlementEditor({
     }
   }
 
-  async function discard() {
-    if (busy != null) return;
+  /** Settlements plan 7.2: thrown away only with why, kept in the audit trail; the typed reason is kept until it goes through. */
+  async function discard(reason: string): Promise<boolean> {
+    if (busy != null) return false;
+    // The dialog closes at once, as before; the reason stays kept (useDraft) until the discard goes through, so a second try starts from it.
     setConfirm(null);
     setBusy("discard");
     try {
-      const got = await attempt(() => discardSettlementAction(id));
-      if (!got.ok) return setMessage(got.message);
+      const got = await attempt(() => discardSettlementAction(id, reason));
+      if (!got.ok) {
+        setMessage(got.message);
+        return false;
+      }
       const out = got.value;
       if (out.ok) {
         toast({ text: `Draft ${number} discarded.`, tone: "ok" });
         router.push("/settlements");
-      } else setMessage(out.error ?? "That could not be discarded.");
+        return true;
+      }
+      setMessage(out.error ?? "That could not be discarded.");
+      return false;
     } finally {
       setBusy(null);
     }
@@ -1024,7 +1032,7 @@ export function SettlementEditor({
             {st.adjustments.length > 0 ? ` and ${st.adjustments.length} ${st.adjustments.length === 1 ? "adjustment" : "adjustments"}` : ""}. The lines and the total are frozen, and these loads cannot go on another statement. If it is wrong later, an admin can void it with a reason before it is paid.
           </p>
         </ConfirmDialog>
-        <ConfirmDialog open={confirm === "discard"} onClose={() => busy == null && setConfirm(null)} onConfirm={() => void discard()} eyebrow="Discard" title={`Discard draft ${number}?`} confirmLabel="Discard draft" destructive>
+        <ConfirmDialog open={confirm === "discard"} onClose={() => busy == null && setConfirm(null)} onConfirm={(reason) => discard(reason)} eyebrow="Discard" title={`Discard draft ${number}?`} confirmLabel="Discard draft" destructive askReason draftKey={`settlement-discard:${id}`}>
           <p className="tl-note">The draft and what you typed on it are removed. The loads are not changed.</p>
         </ConfirmDialog>
       </div>
@@ -1304,24 +1312,25 @@ export function VoidStatement({ id, number, carried = false }: { id: string; num
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState<string | null>(null);
 
-  async function run(reason: string) {
-    if (busy) return;
+  async function run(reason: string): Promise<boolean> {
+    if (busy) return false;
     setMessage(null);
     setBusy(true);
     try {
       const got = await attempt(() => voidSettlementAction(id, reason));
       if (!got.ok) {
         setMessage(got.message);
-        return;
+        return false;
       }
       const out = got.value;
       if (out.ok) {
         setOpen(false);
         toast({ text: `${number} voided. Its loads can be paid on another statement.`, tone: "ok" });
         router.refresh();
-      } else {
-        setMessage(out.error ?? "That could not be voided.");
+        return true;
       }
+      setMessage(out.error ?? "That could not be voided.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1340,7 +1349,7 @@ export function VoidStatement({ id, number, carried = false }: { id: string; num
         }}>
         {busy ? "Voiding…" : "Void statement"}
       </button>
-      <ConfirmDialog open={open} onClose={() => !busy && setOpen(false)} onConfirm={(reason) => void run(reason)} eyebrow="Void" title={`Void ${number}?`} confirmLabel={busy ? "Voiding…" : "Void it"} destructive askReason>
+      <ConfirmDialog open={open} onClose={() => !busy && setOpen(false)} onConfirm={(reason) => run(reason)} eyebrow="Void" title={`Void ${number}?`} confirmLabel={busy ? "Voiding…" : "Void it"} destructive askReason draftKey={`settlement-void:${id}`}>
         <p className="tl-note">It stays on record as void, with your reason. Its loads are released, so they can go on a new statement. Use it for a statement that was wrong and has not been paid.{carried ? " The shortfall it carried forward is taken back too." : ""}</p>
         {message ? <p className="tl-note warn" role="alert">{message}</p> : null}
       </ConfirmDialog>

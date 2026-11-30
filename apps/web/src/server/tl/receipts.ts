@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { usd } from "@/lib/desk-format";
 import { MAX_REASON, MIN_REASON, RECEIPT_LABEL, reimbursedLabel, type ReceiptKind, type ReceiptState } from "@/lib/driver-receipts";
-import { inScope, terminalFilter, type Terminals } from "@/lib/scope";
+import { inScope, terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { receiptCardMatches, receiptNote, receiptTwins } from "./statement-notes";
 import { recordAudit } from "./audit";
 import { currentActor } from "./identity";
@@ -41,7 +41,7 @@ const SHOWN_DECIDED = 15;
 /** Waiting ones, oldest first, then the last decided. Only drivers of terminals the person may see. */
 export async function receiptQueue(workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ waiting: ReceiptView[]; decided: ReceiptView[] }> {
   const al = allowed !== undefined ? allowed : await currentAllowed(workspaceId);
-  const where = { workspaceId, ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) };
+  const where = { workspaceId, ...(al == null ? {} : { driver: terminalIs(al) }) };
   const include = { driver: { select: { name: true } }, load: { select: { id: true, loadNumber: true } }, settlement: { select: { id: true, number: true } } };
   const [waiting, decided] = await Promise.all([
     prisma.driverReceipt.findMany({ where: { ...where, state: "submitted" }, include, orderBy: [{ sentAt: "asc" }, { id: "asc" }], take: 200 }),

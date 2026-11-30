@@ -1,5 +1,6 @@
+import { emitStatement } from "@/server/webhooks/emit";
 import { statementsWithOpenQuestions } from "@/server/tl/statement-questions";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -96,8 +97,8 @@ const readiness = (
 export async function listPayroll(opts: PayrollQuery = {}, workspaceId = currentWorkspaceId()) {
   const page = Math.max(1, opts.page ?? 1);
   const now = opts.now ?? new Date();
-  const terminalDriver = opts.terminal != null ? { terminal: terminalFilter(opts.terminal) } : {};
-  const baseFinal = { workspaceId, status: "final" as const, ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}) };
+  const terminalDriver = terminalIs(opts.terminal ?? null);
+  const baseFinal = { workspaceId, status: "final" as const, ...(opts.terminal != null ? { driver: terminalIs(opts.terminal) } : {}) };
   // Unconfirmed and stale claims stay in Sent (never Ready) until lookup or an admin resolves them. Not sent leaves out what was paid outside payroll (Phase 4, P-11):
   // those have their own tab, so a real "driver not set up" is never buried under every check ever written.
   const unsentWhere = { payrollSentAt: null, paidAt: null };
@@ -239,7 +240,7 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
   if (!check.ok) return { ok: false, error: check.error, code: "check_date" };
   // Held to the person's terminal limit, as the payroll page is: a statement of a driver outside it reads as not there.
   const al = await allowedFor(workspaceId, allowed);
-  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } } });
+  const statements = await prisma.settlement.findMany({ where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: terminalIs(al) }) }, include: { driver: true, lineRows: { select: { kind: true, amount: true, adjustmentType: true } } } });
   if (statements.length !== ids.length) return { ok: false, error: "A statement is not final or does not exist." };
   // Each statement in its parts (wages, receipts paid back, the rest), from its frozen rows: they must come to its total to the cent, and wages cannot be below zero.
   const partsOf = new Map<string, { wages: number; reimbursements: number; other: number }>();
@@ -350,6 +351,9 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
       for (const s of accepted) if (s.driver.payrollEmployeeId) byPayrollId.set(s.driver.payrollEmployeeId, [...(byPayrollId.get(s.driver.payrollEmployeeId) ?? []), s.id]);
       for (const [payrollEmployeeId, sids] of byPayrollId) await tx.settlement.updateMany({ where: { id: { in: sids }, workspaceId }, data: { payrollEmployeeId } });
       await tx.driver.updateMany({ where: { id: { in: [...new Set(accepted.map((s) => s.driverId))] }, workspaceId }, data: { payrollStatus: "sent" } });
+      // Settlements plan 7.1: statement.sent_to_payroll for each one payroll took (an unanswered send says nothing until payroll does).
+      const sentNow = await tx.settlement.findMany({ where: { id: { in: accepted.map((s) => s.id) }, workspaceId, payrollReference: reference }, select: { id: true } });
+      for (const r of sentNow) await emitStatement(tx, workspaceId, r.id, "sent_to_payroll", now);
       const total = accepted.reduce((sum, s) => sum.plus(new Prisma.Decimal(num(s.total))), new Prisma.Decimal(0)).toDecimalPlaces(2).toNumber();
       await recordAudit(
         {
@@ -372,6 +376,8 @@ export async function sendToPayroll(statementIds: string[], now = new Date(), wo
         });
       }
       await tx.driver.updateMany({ where: { id: { in: [...new Set(refused.map((s) => s.driverId))] }, workspaceId }, data: { payrollStatus: "failed" } });
+      const refusedNow = await tx.settlement.findMany({ where: { id: { in: refused.map((s) => s.id) }, workspaceId, payrollRejectedAt: now, payrollReference: null }, select: { id: true } });
+      for (const r of refusedNow) await emitStatement(tx, workspaceId, r.id, "payroll_rejected", now);
       const refusedSummary = refused.map((s) => `${s.number} (${s.driver.name}): ${reasonOf(s.id)}`).join("; ");
       await recordAudit(
         {
@@ -618,7 +624,7 @@ export async function resolvePayrollStatus(
     return { ok: false, error: "Choose how to resolve this statement." };
   }
   const al = await allowedFor(workspaceId, allowed);
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: true } });
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...(al == null ? {} : { driver: terminalIs(al) }) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final") return { ok: false, error: "Only a finalized statement has a payroll status." };
   const pState = payrollStateOf(s, now);
@@ -640,6 +646,8 @@ export async function resolvePayrollStatus(
         data: { paidAt, paidMethod: "payroll", payrollReference: cleanRef, payrollCheckedAt: now }
       });
       if (updated.count !== 1) return false;
+      // Settlements plan 7.1: an admin confirming payroll paid it is the driver paid, as payroll's own word would be.
+      await emitStatement(tx, workspaceId, id, "paid", now);
       await recordAudit(
         {
           entity: "settlement",
@@ -696,7 +704,7 @@ export async function payrollImportCsv(statementIds: string[], workspaceId = cur
   if (ids.length === 0) return null;
   const al = await allowedFor(workspaceId, allowed);
   const rows = await prisma.settlement.findMany({
-    where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) },
+    where: { id: { in: ids }, workspaceId, status: "final", ...(al == null ? {} : { driver: terminalIs(al) }) },
     include: { driver: { select: { name: true, legalName: true, payrollEmployeeId: true } }, lineRows: { select: { kind: true, amount: true, adjustmentType: true, payKind: true, hours: true } } },
     orderBy: [{ driver: { name: "asc" } }, { number: "asc" }]
   });

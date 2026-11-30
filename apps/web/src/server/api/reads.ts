@@ -77,7 +77,7 @@ export const shapePayment = (r: Prisma.InvoicePaymentGetPayload<object>): Record
     created_at: iso(r.createdAt)
 });
 
-export const SETTLEMENT_SELECT = { id: true, number: true, driverId: true, status: true, periodStart: true, periodEnd: true, total: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, payrollSentAt: true, payrollReference: true, createdAt: true, updatedAt: true } as const;
+export const SETTLEMENT_SELECT = { id: true, number: true, driverId: true, status: true, periodStart: true, periodEnd: true, total: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, paidReference: true, payrollSentAt: true, payrollReference: true, payrollRejectedAt: true, createdAt: true, updatedAt: true } as const;
 export const shapeSettlement = (r: Prisma.SettlementGetPayload<{ select: typeof SETTLEMENT_SELECT }>): Record<string, unknown> => ({
     id: r.id,
     object: "settlement",
@@ -94,6 +94,9 @@ export const shapeSettlement = (r: Prisma.SettlementGetPayload<{ select: typeof 
     // An in-flight or unconfirmed claim (pending:... / unconfirmed:...) is not a confirmed payroll run yet.
     payroll_reference: r.payrollReference && !isPayrollInternalRef(r.payrollReference) ? r.payrollReference : null,
     payroll_sent_at: r.payrollReference && !isPayrollInternalRef(r.payrollReference) ? iso(r.payrollSentAt) : null,
+    // Settlements plan 7.1: when payroll last refused it (cleared when it is sent again), and the check number or transfer reference it was paid with outside payroll (plan 5.4).
+    payroll_rejected_at: iso(r.payrollRejectedAt),
+    paid_reference: r.paidReference,
     created_at: iso(r.createdAt),
     updated_at: iso(r.updatedAt)
 });

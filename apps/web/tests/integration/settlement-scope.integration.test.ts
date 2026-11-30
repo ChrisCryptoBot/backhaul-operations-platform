@@ -66,7 +66,7 @@ describe.skipIf(!run)("settlement writes are held to the person's terminals", ()
     expect(await saveDraft(memphis.id, typed, W, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
     expect(await finalizeSettlement(memphis.id, EMPTY, now, W, null, false, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
     expect(await finalizeSettlement(memphis.id, EMPTY, now, W, null, false, ["Austin", "Houston"])).toEqual({ ok: false, error: "That statement does not exist." });
-    expect(await discardSettlement(memphis.id, now, W, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
+    expect(await discardSettlement(memphis.id, "Not needed", now, W, DALLAS)).toEqual({ ok: false, error: "That statement does not exist." });
     const still = await prisma.settlement.findUniqueOrThrow({ where: { id: memphis.id } });
     expect(still.status).toBe("draft");
     expect(still.adjustments).toEqual(memphis.adjustments);

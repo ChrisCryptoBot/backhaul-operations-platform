@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { recordAudit } from "./audit";
 import { allowedFor } from "./scope";
 import { currentWorkspaceId } from "./workspace";
@@ -40,7 +40,7 @@ const view = (q: Prisma.StatementQuestionGetPayload<{ include: { settlement: { s
   answeredBy: q.answeredBy
 });
 
-const inTerminals = (t: Terminals): Prisma.StatementQuestionWhereInput => (t == null ? {} : { driver: { terminal: terminalFilter(t) } });
+const inTerminals = (t: Terminals): Prisma.StatementQuestionWhereInput => (t == null ? {} : { driver: terminalIs(t) });
 const include = { settlement: { select: { number: true } }, driver: { select: { name: true } } } as const;
 
 /** The questions nobody has answered yet, oldest first (the Settlements page's queue), inside the terminals in view. */

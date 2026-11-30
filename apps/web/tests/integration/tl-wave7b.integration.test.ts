@@ -163,7 +163,7 @@ describe.skipIf(!run)("percent pay and driver statements on the demo database", 
     // Once final it is closed to edits, a repeat, and another statement taking the same loads.
     expect(await finalizeSettlement(L.draft1!, draft)).toMatchObject({ ok: false, error: expect.stringContaining("already finalized") });
     expect(await saveDraft(L.draft1!, draft)).toMatchObject({ ok: false });
-    expect(await discardSettlement(L.draft1!)).toMatchObject({ ok: false, error: expect.stringContaining("voided") });
+    expect(await discardSettlement(L.draft1!, "Not needed")).toMatchObject({ ok: false, error: expect.stringContaining("voided") });
     expect(await startSettlement({ driverId, ...PERIOD })).toMatchObject({ ok: false, error: expect.stringContaining("No delivered loads") });
     await expect(prisma.settlementLoad.create({ data: { settlementId: L.draft2!, loadId: L.cpm!, amount: 1 } })).rejects.toThrow();
 
@@ -194,13 +194,13 @@ describe.skipIf(!run)("percent pay and driver statements on the demo database", 
     expect((await events("statement_voided"))[0]).toMatchObject({ reason: "Paid the wrong week" });
 
     // The stray draft over the same dates is cleared, so the freed loads can be started on again (one draft per driver and dates).
-    expect(await discardSettlement(L.draft2!)).toMatchObject({ ok: true });
+    expect(await discardSettlement(L.draft2!, "Not needed")).toMatchObject({ ok: true });
     // The freed loads are paid on a new statement; the old one stays void.
     const again = await startSettlement({ driverId, ...PERIOD });
     expect(again.ok).toBe(true);
     if (!again.ok) return;
     expect((await getSettlement(again.id))!.loads).toHaveLength(6);
-    expect(await discardSettlement(again.id)).toEqual({ ok: true, id: again.id });
+    expect(await discardSettlement(again.id, "Not needed")).toEqual({ ok: true, id: again.id });
     expect(await getSettlement(again.id)).toBeNull();
     expect((await events("statement_discarded"))[0]!.summary).toContain("discarded");
   });

@@ -1,4 +1,4 @@
-import { inScope, termList, terminalFilter, type Terminals } from "@/lib/scope";
+import { inScope, termListLower, terminalFilter, terminalIs, type Terminals } from "@/lib/scope";
 import { Prisma } from "@prisma/client";
 import { usd } from "@/lib/desk-format";
 import type { Company } from "@/lib/company";
@@ -36,8 +36,8 @@ import { allowedFor } from "./scope";
  * A statement's driver held to the person's terminal limit (null: not limited). Every write below reads its statement or driver through this, so a statement of a driver outside the limit
  * reads as not there, exactly as its page and PDF do: the id alone does not reach it. A driver with no terminal is outside every limit.
  */
-const driverIn = (al: Terminals): Prisma.SettlementWhereInput => (al == null ? {} : { driver: { terminal: terminalFilter(al) } });
-const terminalIn = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
+const driverIn = (al: Terminals): Prisma.SettlementWhereInput => (al == null ? {} : { driver: terminalIs(al) });
+const terminalIn = (al: Terminals): Prisma.DriverWhereInput => terminalIs(al);
 
 /**
  * Driver pay statements. A draft is a driver, a period (two Dallas dates) and whatever the dispatcher has typed so far; the loads on it are
@@ -506,7 +506,7 @@ export async function startSettlementsFor(input: { start: string; end: string; c
   const al = await allowedFor(workspaceId, allowed);
   const bounds = periodBounds(period.start, period.end, await workspaceTimezone(workspaceId));
   if (!bounds) return { ok: false, errors: { start: "A real date." } };
-  const inScope = al == null ? {} : { terminal: terminalFilter(al) };
+  const inScope = terminalIs(al);
   const [fromLoads, fromLegs] = await Promise.all([
     prisma.assignment.findMany({
       where: { status: "completed", driver: { workspaceId, ...inScope }, load: { workspaceId, deletedAt: null, status: "completed", completedAt: { gte: bounds.from, lt: bounds.to }, settlement: { is: null }, legs: { none: { kind: "haul" } } } },
@@ -1063,6 +1063,8 @@ export async function markSettlementPaid(id: string, input: { paidOn: string; me
     const out = await tx.settlement.updateMany({ where: { id, workspaceId, status: "final", payrollSentAt: null, paidAt: null }, data: { paidAt: new Date(`${input.paidOn}T17:00:00Z`), paidMethod: input.method, ...(outside ? { payrollReference: reference } : { paidReference: reference || null }) } });
     if (out.count !== 1) return false;
     const how = outside ? `through payroll (run ${reference})` : `by ${input.method}${reference ? ` (${reference})` : ""}`;
+    // Settlements plan 7.1: a partner hears that the driver was paid, in the same write.
+    await emitStatement(tx, workspaceId, id, "paid", now);
     await recordAudit({ entity: "settlement", action: "statement_paid", summary: `${s.number} paid to ${s.driver.name} ${how} on ${input.paidOn}: ${money(numOrNull(s.total) ?? 0)}`, before: { Paid: null }, after: { Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(numOrNull(s.total) ?? 0) }, at: now, workspaceId }, tx);
     return true;
   });
@@ -1132,6 +1134,7 @@ export async function markPaidBatch(statementIds: string[], input: { paidOn: str
     });
     if (out.count !== ids.length) throw new PaidAlready();
     for (const s of rows) {
+      await emitStatement(tx, workspaceId, s.id, "paid", now);
       await recordAudit({ entity: "settlement", entityId: s.id, action: "statement_paid", summary: `${s.number} paid to ${s.driver.name} ${how} on ${input.paidOn}: ${money(numOrNull(s.total) ?? 0)} (batch of ${ids.length})`, before: { Paid: null }, after: { Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(numOrNull(s.total) ?? 0) }, at: now, workspaceId }, tx);
     }
     await recordAudit({ entity: "settlement", action: "statement_paid", summary: `${ids.length} ${ids.length === 1 ? "statement" : "statements"} (${money(total)}) marked paid ${how} on ${input.paidOn}${who ? ` by ${who}` : ""}: ${rows.map((s) => s.number).join(", ")}`, before: null, after: { Statements: String(ids.length), Paid: input.paidOn, How: outside ? "Our payroll" : input.method, ...(reference ? { Reference: reference } : {}), Total: money(total) }, at: now, workspaceId }, tx);
@@ -1150,7 +1153,11 @@ class PaidAlready extends Error {
   }
 }
 
-export async function discardSettlement(id: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
+/** Throw a draft away, with why (settlements plan 7.2): the reason goes in the audit trail, as a void's does. Its number is never given again. */
+export async function discardSettlement(id: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<SettleResult> {
+  const why = (reason ?? "").replace(/\s+/g, " ").trim();
+  if (why.length < 3) return { ok: false, error: "Say why the draft is being thrown away." };
+  if (why.length > 300) return { ok: false, error: "300 characters at most." };
   const al = await allowedFor(workspaceId, allowed);
   const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...driverIn(al) }, include: { driver: true } });
   if (!s) return { ok: false, error: "That statement does not exist." };
@@ -1159,7 +1166,7 @@ export async function discardSettlement(id: string, now = new Date(), workspaceI
     // Deleted only while it is still a draft: racing a finalize must never delete the statement the driver is paid on.
     const out = await tx.settlement.deleteMany({ where: { id, workspaceId, status: "draft" } });
     if (out.count !== 1) return false;
-    await recordAudit({ entity: "settlement", action: "statement_discarded", summary: `Draft ${s.number} for ${s.driver.name} discarded`, before: { Statement: s.number, Status: "Draft" }, after: null, at: now, workspaceId }, tx);
+    await recordAudit({ entity: "settlement", action: "statement_discarded", summary: `Draft ${s.number} for ${s.driver.name} discarded`, reason: why, before: { Statement: s.number, Status: "Draft" }, after: null, at: now, workspaceId }, tx);
     return true;
   });
   if (!gone) return { ok: false, error: `${s.number} was just finalized or discarded by someone else. Reload it.` };
@@ -1312,7 +1319,7 @@ export const STATEMENTS_PAGE = 50;
 
 /** How many statements there are in each state, and what the finalized ones come to. */
 export async function settlementCounts(workspaceId = currentWorkspaceId(), terminal: Terminals = null) {
-  const groups = await prisma.settlement.groupBy({ by: ["status"], where: { workspaceId, ...(terminal != null ? { driver: { terminal: terminalFilter(terminal) } } : {}) }, _count: { _all: true }, _sum: { total: true } });
+  const groups = await prisma.settlement.groupBy({ by: ["status"], where: { workspaceId, ...(terminal != null ? { driver: terminalIs(terminal) } : {}) }, _count: { _all: true }, _sum: { total: true } });
   const of = (status: string) => groups.find((g) => g.status === status);
   return { draft: of("draft")?._count._all ?? 0, final: of("final")?._count._all ?? 0, void: of("void")?._count._all ?? 0, finalTotal: numOrNull(of("final")?._sum.total) ?? 0 };
 }
@@ -1494,7 +1501,7 @@ export async function statementFilterWhere(workspaceId: string, f: StatementFilt
 
 /** How many statements a filtered list holds (its pager). */
 export async function countSettlements(workspaceId = currentWorkspaceId(), opts: { status?: string; terminal?: Terminals; filter?: StatementFilter | null } = {}): Promise<{ count: number; total: number }> {
-  const where: Prisma.SettlementWhereInput = { workspaceId, ...(opts.status ? { status: opts.status } : {}), ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}), ...(await statementFilterWhere(workspaceId, opts.filter)) };
+  const where: Prisma.SettlementWhereInput = { workspaceId, ...(opts.status ? { status: opts.status } : {}), ...(opts.terminal != null ? { driver: terminalIs(opts.terminal) } : {}), ...(await statementFilterWhere(workspaceId, opts.filter)) };
   const got = await prisma.settlement.aggregate({ where, _count: { _all: true }, _sum: { total: true } });
   return { count: got._count._all, total: numOrNull(got._sum.total) ?? 0 };
 }
@@ -1505,7 +1512,7 @@ export async function listSettlements(workspaceId = currentWorkspaceId(), opts: 
       workspaceId,
       ...(opts.status ? { status: opts.status } : {}),
       ...(opts.driverId ? { driverId: opts.driverId } : {}),
-      ...(opts.terminal != null ? { driver: { terminal: terminalFilter(opts.terminal) } } : {}),
+      ...(opts.terminal != null ? { driver: terminalIs(opts.terminal) } : {}),
       ...(await statementFilterWhere(workspaceId, opts.filter))
     },
     include: { driver: true },
@@ -1613,7 +1620,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
         where l.workspace_id = ${workspaceId} and l.deleted_at is null and l.status = 'completed'
           and not exists (select 1 from settlement_loads sl where sl.load_id = l.id)
           and not exists (select 1 from load_legs lg where lg.load_id = l.id and lg.kind = 'haul')
-          ${terminal != null ? Prisma.sql`and d.terminal = any(${termList(terminal)})` : Prisma.empty}`,
+          ${terminal != null ? Prisma.sql`and lower(d.terminal) = any(${termListLower(terminal)})` : Prisma.empty}`,
       prisma.$queryRaw<
         Array<{ loadId: string; noPod: boolean; driverId: string; driverName: string; completedAt: Date; loadedMiles: number; legMiles: number | null; quotedRevenue: number; fuelSurcharge: number | null; payKind: string; payRate: number; payEstimate: number | null; short: boolean }>
       >`
@@ -1627,7 +1634,7 @@ export async function unsettledByDriver(workspaceId = currentWorkspaceId(), now 
           and ((lg.kind = 'positioning' and lg.miles_driven is not null) or (lg.kind = 'haul' and l.status = 'completed'))
           and l.deleted_at is null
           and not exists (select 1 from settlement_legs slg where slg.load_leg_id = lg.id)
-          ${terminal != null ? Prisma.sql`and d.terminal = any(${termList(terminal)})` : Prisma.empty}`
+          ${terminal != null ? Prisma.sql`and lower(d.terminal) = any(${termListLower(terminal)})` : Prisma.empty}`
     ]),
     workspaceTimezone(workspaceId),
     payRules(workspaceId),

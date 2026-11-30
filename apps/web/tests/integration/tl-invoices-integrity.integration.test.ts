@@ -61,7 +61,7 @@ describe.skipIf(!run)("invoices and statements on the demo database", () => {
       const first = (await prisma.settlement.findUniqueOrThrow({ where: { id: a.id } })).number;
       // A second draft over the same dates is refused, naming the first.
       expect(await startSettlement({ driverId, start: "2026-09-01", end: "2026-09-07" }, new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining(`${first} is already a draft`) });
-      expect(await discardSettlement(a.id, new Date(), W)).toMatchObject({ ok: true });
+      expect(await discardSettlement(a.id, "Not needed", new Date(), W)).toMatchObject({ ok: true });
       const b = await startSettlement({ driverId, start: "2026-09-01", end: "2026-09-07" }, new Date(), W);
       expect(b.ok).toBe(true);
       if (!b.ok) return;
@@ -72,7 +72,7 @@ describe.skipIf(!run)("invoices and statements on the demo database", () => {
 
     test("a finalize and a discard sent together leave one answer: a final statement with its loads, never a deleted one", async () => {
       const id = ids.draftS1!;
-      const out = await Promise.all([finalizeSettlement(id, { hours: {}, adjustments: [] }, new Date(), W), discardSettlement(id, new Date(), W)]);
+      const out = await Promise.all([finalizeSettlement(id, { hours: {}, adjustments: [] }, new Date(), W), discardSettlement(id, "Not needed", new Date(), W)]);
       expect(out.filter((r) => r.ok)).toHaveLength(1);
       const s = await prisma.settlement.findUnique({ where: { id }, include: { loads: true } });
       if (s) expect([s.status, s.loads.length]).toEqual(["final", 1]);

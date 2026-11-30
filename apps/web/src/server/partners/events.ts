@@ -1,3 +1,4 @@
+import { emitStatement } from "@/server/webhooks/emit";
 import { prisma } from "@/lib/db";
 import { recordAudit } from "@/server/tl/audit";
 
@@ -41,6 +42,9 @@ export async function applyPayrollPaid(reference: string | null, now: Date, work
   return prisma.$transaction(async (tx) => {
     const out = await tx.settlement.updateMany({ where: { id: { in: rows.map((r) => r.id) }, workspaceId, status: "final", payrollReference: reference, paidAt: null }, data: { paidAt, paidMethod: "payroll" } });
     if (out.count === 0) return false;
+    // Settlements plan 7.1: statement.paid for each statement this write moved (one paid a moment ago by another path is not sent twice).
+    const moved = await tx.settlement.findMany({ where: { id: { in: rows.map((r) => r.id) }, workspaceId, paidAt, paidMethod: "payroll" }, select: { id: true } });
+    for (const m of moved) await emitStatement(tx, workspaceId, m.id, "paid", now);
     await recordAudit({ entity: "settlement", action: "partner_event", summary: `${out.count} ${out.count === 1 ? "statement" : "statements"} paid by payroll (run ${reference})${viaText(opts.via ?? "webhook")}: ${rows.map((r) => r.number).slice(0, 6).join(", ")}${rows.length > 6 ? ", and more" : ""}`, at: now, workspaceId }, tx);
     return true;
   });
@@ -60,6 +64,9 @@ export async function applyPayrollRejected(reference: string | null, now: Date, 
     const out = await tx.settlement.updateMany({ where: { id: { in: rows.map((r) => r.id) }, workspaceId, status: "final", payrollReference: reference, paidAt: null }, data: { payrollSentAt: null, payrollReference: null, payrollRejectedAt: now, payrollRejectReason: reason } });
     if (out.count === 0) return false;
     await tx.driver.updateMany({ where: { id: { in: [...new Set(rows.map((r) => r.driverId))] }, workspaceId }, data: { payrollStatus: "failed" } });
+    // Settlements plan 7.1: statement.payroll_rejected for each statement this write released.
+    const released = await tx.settlement.findMany({ where: { id: { in: rows.map((r) => r.id) }, workspaceId, payrollRejectedAt: now, payrollReference: null }, select: { id: true } });
+    for (const r of released) await emitStatement(tx, workspaceId, r.id, "payroll_rejected", now);
     await recordAudit({ entity: "settlement", action: "partner_event", summary: `${out.count} ${out.count === 1 ? "statement" : "statements"} rejected by payroll (run ${reference})${viaText(opts.via ?? "webhook")}: ${reason} ${rows.map((r) => r.number).slice(0, 6).join(", ")}${rows.length > 6 ? ", and more" : ""} can be sent again once fixed.`, at: now, workspaceId }, tx);
     return true;
   });

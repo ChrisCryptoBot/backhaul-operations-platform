@@ -163,7 +163,13 @@ A refusal is `{ "error": { "code": "...", "message": "..." }, "request_id": "req
 
 An admin gives the desk an address (an endpoint) and ticks the events it should receive. When one of those money records changes, the desk queues the event **in the same database transaction as the change** (a change that is rolled back queues nothing) and the partner schedule (`POST /partners/cron`, section 3) delivers it. Nothing is sent from inside the change itself.
 
-**Event types.** `invoice.created`, `invoice.voided`, `credit_memo.created`, `credit_memo.voided`, `payment.applied`, `payment.reversed`, `statement.finalized`, `statement.voided`. **Send a test** in Settings sends `webhook.test` (`data` is a short message; it changes nothing and never counts against the endpoint).
+**Event types.** `invoice.created`, `invoice.voided`, `credit_memo.created`, `credit_memo.voided`, `payment.applied`, `payment.reversed`, `statement.finalized`, `statement.voided`, `statement.sent_to_payroll`, `statement.payroll_rejected`, `statement.paid`.
+
+The three later statement events (Settlements plan 7.1) follow a driver's pay after it is finalized:
+
+- **`statement.sent_to_payroll`**: the payroll company took the statement (`payroll_reference` and `payroll_sent_at` set). A send that got no answer says nothing until payroll answers.
+- **`statement.payroll_rejected`**: payroll refused it, at the send or later on its run (`payroll_rejected_at` set, `payroll_reference` cleared). It is sent again once someone fixes it, and a later `statement.sent_to_payroll` follows.
+- **`statement.paid`**: money reached the driver: a check, a transfer, cash or the fleet's own payroll run marked on the desk (`paid_method`, and `paid_reference` for a check number or transfer reference), or the payroll company's run cleared (`paid_method` `payroll`). A statement settled at finalize with nothing to pay (`paid_method` `carried_forward` or `settled_zero`) sends only `statement.finalized`. **Send a test** in Settings sends `webhook.test` (`data` is a short message; it changes nothing and never counts against the endpoint).
 
 **Body.** `{ "id": "evt_<32 hex>", "object": "event", "type": "<type>", "created_at": "<ISO UTC>", "data": { ... } }`. `data` is the record as it stands at the end of the change, in exactly the shape the read API returns for it (section 9), so the same no-driver-details rule holds. A `payment.reversed` carries the payment as it was just before it was removed.
 

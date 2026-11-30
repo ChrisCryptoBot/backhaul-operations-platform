@@ -78,7 +78,7 @@ describe.skipIf(!run)("a statement with no loads", () => {
     const one = await start(co);
     if (!one.ok) throw new Error(JSON.stringify(one));
     expect(await started()).toContain("no loads; $200.00 owed on advances");
-    expect(await discardSettlement(one.id, now, W, null)).toMatchObject({ ok: true });
+    expect(await discardSettlement(one.id, "Not needed", now, W, null)).toMatchObject({ ok: true });
 
     const old = await prisma.settlement.create({ data: { workspaceId: W, driverId: co, number: "ST-OLD", status: "final", periodStart: new Date("2026-10-01T00:00:00Z"), periodEnd: new Date("2026-10-07T00:00:00Z"), total: 100, finalizedAt: new Date("2026-10-10T00:00:00Z") } });
     await prisma.fuelTransaction.create({ data: { workspaceId: W, provider: "wex", externalId: "SNL-F", postedAt: new Date("2026-10-03T00:00:00Z"), amount: 75, status: "void", settlementId: old.id } });

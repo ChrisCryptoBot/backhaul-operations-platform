@@ -8,7 +8,7 @@ import { yearBounds } from "./form1099";
 import { allowedFor } from "./scope";
 import { resolvedWorkerTypes } from "./worker-type";
 import { workspaceTimezone } from "./zone";
-import { terminalFilter } from "@/lib/scope";
+import { terminalFilter, terminalIs } from "@/lib/scope";
 
 /**
  * Paying a contractor with no TIN on file (Payroll plan Phase 3, Q7). Once what they were paid this year (box 1 gross, every way it was paid) plus this statement
@@ -77,7 +77,7 @@ export async function allowPayWithoutTin(id: string, reasonRaw: string, who: str
   const reason = (reasonRaw ?? "").trim().slice(0, 300);
   if (reason.length < 5) return { ok: false, error: "Say why, in a few words: it goes in the audit trail with your name." };
   const al = await allowedFor(workspaceId, allowed);
-  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...(al == null ? {} : { driver: { terminal: terminalFilter(al) } }) }, include: { driver: { select: { name: true } } } });
+  const s = await prisma.settlement.findFirst({ where: { id, workspaceId, ...(al == null ? {} : { driver: terminalIs(al) }) }, include: { driver: { select: { name: true } } } });
   if (!s) return { ok: false, error: "That statement does not exist." };
   if (s.status !== "final" || s.paidAt) return { ok: false, error: `${s.number} is not waiting to be paid.` };
   if (s.tinOverrideAt) return { ok: true };

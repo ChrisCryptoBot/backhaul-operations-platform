@@ -50,7 +50,6 @@ const EXEMPT: Record<string, string> = {
   "components/desk/integrations-panel.tsx": "secrets: typed once, sent to the server and emptied; a key must never be kept in a draft or in browser storage",
   "components/desk/public/demo-sign-in.tsx": "display-only demo fields filled by its one button; nothing is typed, kept or checked",
   "components/desk/global-search.tsx": "a search box: a result is picked at once",
-  "components/desk/kit/modal.tsx": "a confirmation's reason is typed where it is asked and sent at once",
   // A filter or a pick that goes into the address (GET): the sidebar remembers it per module (rememberedQuery).
   "components/desk/tracker-import-panel.tsx": "a file import: the file cannot be kept, and the column match is read back from the file each time it is chosen",
   "components/desk/load-import-panel.tsx": "a file import: the file cannot be kept, and the column match is read back from the file each time it is chosen",

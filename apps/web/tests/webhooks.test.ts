@@ -90,7 +90,7 @@ describe("retries and the form", () => {
   });
 
   test("an address needs at least one of the eight events", () => {
-    expect(WEBHOOK_EVENTS).toHaveLength(8);
+    expect(WEBHOOK_EVENTS).toHaveLength(11);
     expect(cleanEndpointInput({ url: " https://x.example.com ", label: "  Books   sync ", events: ["payment.applied", "invoice.created"] })).toEqual({ ok: true, url: "https://x.example.com", label: "Books sync", events: ["invoice.created", "payment.applied"] });
     expect(cleanEndpointInput({ url: "https://x.example.com", label: "", events: [] })).toMatchObject({ ok: false });
     expect(cleanEndpointInput({ url: "https://x.example.com", label: "", events: ["load.created"] })).toMatchObject({ ok: false });
@@ -174,6 +174,14 @@ describe("every money write path queues its event, inside its own transaction", 
     within("server/tl/invoicing.ts", "async function voidSharedInvoice", 'emitInvoice(tx, workspaceId, invoiceId, "voided"', "return true;");
     within("server/tl/settlement.ts", "export async function finalizeSettlement", 'emitStatement(tx, workspaceId, id, "finalized"', 'action: "statement_finalized"');
     within("server/tl/settlement.ts", "export async function voidSettlement", 'emitStatement(tx, workspaceId, id, "voided"', 'action: "statement_voided"');
+    // Settlements plan 7.1: paid, sent to payroll and refused by payroll, each inside its own write.
+    within("server/tl/settlement.ts", "export async function markSettlementPaid", 'emitStatement(tx, workspaceId, id, "paid"', 'action: "statement_paid"');
+    within("server/tl/settlement.ts", "export async function markPaidBatch", 'emitStatement(tx, workspaceId, s.id, "paid"', 'action: "statement_paid"');
+    within("server/partners/payroll.ts", "export async function sendToPayroll", 'emitStatement(tx, workspaceId, r.id, "sent_to_payroll"', 'action: "payroll_sent"');
+    within("server/partners/payroll.ts", "export async function sendToPayroll", 'emitStatement(tx, workspaceId, r.id, "payroll_rejected"', "refused at");
+    within("server/partners/payroll.ts", "export async function resolvePayrollStatus", 'emitStatement(tx, workspaceId, id, "paid"', 'action: "payroll_status_resolved"');
+    within("server/partners/events.ts", "export async function applyPayrollPaid", 'emitStatement(tx, workspaceId, m.id, "paid"', 'action: "partner_event"');
+    within("server/partners/events.ts", "export async function applyPayrollRejected", 'emitStatement(tx, workspaceId, r.id, "payroll_rejected"', 'action: "partner_event"');
     // the record-level credit memo (an invoice of several loads) too
     const inv = src("server/tl/invoicing.ts");
     expect(inv.split('emitInvoice(tx, workspaceId, memo.id, "created"').length - 1).toBe(2);

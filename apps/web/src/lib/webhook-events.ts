@@ -1,7 +1,7 @@
 /**
  * Outbound webhook events and rules a screen may also read (docs/MONEY_PLAN.md, Wave 7 step 3). Pure and safe in a browser: the signing itself is src/lib/webhook-sign.ts.
  */
-export const WEBHOOK_EVENTS = ["invoice.created", "invoice.voided", "credit_memo.created", "credit_memo.voided", "payment.applied", "payment.reversed", "statement.finalized", "statement.voided"] as const;
+export const WEBHOOK_EVENTS = ["invoice.created", "invoice.voided", "credit_memo.created", "credit_memo.voided", "payment.applied", "payment.reversed", "statement.finalized", "statement.voided", "statement.sent_to_payroll", "statement.payroll_rejected", "statement.paid"] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 /** The event a person sends from Settings to check a receiver. Never a money event. */
 export const TEST_EVENT = "webhook.test";
@@ -15,7 +15,10 @@ export const EVENT_LABEL: Record<WebhookEvent, string> = {
   "payment.applied": "Payment recorded",
   "payment.reversed": "Payment taken back",
   "statement.finalized": "Driver statement finalized",
-  "statement.voided": "Driver statement voided"
+  "statement.voided": "Driver statement voided",
+  "statement.sent_to_payroll": "Driver statement sent to payroll",
+  "statement.payroll_rejected": "Payroll refused a driver statement",
+  "statement.paid": "Driver statement paid"
 };
 
 

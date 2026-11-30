@@ -1,3 +1,4 @@
+import { WEBHOOK_EVENTS } from "@/lib/webhook-events";
 import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -165,7 +166,7 @@ export async function resetShowcase(now = new Date()): Promise<ShowcaseResult> {
         assignment: { create: { driverId: driver.id, payKind: "cpm", payRate: 0.6, status: "accepted" } }
       }
     });
-    const ep = await createEndpoint({ url: RECEIVER_URL, label: "Built-in receiver", events: ["invoice.created", "invoice.voided", "credit_memo.created", "credit_memo.voided", "payment.applied", "payment.reversed", "statement.finalized", "statement.voided"] }, "Showcase", now, W, { resolver: builtInResolver, production: true });
+    const ep = await createEndpoint({ url: RECEIVER_URL, label: "Built-in receiver", events: [...WEBHOOK_EVENTS] }, "Showcase", now, W, { resolver: builtInResolver, production: true });
     if (!ep.ok) throw new Error(ep.error);
   });
   received.length = 0;

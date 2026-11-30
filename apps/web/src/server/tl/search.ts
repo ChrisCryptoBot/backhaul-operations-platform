@@ -1,10 +1,11 @@
 import { notQuote } from "@/lib/quote-status";
 import { prisma } from "@/lib/db";
 import { currentWorkspaceId } from "./workspace";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { inTerminal } from "./terminal-sql";
 import { periodText } from "@/lib/settlement";
 import { usd } from "@/lib/desk-format";
+import { num } from "./convert";
 
 /**
  * The header search: loads, drivers, brokers and cities that match what was typed.
@@ -56,7 +57,7 @@ export async function searchDesk(raw: string, workspaceId = currentWorkspaceId()
     prisma.load.findMany({ where: { workspaceId, deletedAt: null, ...notQuote, AND: [here, { OR: [has("originAddress"), has("destinationAddress")] }] }, select: { originAddress: true, destinationAddress: true }, take: 300 }),
     opts.statements
       ? prisma.settlement.findMany({
-          where: { workspaceId, ...(terminals == null ? {} : { driver: { terminal: terminalFilter(terminals) } }), OR: [has("number"), { driver: has("name") }] },
+          where: { workspaceId, ...(terminals == null ? {} : { driver: terminalIs(terminals) }), OR: [has("number"), { driver: has("name") }] },
           select: { id: true, number: true, status: true, periodStart: true, periodEnd: true, total: true, driver: { select: { name: true } } },
           orderBy: [{ createdAt: "desc" }, { id: "asc" }],
           take: 5
@@ -72,6 +73,6 @@ export async function searchDesk(raw: string, workspaceId = currentWorkspaceId()
     ...drivers.map((d): SearchHit => ({ kind: "driver", label: d.name, sub: "Their loads", href: filterHref(d.name) })),
     ...brokers.filter((b) => b.brokerName).map((b): SearchHit => ({ kind: "broker", label: b.brokerName!, sub: `${b._count._all} ${b._count._all === 1 ? "load" : "loads"}`, href: filterHref(b.brokerName!) })),
     ...cities.map((c): SearchHit => ({ kind: "city", label: c, sub: "Loads to or from here", href: filterHref(c) })),
-    ...statements.map((s): SearchHit => ({ kind: "statement", label: s.number, sub: `${s.driver.name} · ${periodText(s.periodStart.toISOString().slice(0, 10), s.periodEnd.toISOString().slice(0, 10))} · ${s.status === "draft" ? "draft" : s.status === "void" ? "void" : usd(Number(s.total ?? 0), 2)}`, href: `/settlements/${s.id}` }))
+    ...statements.map((s): SearchHit => ({ kind: "statement", label: s.number, sub: `${s.driver.name} · ${periodText(s.periodStart.toISOString().slice(0, 10), s.periodEnd.toISOString().slice(0, 10))} · ${s.status === "draft" ? "draft" : s.status === "void" ? "void" : usd(num(s.total), 2)}`, href: `/settlements/${s.id}` }))
   ];
 }

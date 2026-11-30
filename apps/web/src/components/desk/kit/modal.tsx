@@ -2,6 +2,7 @@
 
 import React from "react";
 import { createPortal } from "react-dom";
+import { useDraft } from "./use-draft";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -69,12 +70,22 @@ export function Modal({ open, onClose, eyebrow, title, children, footer, wide, x
   );
 }
 
-/** Confirm a consequential action. With `askReason`, the person gives a reason that is handed to onConfirm (and recorded by the caller). */
-export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confirmLabel = "Confirm", destructive, askReason, confirmDisabled, children }: { open: boolean; onClose: () => void; onConfirm: (reason: string) => void; title: string; eyebrow?: string; confirmLabel?: string; destructive?: boolean; askReason?: boolean; /** Holds the confirm button until something in the body is done (a box ticked). */ confirmDisabled?: boolean; children?: React.ReactNode }) {
-  const [reason, setReason] = React.useState("");
+/**
+ * Confirm a consequential action. With `askReason`, the person gives a reason that is handed to onConfirm (and recorded by the caller). With `draftKey` too, the typed reason survives leaving
+ * or refreshing (useDraft, the desk's rule for typed fields) and is let go only when onConfirm resolves true (the action went through); without it, the reason starts empty each time.
+ */
+export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confirmLabel = "Confirm", destructive, askReason, draftKey, confirmDisabled, children }: { open: boolean; onClose: () => void; onConfirm: (reason: string) => void | Promise<boolean | void>; title: string; eyebrow?: string; confirmLabel?: string; destructive?: boolean; askReason?: boolean; draftKey?: string; /** Holds the confirm button until something in the body is done (a box ticked). */ confirmDisabled?: boolean; children?: React.ReactNode }) {
+  const [plain, setPlain] = React.useState("");
+  const [kept, setKept, draft] = useDraft(draftKey ?? "confirm-dialog:unkept", "");
+  const reason = draftKey ? kept : plain;
+  const setReason = draftKey ? setKept : setPlain;
   React.useEffect(() => {
-    if (open) setReason("");
-  }, [open]);
+    if (open && !draftKey) setPlain("");
+  }, [open, draftKey]);
+  const confirm = () => {
+    const out = onConfirm(reason.trim());
+    if (draftKey && out && typeof (out as Promise<boolean | void>).then === "function") void (out as Promise<boolean | void>).then((ok) => (ok === true ? draft.saved() : undefined));
+  };
   const blocked = (askReason === true && reason.trim().length < 3) || confirmDisabled === true;
   return (
     <Modal
@@ -85,7 +96,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confir
       footer={
         <>
           <button type="button" className="tl-btn" onClick={onClose}>Cancel</button>
-          <button type="button" className={`tl-btn ${destructive ? "danger" : "primary"}`} disabled={blocked} onClick={() => onConfirm(reason.trim())}>
+          <button type="button" className={`tl-btn ${destructive ? "danger" : "primary"}`} disabled={blocked} onClick={confirm}>
             {confirmLabel}
           </button>
         </>

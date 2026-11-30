@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { termList, terminalFilter, type Terminals } from "@/lib/scope";
+import { termList, terminalFilter, type Terminals, terminalIs, termListLower } from "@/lib/scope";
 import { recordAudit } from "./audit";
 import { allowedFor } from "./scope";
 import { currentWorkspaceId } from "./workspace";
@@ -21,7 +21,7 @@ type Raw = { driverId: string; driverName: string; loadId: string; loadNumber: s
 
 /** What waits to be decided, the oldest first: for one driver, or everyone in the person's terminals. */
 export async function payItems(workspaceId: string, q: { driverId?: string; terminal?: Terminals } = {}, db: Db = prisma): Promise<PayItem[]> {
-  const who = Prisma.sql`${q.driverId ? Prisma.sql`and d.id = ${q.driverId}` : Prisma.empty} ${q.terminal != null ? Prisma.sql`and d.terminal = any(${termList(q.terminal)})` : Prisma.empty}`;
+  const who = Prisma.sql`${q.driverId ? Prisma.sql`and d.id = ${q.driverId}` : Prisma.empty} ${q.terminal != null ? Prisma.sql`and lower(d.terminal) = any(${termListLower(q.terminal)})` : Prisma.empty}`;
   // Cleared by a decision or by a typed line for the load on a final statement of that driver's, made since the thing itself happened.
   const open = (ref: Prisma.Sql) => Prisma.sql`
     and not exists (select 1 from driver_pay_decisions x where x.driver_id = d.id and x.load_id = l.id and x.decided_at >= ${ref})
@@ -72,7 +72,7 @@ const MAX_REASON = 300;
 
 const driverIn = async (workspaceId: string, driverId: string, allowed?: Terminals) => {
   const al = await allowedFor(workspaceId, allowed);
-  return prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...(al == null ? {} : { terminal: terminalFilter(al) }) }, select: { id: true, name: true } });
+  return prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIs(al) }, select: { id: true, name: true } });
 };
 
 /** "No driver pay owed" for one load, with why. Only for something that waits; audited on the load, so its own history says it was decided and by whom. */
