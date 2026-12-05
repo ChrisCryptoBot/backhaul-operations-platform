@@ -141,6 +141,11 @@ export async function rankDrivers(load: RankLoad, workspaceId: string, terminal:
 /** How many drivers a picker shows before the dispatcher searches: the best fits, and whoever is on the load already. */
 export const PICKER_SIZE = 12;
 
+/** The same list for someone who may not see driver pay (no billing capability): no pay figure leaves the server, only whether each driver has a usual pay to be saved. */
+export function withoutPay(options: AssignDriverOption[]): AssignDriverOption[] {
+  return options.map((d) => ({ ...d, payKind: null, payRate: null, noUsualPay: d.payKind == null || d.payRate == null }));
+}
+
 export function pickerOptions(options: AssignDriverOption[], keepId?: string | null): AssignDriverOption[] {
   const top = options.slice(0, PICKER_SIZE);
   const keep = keepId && !top.some((o) => o.id === keepId) ? options.find((o) => o.id === keepId) : null;

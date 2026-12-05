@@ -148,9 +148,9 @@ function RowActions({ r, col, label }: { r: BoardRow; col: QueueColumn; label: s
 }
 
 /** A load a driver dropped at a relay point, waiting in the yard for its next driver: handed over from here, with the same form as on the load. */
-async function HandoffRow({ h, may }: { h: OpenHandoff; may: boolean }) {
+async function HandoffRow({ h, may, seesPay }: { h: OpenHandoff; may: boolean; seesPay: boolean }) {
   const level = handoffLevel(h, new Date());
-  const options = may ? await receiveOptions(h.load.id) : null;
+  const options = may ? await receiveOptions(h.load.id, { seesPay }) : null;
   return (
     <li className="dq-row row-open">
       <div className="dq-top">
@@ -175,7 +175,8 @@ async function HandoffRow({ h, may }: { h: OpenHandoff; may: boolean }) {
               handoff={{ id: h.id, type: h.type, locationName: h.locationName, tractorOutId: h.tractorOutId, tractorOutName: h.tractorOutName, sealNumber: h.sealNumber }}
               drivers={options.drivers}
               trucks={options.trucks}
-              rateConTotal={rateConTotal(num(h.load.quotedRevenue), num(h.load.fuelSurcharge))}
+              rateConTotal={seesPay ? rateConTotal(num(h.load.quotedRevenue), num(h.load.fuelSurcharge)) : 0}
+              payHidden={!seesPay}
               blockedByDiscrepancy={h.state === "disputed"}
             />
           </span>
@@ -207,6 +208,8 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   const tomorrow = keyOf(now + 86_400_000);
   // A viewer, a driver manager or the accounting office reads this page; the buttons that change a driver are only for someone the server would let do it.
   const mayAssign = dispatchAccess.ok;
+  // Driver pay only for someone who may see it: the handoff's Receive form gets no pay without billing, and the server saves the driver's usual pay.
+  const seesPay = mayAssign && (await checkAccess("billing_details")).ok;
   const inYard = new Set(waiting.map((h) => h.loadId));
   const equipments = [...new Set(rows.map((r) => r.equipment).filter((e): e is string => e != null))].sort();
   const placed = rows.filter((r) => passes(r, filter, now, keyOf, today, tomorrow)).map((r) => ({ r, col: queueColumnOf(r, inYard.has(r.id)) }));
@@ -278,7 +281,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
         <Card title={`Awaiting handoff · ${waiting.length}`} className="tl-card">
           <ul className="dq">
             {waiting.map((h) => (
-              <HandoffRow key={h.id} h={h} may={mayAssign} />
+              <HandoffRow key={h.id} h={h} may={mayAssign} seesPay={seesPay} />
             ))}
           </ul>
         </Card>

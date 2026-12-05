@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { reviveImportedInvoice } from "./invoice-records";
 import { prisma } from "@/lib/db";
 import { DELETE_REASONS, isDeleteReason, reasonLabel } from "@/lib/disruptions";
 import { LOAD_STATUS } from "@/lib/desk-format";
@@ -106,6 +107,8 @@ export async function restoreLoad(loadId: string, now = new Date(), workspaceId 
     const nextStatus = reoffer ? loadStatusFor("dispatched") : load.status;
     const out = await tx.load.updateMany({ where: { id: load.id, workspaceId, deletedAt: { not: null }, ...inTerminal(scope) }, data: { deletedAt: null, ...(reoffer ? { status: nextStatus } : {}) } });
     if (out.count !== 1) return { ok: false, error: "That load was already restored." };
+    // A load of a removed import: the invoice its file brought was voided with the import, and is what it was again.
+    await reviveImportedInvoice(tx, workspaceId, load.id, load.paymentStatus);
     if (reoffer) {
       await tx.assignment.update({
         where: { loadId: load.id },

@@ -26,6 +26,11 @@ export type HistoryQuery = {
   terminal?: Terminals;
   /** Rows only: no month totals and no customer record (a file being written does not need them). */
   lean?: boolean;
+  /**
+   * Whether the person may see driver pay and margin (billing_details). Without it the margin sorts (net pay, profit a mile, $ an hour) are not
+   * reachable, from the page or the address: they order by "newest" (Chris 2026-11-24: margin only with billing). Off unless the caller says so.
+   */
+  seesPay?: boolean;
 };
 export type HistoryPage = {
   rows: BoardRow[];
@@ -90,7 +95,8 @@ const FILTER_SQL: Record<HistoryFilter, Prisma.Sql> = {
 
 export async function listHistory(query: HistoryQuery = {}, workspaceId = currentWorkspaceId()): Promise<HistoryPage> {
   const filter = asHistoryFilter(query.filter);
-  const sort = asHistorySort(query.sort);
+  const asked = asHistorySort(query.sort);
+  const sort: HistorySort = query.seesPay !== true && (PROFIT_SORTS as readonly string[]).includes(asked) ? "newest" : asked;
   const q = query.q?.trim() ?? "";
   const pageSize = query.pageSize && query.pageSize > 0 ? query.pageSize : HISTORY_PAGE_SIZE;
   const where = whereSql(workspaceId, q, query.lane, query.terminal);

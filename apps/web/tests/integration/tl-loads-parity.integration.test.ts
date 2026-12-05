@@ -134,7 +134,7 @@ describe.skipIf(!run)("loads parity on the demo database", () => {
     const rows = (await listBoardRows(W, "all")).filter((r) => r.loadNumber === "LP-D");
     expect(rows[0]).toMatchObject({ netPay: null, profitPerMile: null, profitPerHour: null });
     for (const sort of ["net", "profit", "rph"]) {
-      const h = await listHistory({ sort }, W);
+      const h = await listHistory({ sort, seesPay: true }, W);
       expect(h.sort).toBe(sort);
       expect(h.rows.map((r) => r.loadNumber)).toContain("LP-D");
       expect(h.windowed).toBe(false);

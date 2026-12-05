@@ -102,33 +102,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Driver Cab Dispatch Sheet (Replaces raw JSON) */
-.cp-cab-sheet {
-  display: grid;
-  gap: var(--db-3);
-  padding: var(--db-3);
-  background: var(--db-bg-inset);
-  border: 1px solid var(--db-border-strong);
-  border-radius: var(--db-r-md);
-}
-
-.cp-cab-sheet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--db-border-soft);
-  padding-bottom: var(--db-2);
-}
-
-.cp-cab-sheet-head h4 {
-  margin: 0;
-  font-family: var(--db-font-head);
-  font-size: var(--db-text-sm);
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--db-accent-fg);
-}
+/* What the driver sees (loads review 2026-12-05, L10): ruled rows, no boxes; it is information, not a decision. */
+.cp-cab-sheet { display: grid; gap: var(--db-2); }
+.cp-cab-sheet-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--db-3); flex-wrap: wrap; border-bottom: 1px solid var(--db-border-soft); padding-bottom: var(--db-2); }
+.cp-cab-sheet-head h4 { margin: 0; font-family: var(--db-font-head); font-size: var(--db-text-sm); font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--db-accent-fg); }
+.cp-cab-who { font-size: 11px; color: var(--db-fg-dim); }
+.cp-cab-pay { font-size: 12px; }
+.cp-cab-stops { margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.cp-cab-stops > li { padding: 6px 0; border-top: 1px solid var(--db-border-soft); }
+.cp-cab-stops > li:first-child { border-top: 0; }
+.cp-cab-line { display: flex; justify-content: space-between; gap: var(--db-3); }
+.cp-cab-role { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--db-fg-mid); }
+.cp-cab-when, .cp-cab-ref { font-size: 11px; color: var(--db-fg-dim); }
+.cp-cab-dock { font-size: 11px; color: var(--db-warn); }
+.cp-cab-note { margin: 0; font-size: 11px; line-height: 1.4; color: var(--db-fg-dim); }
 
 /* Document Workbench Layout (Full Width, Zero Collisions) */
 .cp-doc-workbench {

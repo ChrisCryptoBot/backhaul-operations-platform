@@ -54,8 +54,6 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
 Phone (TrueLane) touchpoints (paths from TRUELANE/):
   - constants/trailerData.ts
 Memory notes for this module (leads, re-check every claim): telematics-radar-status.md, desk-whereabouts-history-status.md
-Earlier review / plan files (re-check each item: fixed, open, or wrong):
-  - C:\Users\14698\.claude\plans\restart-dev-first-then-cozy-naur.md
 Desk docs (dispatch-desk/docs): TELEMATICS_RADAR.md, ASSET_HISTORY.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

@@ -127,6 +127,26 @@ export async function removeLastInvoicePayment(tx: Tx, invoiceId: string, opts: 
   return last;
 }
 
+/**
+ * The invoice record an import wrote for one of its loads (ensureInvoiceRecords: id "ini_" + the load's id). Such a record is the file's history, not a bill the desk
+ * sent: it was never announced to partners (no invoice.created), so when its import is removed it is voided quietly, and it comes back if the load is restored.
+ */
+export const IMPORT_REMOVED_REASON = "Import removed";
+export const importedInvoiceId = (loadId: string) => `ini_${loadId}`;
+
+/** Removing an import: the import's own invoice records for these loads are voided with them (Chris 2026-12-05). Returns how many. */
+export async function voidImportedInvoices(tx: Tx, workspaceId: string, loadIds: string[], now: Date): Promise<number> {
+  if (loadIds.length === 0) return 0;
+  const out = await tx.invoice.updateMany({ where: { workspaceId, id: { in: loadIds.map(importedInvoiceId) }, status: { not: "void" } }, data: { status: "void", voidedAt: now, voidReason: IMPORT_REMOVED_REASON } });
+  return out.count;
+}
+
+/** A load of a removed import restored: the invoice record its import wrote, voided by the removal, is what it was again (paid or open, as the load still says). */
+export async function reviveImportedInvoice(tx: Tx, workspaceId: string, loadId: string, paymentStatus: string | null): Promise<void> {
+  if (!paymentStatus) return;
+  await tx.invoice.updateMany({ where: { workspaceId, id: importedInvoiceId(loadId), status: "void", voidReason: IMPORT_REMOVED_REASON }, data: { status: paymentStatus === "paid" ? "paid" : "open", voidedAt: null, voidReason: null } });
+}
+
 /** An invoice taken back keeps its record (its number stays used); it is void, with the reason. */
 export async function voidInvoiceRecord(tx: Tx, invoiceId: string, reason: string, now: Date): Promise<void> {
   const inv = await tx.invoice.update({ where: { id: invoiceId }, data: { status: "void", voidedAt: now, voidReason: reason }, select: { workspaceId: true } });

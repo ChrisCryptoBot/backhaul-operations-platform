@@ -150,8 +150,8 @@ describe.runIf(run)("the desk at the size of a big fleet", () => {
     const terminal = (await prisma.vehicle.findFirst({ where: { terminal: { not: null } }, select: { terminal: true } }))?.terminal ?? null;
     expect(await best(() => listHistory({ terminal }))).toBeLessThan(500);
     // The profit sorts price the latest thousand finished loads one by one (the figures come from the cost profile's math), so they cost about a second.
-    expect(await best(() => listHistory({ sort: "profit" }))).toBeLessThan(2_000);
-    expect(await best(() => listHistory({ sort: "rph", filter: "owed" }))).toBeLessThan(2_000);
+    expect(await best(() => listHistory({ sort: "profit", seesPay: true }))).toBeLessThan(2_000);
+    expect(await best(() => listHistory({ sort: "rph", filter: "owed", seesPay: true }))).toBeLessThan(2_000);
     // One page of a file being written (a thousand rows, no month totals): a 25,000-row file is twenty-five of these.
     expect(await best(() => listHistory({ pageSize: 1000, lean: true }))).toBeLessThan(2_000);
     expect(await best(() => Promise.all([countDeletedLoads(), listDeletedLoads()]))).toBeLessThan(300);

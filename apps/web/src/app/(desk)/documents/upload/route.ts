@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
+import { refreshLoadPaths } from "@/server/tl/refresh-loads";
 import { ATTACHMENT_MAX_BYTES, checkAttachment } from "@/lib/attachments";
 import { guardRoute } from "@/server/tl/access";
 import { addLoadDocument } from "@/server/tl/documents";
@@ -31,7 +31,6 @@ export async function POST(req: Request) {
   if (!checked.ok) return NextResponse.json({ ok: false, error: checked.error }, { status: 400 });
   const out = await addLoadDocument(text("loadId"), text("kind"), checked, new Date(), undefined, currentActor(), text("stopId") || null, text("toDriver") === "1");
   if (!out.ok) return NextResponse.json(out, { status: 400 });
-  revalidatePath("/loads");
-  revalidatePath("/invoices");
+  refreshLoadPaths();
   return NextResponse.json(out);
 }

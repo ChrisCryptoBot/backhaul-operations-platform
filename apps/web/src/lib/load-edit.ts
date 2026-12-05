@@ -1,4 +1,5 @@
 import { LOAD_LIMITS } from "./load-limits";
+import { readDecimal, readWhole } from "./numbers";
 import { roleOfStop } from "./stop-role";
 import { OTHER_TRAILER_MAX, OTHER_TRAILER_PREFIX, TRAILER_TYPES, isOtherTrailer } from "@/truelane/constants/trailerData";
 import { parseCentralLocal, toCentralLocal } from "./zoned";
@@ -156,9 +157,9 @@ export const splitRefs = (s: string): string[] =>
 export function validateLoadEdit(v: LoadEditValues, fallbackZone?: string): LoadEditCheck {
   const errors: Record<string, string> = {};
   const num = (key: string, raw: string, label: string, min: number, max: number, whole = false): number | null => {
-    const s = t(raw).replace(/,/g, "");
-    if (s === "") return null;
-    const n = Number(s);
+    // Strict (lib/numbers.ts): "0x10" or "1e3" is a mistake to show, not a number to save.
+    const n = whole ? readWhole(raw) : readDecimal(raw, { signed: min < 0 });
+    if (n == null) return null;
     if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) {
       errors[key] = `${label}: ${whole ? "a whole number" : "a number"} from ${min} to ${max.toLocaleString("en-US")}.`;
       return null;

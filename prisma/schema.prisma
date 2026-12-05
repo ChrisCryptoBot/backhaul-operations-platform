@@ -2524,27 +2524,38 @@ model FactoringBatchInvoice {
 
 /// OS&D (overage, shortage, damage, refused) freight claim tracked against 49 CFR Part 370 acknowledgment (+30d) and decision (+120d) deadlines.
 model LoadClaim {
-  id             String   @id @default(cuid())
-  workspaceId    String   @map("workspace_id")
-  loadId         String   @map("load_id")
+  id              String    @id @default(cuid())
+  workspaceId     String    @map("workspace_id")
+  loadId          String    @map("load_id")
   /// overage | shortage | damage | refused
-  type           String
-  pieces         Int?
-  amount         Decimal? @db.Decimal(12, 2)
-  claimant       String?
-  externalNumber String?  @map("external_number")
-  openedAt       DateTime @default(now()) @map("opened_at")
-  ackBy          DateTime @map("ack_by")
-  decideBy       DateTime @map("decide_by")
-  /// open | acknowledged | settled | denied | closed
-  status         String   @default("open")
-  note           String?
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  type            String
+  pieces          Int?
+  amount          Decimal?  @db.Decimal(12, 2)
+  claimant        String?
+  externalNumber  String?   @map("external_number")
+  openedAt        DateTime  @default(now()) @map("opened_at")
+  ackBy           DateTime  @map("ack_by")
+  decideBy        DateTime  @map("decide_by")
+  /// open | acknowledged | settled | denied | closed; forward only (lib/claims.ts CLAIM_NEXT).
+  status          String    @default("open")
+  note            String?
+  /// The claim's own successive file number on this desk (49 CFR 370.5(b)): CL-0001, never given twice.
+  claimNumber     String    @map("claim_number")
+  /// Stamped when it is marked acknowledged in writing (370.5(a)); blank on a claim acknowledged before the desk kept the date.
+  acknowledgedAt  DateTime? @map("acknowledged_at")
+  /// Stamped when it is settled or denied (370.9(a)).
+  decidedAt       DateTime? @map("decided_at")
+  /// The last written status letter, due at the 120 days and each 60 days after while it is undecided (370.9(a)).
+  statusAdvisedAt DateTime? @map("status_advised_at")
+  /// Removed (an open claim recorded by mistake): kept, hidden, so its number is never given again.
+  removedAt       DateTime? @map("removed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   load      Load      @relation(fields: [loadId], references: [id], onDelete: Cascade)
 
+  @@unique([workspaceId, claimNumber])
   @@index([workspaceId, loadId])
   @@index([workspaceId, status, ackBy])
   @@map("load_claims")

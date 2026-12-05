@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import React from "react";
 import { removeDocumentAction, setDocumentToDriverAction } from "@/app/(desk)/actions";
 import { ATTACHMENT_MAX_BYTES, ACCEPT, sizeLabel } from "@/lib/attachments";
-import { CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, goesToDriver, type DocKind } from "@/lib/documents";
+import { CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, goesToDriver, isKeptPaper, type DocKind } from "@/lib/documents";
 import { useToast } from "./kit/toast";
 
 export type DocItem = { id: string; kind: DocKind; name: string; bytes: number; when: string; by: string; /** The delivery stop a proof of delivery belongs to, in words ("Stop 3, Columbus Receiving"). */ stop?: string | null; /** Kind "other": sent to the driver's phone. */ toDriver?: boolean };
@@ -19,6 +19,7 @@ export function LoadDocuments({
   items,
   locked,
   canRemove = true,
+  papersKept = null,
   defaultKind = "other",
   deliveryStops = [],
   selectedId,
@@ -29,6 +30,8 @@ export function LoadDocuments({
   items: DocItem[];
   locked: string | null;
   canRemove?: boolean;
+  /** Why the delivery papers (lib/documents.ts KEPT_PAPERS) can no longer be removed: their Remove is not offered, and this is said once. */
+  papersKept?: string | null;
   defaultKind?: DocKind;
   /** The delivery stops, so a proof of delivery can be tied to one when there is more than one. */
   deliveryStops?: DeliveryStopOption[];
@@ -171,7 +174,7 @@ export function LoadDocuments({
                       {d.toDriver ? "Take back from driver" : "Send to driver"}
                     </button>
                   ) : null}
-                  {locked || !canRemove ? null : confirming === d.id ? (
+                  {locked || !canRemove || (papersKept && isKeptPaper(d.kind)) ? null : confirming === d.id ? (
                     <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
                       <span className="tl-sub" style={{ fontSize: 11, color: "var(--db-neg)" }}>Remove?</span>
                       <button type="button" className="tl-btn sm" disabled={busy} onClick={() => void remove(d).then(() => setConfirming(null))}>
@@ -192,6 +195,7 @@ export function LoadDocuments({
           })}
         </ul>
       )}
+      {!locked && canRemove && papersKept && items.some((d) => isKeptPaper(d.kind)) ? <p className="tl-note u-mb8">{papersKept}</p> : null}
       {locked ? (
         <p className="tl-note">{locked}</p>
       ) : (

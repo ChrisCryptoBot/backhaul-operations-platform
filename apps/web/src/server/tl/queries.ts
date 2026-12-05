@@ -165,7 +165,7 @@ export const agingFor = agingSummary;
 
 // ── Load detail, drivers, trucks, invoices ─────────────────────────────────────────────────────
 
-import { pickerOptions, rankDrivers } from "./driver-rank";
+import { pickerOptions, rankDrivers, withoutPay } from "./driver-rank";
 import { currentTerminal } from "./terminal";
 import { allowedFor, currentAllowed } from "./scope";
 import { inTerminal } from "./terminal-sql";
@@ -175,7 +175,15 @@ import { openHandoffByLoad } from "./relay";
 import { driverIsContractor, workspacePaySettings } from "./dispatch";
 import { contractorMoney, driverFacingPay, projectLoadToSummary, type LoadSummary, type PayKind } from "./projector";
 
-export async function getLoadDetail(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
+/** What the drawer shows as "What the driver sees": the phone's summary, with the driver's pay (and a contractor's load money) only for someone who may see pay. */
+export type DeskDriverView = Omit<LoadSummary, "driver_pay" | "contractor"> & Partial<Pick<LoadSummary, "driver_pay" | "contractor">>;
+
+/**
+ * One load for the drawer. `seesPay` (billing_details): without it no driver pay leaves the server, neither the driver's summary pay nor the
+ * pay of the drivers offered to take it (Chris 2026-11-24: driver pay and margin only with billing). Off unless the caller says so.
+ */
+export async function getLoadDetail(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { seesPay?: boolean } = {}) {
+  const seesPay = opts.seesPay === true;
   const scope = await allowedFor(workspaceId, allowed);
   // The decision is read here only (the board shares loadInclude and does not need it): how the quote became this load.
   const l = await prisma.load.findFirst({ where: { id, workspaceId, deletedAt: null, ...notQuote, ...inTerminal(scope) }, include: { ...loadInclude, decisions: { orderBy: { decidedAt: "desc" as const }, take: 1 } } });
@@ -189,15 +197,15 @@ export async function getLoadDetail(id: string, workspaceId = currentWorkspaceId
   const assignable = l.status === "draft" || l.status === "accepted";
   const ranked = assignable ? await rankDrivers(l, workspaceId, await currentTerminal(workspaceId), scope) : { options: [], fits: [] };
   const [driverOptions, isContractor, paySettings] = [
-    pickerOptions(ranked.options, l.assignment?.driverId),
+    seesPay ? pickerOptions(ranked.options, l.assignment?.driverId) : withoutPay(pickerOptions(ranked.options, l.assignment?.driverId)),
     l.assignment ? await driverIsContractor(l.assignment.driverId, workspaceId) : false,
     await workspacePaySettings(workspaceId)
   ];
-  let driverView: LoadSummary | null = null;
+  let driverView: DeskDriverView | null = null;
   if (l.assignment) {
     const rcTotal = rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge));
     const assignmentPay = { kind: l.assignment.payKind as PayKind, rate: num(l.assignment.payRate) };
-    driverView = projectLoadToSummary(
+    const summary = projectLoadToSummary(
       {
         loadNumber: l.loadNumber,
         poNumber: l.poNumber,
@@ -220,7 +228,12 @@ export async function getLoadDetail(id: string, workspaceId = currentWorkspaceId
       },
       driverFacingPay(assignmentPay, rcTotal)
     );
-    if (isContractor) driverView.contractor = contractorMoney(assignmentPay, rcTotal, driverView.driver_pay.estimate);
+    if (isContractor) summary.contractor = contractorMoney(assignmentPay, rcTotal, summary.driver_pay.estimate);
+    if (seesPay) driverView = summary;
+    else {
+      const { driver_pay: _pay, contractor: _money, ...rest } = summary;
+      driverView = rest;
+    }
   }
   return {
     load: l,

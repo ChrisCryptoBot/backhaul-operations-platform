@@ -22,7 +22,7 @@ import { currentAllowed } from "./scope";
 import { inTerminal } from "./terminal-sql";
 import { currentWorkspaceId } from "./workspace";
 import { loadInclude } from "./queries";
-import { pickerOptions, rankDrivers } from "./driver-rank";
+import { pickerOptions, rankDrivers, withoutPay } from "./driver-rank";
 import { currentTerminal } from "./terminal";
 import type { AssignmentPay } from "./projector";
 
@@ -85,12 +85,14 @@ export async function recordDrop(loadId: string, input: DropInput, now = new Dat
     }
     const leg = await ensureActiveLeg(tx, load, a, now);
     const miles = input.milesDriven ?? null;
-    if (a.payKind === "flat" && (input.flatPay == null || input.flatPay <= 0)) {
+    // A flat driver's leg needs its own amount: the whole load's flat is not this leg's. Someone who may not see pay leaves it to billing (no rate: "needs rate" on the statement).
+    const flatLater = a.payKind === "flat" && input.flatPayLater === true;
+    if (a.payKind === "flat" && !flatLater && (input.flatPay == null || input.flatPay <= 0)) {
       throw new RelayError("bad_handoff", "Enter this driver's flat amount for their leg.");
     }
-    const effectiveRate = a.payKind === "flat" ? input.flatPay! : num(a.payRate);
+    const effectiveRate = flatLater ? null : a.payKind === "flat" ? input.flatPay! : num(a.payRate);
     const rcTotal = rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge));
-    const est = legPayEstimate(a.payKind, effectiveRate, miles, num(load.loadedMiles), rcTotal);
+    const est = effectiveRate == null ? null : legPayEstimate(a.payKind, effectiveRate, miles, num(load.loadedMiles), rcTotal);
     await tx.loadLeg.update({
       where: { id: leg.id },
       data: {
@@ -102,7 +104,7 @@ export async function recordDrop(loadId: string, input: DropInput, now = new Dat
         milesDriven: miles as never,
         milesSource: miles != null ? (input.milesSource as string) : null,
         payKind: a.payKind,
-        payRate: new Prisma.Decimal(effectiveRate),
+        payRate: effectiveRate == null ? null : new Prisma.Decimal(effectiveRate),
         payEstimate: est != null ? new Prisma.Decimal(est) : null
       }
     });
@@ -425,12 +427,16 @@ export async function openHandoffByLoad(loadIds: string[], workspaceId: string) 
 }
 
 
-/** Who can take a dropped load and in what: the best few drivers (the same list and notes as an assignment: a lapsed card blocks, being on another load is a note) and the trucks this person can use. */
-export async function receiveOptions(loadId: string, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
+/**
+ * Who can take a dropped load and in what: the best few drivers (the same list and notes as an assignment: a lapsed card blocks, being on another load is a note) and the trucks this person can use.
+ * `seesPay` false (no billing capability): no driver's pay is in the answer, only whether they have a usual pay; the receive saves that usual pay on the server.
+ */
+export async function receiveOptions(loadId: string, opts: { seesPay: boolean }, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
   const al = allowed !== undefined ? allowed : await currentAllowed(workspaceId);
   const l = await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, ...inTerminal(al) }, include: loadInclude });
   if (!l) return { drivers: [], trucks: [] as Array<{ id: string; name: string }> };
   const ranked = await rankDrivers(l, workspaceId, await currentTerminal(workspaceId), al);
   const vehicles = await prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true, terminal: true }, orderBy: { name: "asc" }, take: 500 });
-  return { drivers: pickerOptions(ranked.options), trucks: vehicles.filter((v) => inScope(al, v.terminal)).map((v) => ({ id: v.id, name: v.name ?? "Unnamed truck" })) };
+  const drivers = pickerOptions(ranked.options);
+  return { drivers: opts.seesPay ? drivers : withoutPay(drivers), trucks: vehicles.filter((v) => inScope(al, v.terminal)).map((v) => ({ id: v.id, name: v.name ?? "Unnamed truck" })) };
 }

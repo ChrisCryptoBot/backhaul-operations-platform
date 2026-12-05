@@ -71,9 +71,49 @@ describe("screens switch off the controls a role cannot use", () => {
     expect(actions).toMatch(/assignFromQueue\(input, \{ usualPayOnly: !seesPay\(me\) \}\)/);
     expect(actions).toMatch(/assignOptions\(loadId, undefined, \{ seesPay: seesPay\(me\) \}\)/);
     const drawer = src("src/components/desk/load-view.tsx");
-    expect(drawer).toContain('payHidden={!may("billing_details")}');
+    expect(drawer).toContain('payHidden={!may("billing_details")}'); // the drawer's Assign form
     expect(src("src/components/desk/assign-modal.tsx")).toContain("payHidden={!data.seesPay}");
     expect(src("src/app/(desk)/drivers/pick/route.ts")).toContain('checkAccess("billing_details")');
+  });
+
+  it("driver pay at a relay handoff and in the drawer's driver sheet follows the billing grant, and is decided on the server (loads review 2026-12-05, L1/L2)", () => {
+    const actions = src("src/app/(desk)/actions.ts");
+    // Receive: the usual pay replaces whatever the form sent, in both receive actions.
+    expect(actions.match(/pay: await receivePayOf\(formData, me\)/g)).toHaveLength(2);
+    expect(actions).toMatch(/async function receivePayOf[\s\S]*?if \(seesPay\(me\)\) return typed;[\s\S]*?usualPayOf\(/);
+    // Drop: both drop actions go through the one reader, which takes no flat amount from someone who may not see pay.
+    expect(actions.match(/recordDrop\(loadId, dropInputOf\(formData, me\)\)/g)).toHaveLength(2);
+    expect(actions).toMatch(/flatPay: pay \? numField\(f, "flatPay"\) : null,\s*flatPayLater: !pay/);
+    // The pickers leave pay out on the server; both Receive forms hide the pay fields.
+    const drawer = src("src/components/desk/load-view.tsx");
+    expect(drawer).toContain("getLoadDetail(id, undefined, undefined, { seesPay })");
+    expect(drawer).toContain("receiveOptions(id, { seesPay })");
+    expect(drawer).toContain("payHidden={!seesPay} blockedByDiscrepancy");
+    expect(drawer).not.toContain("showPay=");
+    const queue = src("src/app/(desk)/dispatch/page.tsx");
+    expect(queue).toContain("receiveOptions(h.load.id, { seesPay })");
+    expect(queue).toContain("payHidden={!seesPay}");
+    expect(src("src/components/desk/relay-forms.tsx")).toContain("payHidden={payHidden}");
+  });
+
+  it("the drawer's driver sheet shows what the phone gets as rows, never the raw payload, and the take-back fold opens only on an action it holds (loads review 2026-12-05, L10/L13)", () => {
+    const cockpit = src("src/components/desk/load-cockpit.tsx");
+    expect(cockpit).not.toContain("JSON.stringify(driverView");
+    expect(cockpit).toContain("<h4>What the driver sees</h4>");
+    const drawer = src("src/components/desk/load-view.tsx");
+    expect(drawer).toContain("undoPickup || undoCancel || undoDelivery || undoInvoice || undoPaid ? (");
+    for (const flag of ["undoPickup", "undoCancel", "undoDelivery", "undoInvoice", "undoPaid"]) expect(drawer).toContain(`{${flag} ? (`);
+    expect(drawer).toMatch(/const undoCancel = [^;]*!anySettled;/);
+  });
+
+  it("History's margin (net pay, profit a mile, $ an hour) follows the billing grant: not drawn, not a sort, not reachable from the address (loads review 2026-12-05, L3)", () => {
+    const page = src("src/app/(desk)/loads/page.tsx");
+    expect(page).toContain('const seesPay = (await checkAccess("billing_details")).ok;');
+    expect(page).toMatch(/listHistory\(\{[^}]*seesPay \}\)/);
+    expect(page).toContain("HISTORY_COLUMNS.filter((c) => !MARGIN_KEYS.has(c.key))");
+    expect(page).toContain("HISTORY_SORTS.filter((s) => seesPay || !MARGIN_KEYS.has(s.key))");
+    expect(src("src/server/tl/history.ts")).toMatch(/query\.seesPay !== true && \(PROFIT_SORTS as readonly string\[\]\)\.includes\(asked\) \? "newest"/);
+    expect(src("src/server/tl/exports.ts")).toContain("lean: true, seesPay: showDriverPay");
   });
 
   it("a driver's pay on the Drivers list and the driver page follows the billing grant, in the page, in the edit form's data and on the server (settlements plan 2.3)", () => {

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import type { AuditSnapshot } from "@/lib/audit-diff";
 import { dateTime } from "@/lib/desk-format";
 import { parseBilledExtras, type BilledExtra } from "@/lib/invoicing";
-import { planStopChanges, STOP_CHANGE_FEE_LABEL, validateLoadEdit, type LoadEditValues } from "@/lib/load-edit";
+import { planStopChanges, STOP_CHANGE_FEE_LABEL, toEditValues, validateLoadEdit, type LoadEditValues } from "@/lib/load-edit";
 import { loadWindow } from "@/lib/schedule";
 import { saveStopCoordinates } from "@/server/geo/persist";
 import { measureQuote } from "@/server/geo/measure";
@@ -41,14 +41,20 @@ import { currentActor } from "./identity";
  * removed, or reordered with a reason (reconsignment, appointment change, stop added/dropped) and an optional fee. A change to a stop's
  * place or time that a driver already has is a new ask: the driver confirms again, and a driver who would then be on two loads at once blocks it.
  */
-export type EditResult = { ok: true; changed: boolean; note: string | null } | { ok: false; errors?: Record<string, string>; error?: string };
+/**
+ * `milesOffer`: the stops moved, the road route was measured again, and it differs from the loaded miles on the load. The miles are never replaced on
+ * their own (a typed figure is the dispatcher's, Chris 2026-12-05): the dialog offers the measured figure, and "Use" is acceptMeasuredMiles with `version`.
+ */
+export type MilesOffer = { measured: number; current: number; version: string };
+export type EditResult = { ok: true; changed: boolean; note: string | null; milesOffer?: MilesOffer } | { ok: false; errors?: Record<string, string>; error?: string };
 
 const CLOSED = ["cancelled", "tonu"];
 const text = (v: unknown) => (v == null || v === "" ? null : String(v));
 const yesNo = (v: boolean | null | undefined) => (v === true ? "Yes" : "No");
 const decText = (v: unknown) => (v == null ? null : new Prisma.Decimal(String(v)).toString());
 
-export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<EditResult> {
+/** `keepHours`: the loaded miles change to the road route just measured (acceptMeasuredMiles), so the drive hours measured with it stay. */
+export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { keepHours?: boolean } = {}): Promise<EditResult> {
   const scope = await allowedFor(workspaceId, allowed);
   // The times typed for a stop are the dock's: read on the clock where each stop is, worked out here and not taken from the browser.
   const clocks = await stopClocksOf(loadId, workspaceId);
@@ -65,7 +71,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         needsGeo?: boolean;
         remeasure?: boolean;
         orderedStops?: Array<{ address: string; role: "pickup" | "delivery" }>;
-        canUpdateMiles?: boolean;
+        canOfferMiles?: boolean;
+        milesNow?: number;
       };
   const result: TxOutcome = await (async (): Promise<TxOutcome> => {
     try {
@@ -152,6 +159,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
             return { ok: false, error: "A load that has started cannot change where or when its stops are. Its other details can still be corrected." };
           }
         }
+        // A fee added after the load was invoiced is not lost or billed twice: it is an unbilled extra, offered on a supplemental invoice (unbilledExtrasOfLoad).
         if (v.stopChangeFee != null && v.stopChangeFee > 0 && load.status === "in_progress" && !v.stopChangeReason) {
           return { ok: false, error: "This load has started: pick a reason before adding a stop or reconsignment fee." };
         }
@@ -365,7 +373,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
                   loadedMiles: deal.loadedMiles,
                   pickupDeadheadMiles: deal.emptyToPickup,
                   returnDeadheadMiles: deal.emptyHome,
-                  ...(deal.loadedMiles !== was.loaded ? { estimatedLoadedHours: null } : {})
+                  ...(deal.loadedMiles !== was.loaded && !opts.keepHours ? { estimatedLoadedHours: null } : {})
                 }
               : {})
           }
@@ -462,10 +470,13 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         return {
           ok: true,
           changed: true,
-          needsGeo: true,
+          // Only a stop that moved (or was added) needs looking up again.
+          needsGeo: stopPlan.routeChanged,
           remeasure: stopPlan.routeChanged,
           orderedStops: v.stops.map((s) => ({ address: s.address, role: s.role })),
-          canUpdateMiles: !load.paymentStatus && !onStatement(load) && !(deal && deal.loadedMiles !== was.loaded),
+          // The measured miles are offered only where they could still be taken (not billed, not paid on a statement) and this save did not type miles itself.
+          canOfferMiles: !load.paymentStatus && !onStatement(load) && !(deal && deal.loadedMiles !== was.loaded),
+          milesNow: deal ? deal.loadedMiles : was.loaded,
           note: reconfirm ? `${a!.driver.name} has the load, so they have to confirm ${payChanged && !scheduleChanged ? "what it pays now" : "the change"}.` : null
         };
       });
@@ -476,21 +487,42 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
   })();
   if (!result.ok) return result;
   if (result.needsGeo) await saveStopCoordinates(loadId);
+  let milesOffer: MilesOffer | undefined;
   if (result.remeasure && result.orderedStops && result.orderedStops.length >= 2) {
     try {
       const measured = await measureQuote({ stops: result.orderedStops, homes: [] });
       if (measured.ok) {
-        await prisma.load.update({
-          where: { id: loadId },
-          data: {
-            estimatedLoadedHours: measured.loadedHours,
-            ...(result.canUpdateMiles ? { loadedMiles: measured.loadedMiles } : {})
-          }
-        });
+        // The drive hours follow the new route; the loaded miles do not (they may have been typed): they are offered.
+        await prisma.load.updateMany({ where: { id: loadId, workspaceId }, data: { estimatedLoadedHours: measured.loadedHours } });
+        // Offered in whole miles, the way a dispatcher types them: the button says the figure that is saved.
+        const road = new Prisma.Decimal(measured.loadedMiles).toDecimalPlaces(0);
+        if (result.canOfferMiles && !road.equals(new Prisma.Decimal(result.milesNow ?? 0).toDecimalPlaces(0))) {
+          const after = await prisma.load.findFirst({ where: { id: loadId, workspaceId }, select: { updatedAt: true } });
+          if (after) milesOffer = { measured: road.toNumber(), current: result.milesNow ?? 0, version: String(after.updatedAt.getTime()) };
+        }
       }
     } catch {
       // Soft fail: route re-measurement never rolls back a saved stop edit.
     }
   }
-  return { ok: true, changed: result.changed, note: result.note };
+  return { ok: true, changed: result.changed, note: result.note, ...(milesOffer ? { milesOffer } : {}) };
+}
+
+/**
+ * "Use" on the measured road miles a stop change offered: the loaded miles become that figure, as a save of the load as it stands now with only the
+ * miles changed. It goes through saveLoadDetails, so it is checked the same way (not on a billed or paid-out load, refused if the load changed since
+ * the offer), audited as "Loaded miles", re-prices the driver's pay estimate and tells the driver. Nothing typed in the dialog is sent again: a stop
+ * or reconsignment fee is added once, by the save that changed the stops.
+ */
+export async function acceptMeasuredMiles(loadId: string, miles: number, version: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<EditResult> {
+  const scope = await allowedFor(workspaceId, allowed);
+  const load = await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, ...inTerminal(scope) }, include: { stops: { orderBy: { stopSequence: "asc" } } } });
+  if (!load || load.status === "quote") return { ok: false, error: "That load does not exist." };
+  if (String(load.updatedAt.getTime()) !== version) return { ok: false, error: "This load changed since its road route was measured. Open it again and check its miles." };
+  if (!Number.isFinite(miles) || miles <= 0) return { ok: false, error: "That road distance cannot be used. Type the miles in Edit details." };
+  const clocks = await stopClocksOf(loadId, workspaceId);
+  const values = toEditValues(load, Object.fromEntries(clocks.map((c) => [c.id, c.zone])));
+  if (!values.deal) return { ok: false, error: "This load's miles cannot be changed here." };
+  values.deal = { ...values.deal, loadedMiles: String(miles) };
+  return saveLoadDetails(loadId, values, now, workspaceId, scope, { keepHours: true });
 }

@@ -84,7 +84,7 @@ export async function statementNotes(db: Db, workspaceId: string, i: { driverId:
   // Before the fund goes back: a claim on anything they hauled. Shown when a release is being typed.
   let release: string | null = null;
   if (i.escrowHeldCents > 0) {
-    const open = await db.loadClaim.findMany({ where: { workspaceId, status: { in: ["open", "acknowledged"] }, load: { OR: [{ assignment: { is: { driverId: i.driverId } } }, { legs: { some: { driverId: i.driverId } } }] } }, select: { load: { select: { loadNumber: true } } }, take: 6, orderBy: { openedAt: "desc" } });
+    const open = await db.loadClaim.findMany({ where: { workspaceId, removedAt: null, status: { in: ["open", "acknowledged"] }, load: { OR: [{ assignment: { is: { driverId: i.driverId } } }, { legs: { some: { driverId: i.driverId } } }] } }, select: { load: { select: { loadNumber: true } } }, take: 6, orderBy: { openedAt: "desc" } });
     if (open.length > 0) release = `Open ${open.length === 1 ? "claim" : "claims"} on ${[...new Set(open.map((c) => name(c.load)))].join(", ")}, which they hauled: check before releasing their escrow.`;
   }
   return { notes, release };

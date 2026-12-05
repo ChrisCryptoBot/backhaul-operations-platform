@@ -859,6 +859,8 @@ dd>.sub{display:block;color:var(--dim)}
 
 /* One left edge: 10px in from the main area's own. The pinned bars run edge to edge and pad themselves by the same 10px. */
 .t-main>:not(.t-pagehead,.t-banner,.kbar,.tl-tabs,.eq-tabs){margin-left:10px;margin-right:10px}
+/* A page held behind a role gate (kit/read-only.tsx) sits in a display:contents fieldset: its blocks start on the same edge (loads review 2026-12-05, L8). */
+.t-main>fieldset>:not(.t-pagehead,.t-banner,.kbar,.tl-tabs,.eq-tabs){margin-left:10px;margin-right:10px}
 .t-main>.t-pagesub p{max-width:150ch}
 .t-period{margin-top:0;margin-bottom:12px;color:var(--dim);font:12px/16px var(--sans)}
 .t-lede{margin-top:0;margin-bottom:12px}
@@ -1505,3 +1507,9 @@ html{zoom:var(--ui-zoom)}
 /* ---- Less gold: column heads and the fleet totals' labels read in the mid grey, so gold means a heading, the main button, the active item or the hero. ---- */
 [data-ui="app"] :is(.t-tbl th,.dt th,.t-tick span) { color:var(--mid) !important; }
 }
+
+/* ---- OS&D claims on the drawer's Paperwork tab (loads review 2026-12-05, L6). ---- */
+.claim-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.claim-acts{display:inline-flex;gap:6px;align-items:center}
+.claim-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.feed .t .bad{color:var(--neg)}

@@ -78,7 +78,6 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): radar-map-pass.md, telematics-radar-status.md, desk-supabase-folder-radar-clusters.md, roads-never-straight-lines.md, partner-clips-status.md, spend-guardrails-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\pasted-content-id-08c2-finish-and-vivid-melody.md
-  - C:\Users\14698\.claude\plans\restart-dev-first-then-cozy-naur.md
 Desk docs (dispatch-desk/docs): TELEMATICS_RADAR.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

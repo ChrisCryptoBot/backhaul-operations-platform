@@ -376,11 +376,16 @@ export async function saveExpenses(loadId: string, values: ExpenseValues, now = 
   if (!["in_progress", "completed", "tonu"].includes(load.status)) return { ok: false, error: "A load has to be on the road, delivered or a TONU to have expenses." };
   const patch = extrasPatch(load, v);
   if (!patch.changed) return { ok: true, changed: false };
-  // The loaded miles are what a per-mile driver was paid on: once the load is on a final statement they stay as they were paid (the other figures do not change the pay).
-  if (patch.data.loadedMiles !== undefined) {
+  // Layover pay is part of what the load billed (lib/load-gross.ts): once invoiced it stays as billed; more is a supplemental invoice.
+  const layoverTouched = patch.data.layoverPay !== undefined;
+  if (layoverTouched && load.paymentStatus) return { ok: false, error: "This load has been invoiced, so its layover pay is what was billed. Bill more on a supplemental invoice, or take the invoice back first." };
+  // The miles (loaded, empty to the pickup, empty home, and whether the way home is a backhaul) set a per-mile or hourly driver's pay: once the load is on a
+  // driver statement (whole or a leg) they stay as they were paid. Before that they can still be corrected, invoiced or not: the invoice bills the agreed rate.
+  const milesTouched = patch.data.loadedMiles !== undefined || patch.data.pickupDeadheadMiles !== undefined || patch.data.returnDeadheadMiles !== undefined || patch.data.isBackhaul !== undefined;
+  if (milesTouched) {
     const settled = await settlementsOfLoad(load.id);
     const ref = settled.whole ?? settled.legs[0];
-    if (ref) return { ok: false, error: `This load is on driver statement ${ref.number}, so its loaded miles are what the driver was paid on. Void the statement first to correct them.` };
+    if (ref) return { ok: false, error: `This load is on driver statement ${ref.number}, so its miles are what the driver was paid on. Void the statement first to correct them.` };
   }
   const was = num(load.expenseFuelActual) + num(load.expenseTolls) + num(load.expenseMisc);
   const now2 = v.fuel + v.tolls + otherExpenseTotal(v);
@@ -388,8 +393,21 @@ export async function saveExpenses(loadId: string, values: ExpenseValues, now = 
   try {
   await prisma.$transaction(async (tx) => {
     // Written only if the load is still as it was read: two people correcting the same trip do not overwrite each other.
-    const claimed = await tx.load.updateMany({ where: { id: load.id, workspaceId, deletedAt: null, status: load.status, updatedAt: load.updatedAt, ...inTerminal(scope) }, data: patch.data as Prisma.LoadUncheckedUpdateManyInput });
-    if (claimed.count !== 1) throw new LoadMoved("This load was just changed by someone else. Reload it and try again.");
+    // Checked again in the write itself: invoiced, or put on a statement, between the read and now, refuses.
+    const claimed = await tx.load.updateMany({
+      where: {
+        id: load.id,
+        workspaceId,
+        deletedAt: null,
+        status: load.status,
+        updatedAt: load.updatedAt,
+        ...(layoverTouched ? { paymentStatus: null } : {}),
+        ...(milesTouched ? { settlement: { is: null }, legs: { none: { settlementLeg: { isNot: null } } } } : {}),
+        ...inTerminal(scope)
+      },
+      data: patch.data as Prisma.LoadUncheckedUpdateManyInput
+    });
+    if (claimed.count !== 1) throw new LoadMoved("This load was just changed by someone else (or invoiced, or put on a driver statement). Reload it and try again.");
     // The driver's pay estimate follows the miles actually driven: a per-mile estimate on the loaded miles, an hourly one on the trip's hours.
     const a = load.assignment;
     if (a && (patch.data.loadedMiles !== undefined || patch.data.pickupDeadheadMiles !== undefined || patch.data.returnDeadheadMiles !== undefined || patch.data.isBackhaul !== undefined) && (a.payKind === "cpm" || a.payKind === "hourly")) {

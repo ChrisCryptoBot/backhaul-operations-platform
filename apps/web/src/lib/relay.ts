@@ -51,6 +51,11 @@ export type DropInput = {
   milesSource?: unknown;
   /** Required when outgoing driver's pay kind is `flat` (Phase 3): this driver's set dollar amount for their leg. */
   flatPay?: number | null;
+  /**
+   * Recorded by someone who may not see driver pay (no billing capability, Chris 2026-12-05): a flat driver's leg closes with no amount (and no
+   * `flatPay` is taken), and billing sets it on the statement (Settlements' "needs rate" pay decision).
+   */
+  flatPayLater?: boolean;
 };
 
 export type Problem = { field: string; message: string };
@@ -66,6 +71,7 @@ export function dropProblems(i: DropInput): Problem[] {
   const pinned = finite(i.lat) && finite(i.lng);
   if (!named && !pinned) out.push({ field: "location", message: "Say where the load was handed off: a name, or a pin." });
   if ((i.lat != null) !== (i.lng != null)) out.push({ field: "location", message: "A pin needs both a latitude and a longitude." });
+  if ((i.lat != null && !finite(i.lat)) || (i.lng != null && !finite(i.lng))) out.push({ field: "location", message: "A pin is two plain numbers, for example 32.7767 and -96.7970." });
   if (finite(i.lat) && (i.lat < -90 || i.lat > 90)) out.push({ field: "location", message: "That latitude is not on the map." });
   if (finite(i.lng) && (i.lng < -180 || i.lng > 180)) out.push({ field: "location", message: "That longitude is not on the map." });
   if (i.locationSetBy != null && !isLocationSetBy(i.locationSetBy)) out.push({ field: "location", message: "That is not a way a location is set." });

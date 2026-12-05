@@ -82,7 +82,7 @@ describe.skipIf(!run)("hours, papers, repeats and extras", () => {
     expect(await fin(await start())).toMatchObject({ ok: true });
     const again = await load(co, trip);
     const other = await load(co, { ...trip, quotedRevenue: 2100 }); // the same lane at another rate is another trip
-    await prisma.loadClaim.create({ data: { workspaceId: W, loadId: other.id, type: "damage", ackBy: NOW, decideBy: NOW } });
+    await prisma.loadClaim.create({ data: { workspaceId: W, claimNumber: "CL-0001", loadId: other.id, type: "damage", ackBy: NOW, decideBy: NOW } });
     const truck = await prisma.vehicle.create({ data: { workspaceId: W, name: "T-1" } as never });
     await prisma.driver.update({ where: { id: co }, data: { assignedVehicleId: truck.id } });
     await prisma.fuelTransaction.create({ data: { workspaceId: W, provider: "wex", externalId: `sp-${++n}`, vehicleId: truck.id, postedAt: at("2026-11-17", 20), location: "Pilot 12", amount: 412.6 } });
@@ -107,7 +107,7 @@ describe.skipIf(!run)("hours, papers, repeats and extras", () => {
     const trip = { scheduledDate: new Date("2026-11-16"), originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK" };
     await load(co, trip);
     const b = await load(co, trip);
-    await prisma.loadClaim.create({ data: { workspaceId: W, loadId: b.id, type: "damage", ackBy: NOW, decideBy: NOW, status: "paid" } });
+    await prisma.loadClaim.create({ data: { workspaceId: W, claimNumber: "CL-0002", loadId: b.id, type: "damage", ackBy: NOW, decideBy: NOW, status: "paid" } });
     await receipt({ state: "declined" });
     await receipt({ state: "approved", decidedAt: NOW, spentOn: new Date("2026-11-09"), sentAt: at("2026-11-09") });
     await receipt({ state: "approved", decidedAt: NOW, spentOn: new Date("2026-11-18"), sentAt: at("2026-11-18") });
@@ -118,7 +118,7 @@ describe.skipIf(!run)("hours, papers, repeats and extras", () => {
   test("4.5: escrow going back says the claims open on what they hauled, whenever it was", async () => {
     const old = await load(co, { completedAt: at("2026-09-01") });
     await load(co);
-    await prisma.loadClaim.create({ data: { workspaceId: W, loadId: old.id, type: "shortage", ackBy: NOW, decideBy: NOW, status: "acknowledged" } });
+    await prisma.loadClaim.create({ data: { workspaceId: W, claimNumber: "CL-0003", loadId: old.id, type: "shortage", ackBy: NOW, decideBy: NOW, status: "acknowledged" } });
     await prisma.driverLedgerEntry.create({ data: { workspaceId: W, driverId: co, kind: "escrow", label: "Escrow", amount: -500, createdAt: at("2026-10-01") } });
     const v = await view(await start());
     expect(v.escrowHeldCents).toBe(50000);

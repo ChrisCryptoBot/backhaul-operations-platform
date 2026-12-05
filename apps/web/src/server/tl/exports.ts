@@ -114,10 +114,11 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     // History is read in pages of a thousand (it can be tens of thousands of loads); the Open board is small. A profit sort orders only the latest thousand, so a file in one of those sorts is the
     // same latest thousand, in the same order, as the screen.
     let cut = false;
+    const showDriverPay = (await checkAccess("billing_details")).ok;
     const history = async (): Promise<BoardRow[]> => {
       const out: BoardRow[] = [];
       for (let page = 1; ; page++) {
-        const got = await listHistory({ filter: asHistoryFilter(first(query.filter)), sort: asHistorySort(first(query.sort)), q, page, pageSize: 1000, terminal, lean: true });
+        const got = await listHistory({ filter: asHistoryFilter(first(query.filter)), sort: asHistorySort(first(query.sort)), q, page, pageSize: 1000, terminal, lean: true, seesPay: showDriverPay });
         out.push(...got.rows);
         if (out.length >= cap) {
           cut = out.length > cap || page < got.pages;
@@ -145,7 +146,6 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
       : view === "history"
         ? await history()
         : filterBoard(view === "open" ? await listBoardRows(undefined, "open", terminal) : (await listBoardRows(undefined, "open", terminal)).concat(await history()), { status: first(query.status), flag: first(query.flag), q });
-    const showDriverPay = (await checkAccess("billing_details")).ok;
     // What the board does not carry: the money a load cost to run and what its driver is owed.
     const extra = await prisma.load.findMany({
       where: { id: { in: rows.map((r) => r.id) } },

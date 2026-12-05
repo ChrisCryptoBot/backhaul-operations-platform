@@ -10,6 +10,7 @@ import { recordAudit } from "./audit";
 import { recordAssignmentEvent } from "./assignment-events";
 import { claimAssignment, claimLoad, dropAssignment, LoadMoved } from "./claim";
 import { num } from "./convert";
+import { onStatement } from "./settlement";
 import { lockWorkspace } from "./plan";
 import { findTwinLoad, duplicateMessage } from "./twins";
 import type { Terminals } from "@/lib/scope";
@@ -247,14 +248,16 @@ export async function reopenCancelled(input: { loadId: string; reason: string },
   await movedBy(() =>
     prisma.$transaction(async (tx) => {
       await lockWorkspace(tx, workspaceId);
-      const load = await tx.load.findFirst({ where: { id: input.loadId, workspaceId, ...inTerminal(scope) }, include: { assignment: { include: { driver: true } } } });
+      const load = await tx.load.findFirst({ where: { id: input.loadId, workspaceId, ...inTerminal(scope) }, include: { assignment: { include: { driver: true } }, settlement: true, settlementLegs: { select: { id: true }, take: 1 } } });
       if (!load || load.deletedAt) throw new DispatchError("load_not_found", "That load does not exist.");
       if (load.status !== "cancelled" && load.status !== "tonu") throw new DispatchError("not_allowed", "Only a cancelled load, or a TONU, can be reopened.");
       if (load.paymentStatus) throw new DispatchError("not_allowed", "The TONU has been invoiced. Take the invoice back first.");
+      // A driver was paid for it on a statement (a TONU, or a leg before it fell through): what happened is what they were paid on.
+      if (onStatement(load)) throw new DispatchError("not_allowed", "This load is on a driver statement, so what happened is what the driver was paid on. Void the statement first.");
       const twin = await findTwinLoad(workspaceId, load.loadNumber, load.brokerName, load.id, tx);
       if (twin) throw new DispatchError("not_allowed", `${duplicateMessage(twin)} Delete or change that one first.`);
       const was = load.status;
-      await claimLoad(tx, load.id, workspaceId, [was], { status: loadStatusFor("draft"), cancelledAt: null, cancelReason: null, cancelNote: null, tonuRevenue: null, tonuMiles: null, dockWaitMinutes: null }, { paymentStatus: null, ...inTerminal(scope) });
+      await claimLoad(tx, load.id, workspaceId, [was], { status: loadStatusFor("draft"), cancelledAt: null, cancelReason: null, cancelNote: null, tonuRevenue: null, tonuMiles: null, dockWaitMinutes: null }, { paymentStatus: null, settlement: { is: null }, legs: { none: { settlementLeg: { isNot: null } } }, ...inTerminal(scope) });
       await tx.stop.updateMany({ where: { loadId: load.id }, data: { arrivedAt: null, waitMinutes: null, sealNumber: null, arrivedSource: null } });
       if (load.assignment) await dropAssignment(tx, load.id);
       await recordAssignmentEvent(tx, {

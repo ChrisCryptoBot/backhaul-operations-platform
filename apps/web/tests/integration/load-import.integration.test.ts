@@ -4,6 +4,8 @@ import { clearKpiCache, getDeskKpi } from "@/server/tl/kpi";
 import { getLeakLedger } from "@/server/tl/leaks";
 import { commitLoadImport, listLoadImports, previewLoadImport, removeLoadImport } from "@/server/tl/load-import";
 import { podStopsMissing } from "@/server/tl/documents";
+import { restoreLoad } from "@/server/tl/remove";
+import { ensureInvoiceRecords } from "@/server/tl/invoice-records";
 import { getIntakeRoster } from "@/server/tl/leak-intake";
 
 /**
@@ -143,7 +145,24 @@ describe.skipIf(!run)("load history import", () => {
     expect(list.find((b) => b.batchId === batch)).toMatchObject({ loads: 2, removed: false, actor: expect.any(String) });
     expect(await removeLoadImport("not-a-batch", NOW, W)).toMatchObject({ ok: false });
     expect(await removeLoadImport(batch, NOW, OTHER)).toMatchObject({ ok: false, error: "That import is not on this desk." });
+    // A payment recorded on the desk against the import's own invoice is desk work: the batch stays whole (loads review 2026-12-05, L5).
+    const paid = await prisma.load.findFirstOrThrow({ where: { workspaceId: W, channel: `import:${batch}`, loadNumber: "2001" } });
+    const inv = `ini_${paid.id}`;
+    // The file has no invoice number column, so the record is made the way a numbered history load gets one.
+    await prisma.load.update({ where: { id: paid.id }, data: { invoiceNumber: "LI-INV-2001" } });
+    await ensureInvoiceRecords(prisma, W);
+    expect(await prisma.invoice.findUnique({ where: { id: inv } })).toMatchObject({ status: "paid" });
+    const desk = await prisma.invoicePayment.create({ data: { workspaceId: W, invoiceId: inv, amount: 1, paidAt: NOW, source: "desk" } });
+    expect(await removeLoadImport(batch, NOW, W)).toMatchObject({ ok: false, error: expect.stringMatching(/^1 load of this import has been billed, paid or put on a driver statement/) });
+    expect(await prisma.load.count({ where: { workspaceId: W, channel: `import:${batch}`, deletedAt: null } })).toBe(2);
+    await prisma.invoicePayment.delete({ where: { id: desk.id } });
+    // The import's own billing goes with it: its invoice is voided with the reason, and comes back if the load is restored.
     expect(await removeLoadImport(batch, NOW, W)).toEqual({ ok: true, removed: 2 });
+    expect(await prisma.invoice.findUnique({ where: { id: inv } })).toMatchObject({ status: "void", voidReason: "Import removed" });
+    expect((await prisma.auditEvent.findFirst({ where: { workspaceId: W, action: "loads_import_removed", entityId: batch } }))?.summary).toBe("2 imported loads removed, with the 1 invoice the file brought");
+    expect(await restoreLoad(paid.id, NOW, W)).toMatchObject({ ok: true });
+    expect(await prisma.invoice.findUnique({ where: { id: inv } })).toMatchObject({ status: "paid", voidReason: null });
+    expect(await removeLoadImport(batch, NOW, W)).toEqual({ ok: true, removed: 1 });
     expect(await prisma.load.count({ where: { workspaceId: W, channel: `import:${batch}`, deletedAt: null } })).toBe(0);
     expect(await prisma.load.count({ where: { workspaceId: W, loadNumber: "1042", deletedAt: null } })).toBe(1); // what was there before is untouched
     expect(await removeLoadImport(batch, NOW, W)).toMatchObject({ ok: false, error: "Nothing of that import is left on the desk." });

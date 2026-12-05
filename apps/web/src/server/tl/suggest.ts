@@ -4,7 +4,7 @@ import { rateConTotal } from "@/lib/pay";
 import { notQuote } from "@/lib/quote-status";
 import { num } from "./convert";
 import { assignDriver, DispatchError } from "./dispatch";
-import { pickerOptions, rankDrivers, type AssignDriverOption, type Suggestion } from "./driver-rank";
+import { pickerOptions, rankDrivers, withoutPay, type AssignDriverOption, type Suggestion } from "./driver-rank";
 export type { AssignDriverOption, Suggestion } from "./driver-rank";
 import type { PayKind } from "./projector";
 import { loadInclude } from "./queries";
@@ -69,7 +69,7 @@ export async function assignOptions(loadId: string, workspaceId = currentWorkspa
     // A person who may not see driver pay sees neither the pay nor what the load pays (the percent base): the fits are still ranked on it, here on the server.
     rateConTotal: seesPay ? rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge)) : 0,
     hasTruck: load.vehicleId != null,
-    drivers: seesPay ? pickerOptions(options) : pickerOptions(options).map((d) => ({ ...d, payKind: null, payRate: null, noUsualPay: d.payKind == null || d.payRate == null })),
+    drivers: seesPay ? pickerOptions(options) : withoutPay(pickerOptions(options)),
     suggestions: fits.slice(0, opts.limit ?? MAX_SUGGESTIONS).map((f) => (seesPay ? f : { ...f, payKind: null, payRate: null, leftOver: null })),
     seesPay,
     noTimes: loadWindow(load.stops) == null,

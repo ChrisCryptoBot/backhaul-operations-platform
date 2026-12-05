@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { DispatchError, assignDriver, dispatchLoad, findTruckClash, recordDriverResponse, unassignLoad } from "@/server/tl/dispatch";
-import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, handoffsOfLoad, legsOfLoad, openHandoffs, receiveHandoff, recordDrop } from "@/server/tl/relay";
+import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, handoffsOfLoad, legsOfLoad, openHandoffs, receiveHandoff, receiveOptions, recordDrop } from "@/server/tl/relay";
+import { payItems } from "@/server/tl/pay-decisions";
+import { listHistory } from "@/server/tl/history";
 import { completeTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip } from "@/server/tl/execution";
 import { computeStatement } from "@/lib/settlement";
 import { eligibleLoads, finalizeSettlement, getSettlement, recordLegMiles, settlementsOfLoad, startSettlement, unsettledByDriver, voidSettlement } from "@/server/tl/settlement";
 import { saveLoadDetails } from "@/server/tl/edit";
 import { deleteLoad } from "@/server/tl/remove";
-import { listBoardRows } from "@/server/tl/queries";
+import { getLoadDetail, listBoardRows } from "@/server/tl/queries";
 import { filterBoard } from "@/lib/board-filter";
 import { toEditValues } from "@/lib/load-edit";
 import { toCentralLocal } from "@/lib/zoned";
@@ -638,6 +640,40 @@ describe.skipIf(!run)("Phase 3: relay settlement, lifecycle, and board chip", ()
     ).toEqual({ ok: true });
     const doneLegs = await legsOfLoad(load.id, W3);
     expect(Number(doneLegs[1]!.payEstimate)).toBe(280);
+  });
+
+  test("loads review 2026-12-05 (L1/L2/L3): without billing, a flat leg closes with no rate for billing to set, and no driver pay leaves the server", async () => {
+    const load = await startedLoad("P3-FLAT-LATER", { kind: "flat", rate: 500 });
+    // A dispatcher without billing: the form takes no amount, and one posted anyway is not used.
+    const h = await recordDrop(load.id, { type: "drop_hook", reason: "planned", locationName: "OKC yard", outgoingNext: "bobtail", milesDriven: 200, milesSource: "driver", flatPay: 999, flatPayLater: true }, base, W3, null);
+    const [leg] = await legsOfLoad(load.id, W3);
+    expect([leg!.payKind, leg!.payRate, leg!.payEstimate]).toEqual(["flat", null, null]);
+    // The picker for the next driver carries no pay; with billing it does.
+    const hidden = await receiveOptions(load.id, { seesPay: false }, W3, null);
+    expect(hidden.drivers.length).toBeGreaterThan(0);
+    expect(hidden.drivers.every((d) => d.payKind === null && d.payRate === null)).toBe(true);
+    expect(hidden.drivers.find((d) => d.id === ids.dA)?.noUsualPay).toBe(false);
+    expect((await receiveOptions(load.id, { seesPay: true }, W3, null)).drivers.find((d) => d.id === ids.dA)).toMatchObject({ payKind: "cpm", payRate: 0.6 });
+    await receiveHandoff(h.id, { driverId: ids.dB, vehicleId: ids.t2, pay: { kind: "percent", rate: 30 } }, new Date(base.getTime() + H), W3, null);
+    // The drawer's driver sheet: no pay (and no contractor money) without billing; both with it.
+    const without = (await getLoadDetail(load.id, W3, null, { seesPay: false }))!;
+    expect(without.driverView).not.toBeNull();
+    expect(without.driverView).not.toHaveProperty("driver_pay");
+    expect(without.driverView).not.toHaveProperty("contractor");
+    expect(JSON.stringify(without.driverView)).not.toMatch(/pay|estimate|fee_pct/);
+    const withPay = (await getLoadDetail(load.id, W3, null, { seesPay: true }))!;
+    expect(withPay.driverView?.driver_pay).toBeDefined();
+    expect(withPay.driverView?.contractor).toBeDefined();
+    // Delivered, the leg with no rate is a "needs rate" pay decision for billing.
+    const doneAt = new Date(base.getTime() + 6 * H);
+    const doneLocal = toCentralLocal(doneAt.getTime());
+    expect(await completeTrip(load.id, { deliveredAt: doneLocal, pod: "received", podNote: "Signed", fuel: "", tolls: "", misc: "", stops: [{ id: load.stops[1]!.id, arrivedAt: doneLocal, waitMinutes: "" }] }, doneAt, W3)).toEqual({ ok: true });
+    const item = (await payItems(W3, { driverId: ids.dA })).find((i) => i.loadId === load.id);
+    expect(item?.legs.map((l) => l.why)).toEqual(["needs_rate"]);
+    // History: a margin sort asked for in the address, by someone without billing, orders by newest.
+    expect((await listHistory({ sort: "profit" }, W3)).sort).toBe("newest");
+    expect((await listHistory({ sort: "rph", seesPay: false }, W3)).sort).toBe("newest");
+    expect((await listHistory({ sort: "net", seesPay: true }, W3)).sort).toBe("net");
   });
 
   test("3.3 & 3.4: undoStartTrip refused once legs exist; cancel & TONU mark open handoffs cancelled; disputed refused until ack", async () => {

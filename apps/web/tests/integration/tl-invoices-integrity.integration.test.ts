@@ -126,7 +126,7 @@ describe.skipIf(!run)("invoices and statements on the demo database", () => {
 
     test("a load on a final statement keeps the loaded miles it was paid on", async () => {
       const out = await saveExpenses(ids.S3!, { fuel: "", tolls: "", misc: "", miles: { pickup: "", loaded: "250", home: "" } }, new Date(), W);
-      expect(out).toMatchObject({ ok: false, error: expect.stringContaining("loaded miles are what the driver was paid on") });
+      expect(out).toMatchObject({ ok: false, error: expect.stringContaining("its miles are what the driver was paid on") });
       expect(Number((await row("S3")).loadedMiles)).toBe(200);
       // The other figures do not change the pay, so they can still be corrected.
       expect(await saveExpenses(ids.S3!, { fuel: "10", tolls: "", misc: "" }, new Date(), W)).toMatchObject({ ok: true, changed: true });

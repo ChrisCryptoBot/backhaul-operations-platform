@@ -20,7 +20,7 @@ import { offerText } from "@/lib/offer-text";
 import { isRecallCode } from "@/lib/recall-reasons";
 import { reasonsFrom, type Reasons } from "@/lib/assign-reasons";
 import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, receiveHandoff, recordDrop } from "@/server/tl/relay";
-import type { MilesSource } from "@/lib/relay";
+import type { DropInput, MilesSource } from "@/lib/relay";
 import { retryBridgeDelivery } from "@/server/bridge/retry";
 import { endDriverLinkFromDesk, issueDriverInvite, pullDriverLinks } from "@/server/bridge/links";
 import { bridgeConfig } from "@/server/bridge/core";
@@ -59,7 +59,7 @@ import { bookQuote, discardQuote, fitQuote, listQuotes, passQuote, quoteContext,
 import type { LoadEditValues } from "@/lib/load-edit";
 import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
-import { saveLoadDetails, type EditResult } from "@/server/tl/edit";
+import { acceptMeasuredMiles, saveLoadDetails, type EditResult } from "@/server/tl/edit";
 import { assignFromQueue, assignOptions, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
 import { can, canAny } from "@/lib/roles";
 import type { Identity } from "@/server/tl/identity";
@@ -85,7 +85,9 @@ import { capabilityOf, saveKeysAndConnect, type SaveAndConnect } from "@/server/
 import { importEldFleet, type ImportEldResult } from "@/server/partners/eld-import";
 import { adjustTrailerDwell, clearTrailerDwell, waiveTrailerDwell, type DwellInput, type DwellResult } from "@/server/tl/dwell";
 import { logCheckCall, removeCheckCall, type CheckCallInput, type CheckCallResult } from "@/server/tl/check-calls";
-import { createLoadClaim, removeLoadClaim, updateLoadClaim, type ClaimResult } from "@/server/tl/claims";
+import { refreshLoadPaths } from "@/server/tl/refresh-loads";
+import { readDecimal } from "@/lib/numbers";
+import { createLoadClaim, markClaimStatusLetter, removeLoadClaim, updateLoadClaim, type ClaimResult } from "@/server/tl/claims";
 import type { ClaimCreateInput, ClaimUpdateInput } from "@/lib/claims";
 import { addRegion, archiveRegion, renameRegion, setMemberScope, setTerminalRegion, type MemberScopeInput, type RegionResult } from "@/server/tl/regions";
 import { sendTestEvent, type TestEventResult } from "@/server/partners/test-event";
@@ -264,49 +266,68 @@ export async function recallAction(formData: FormData): Promise<InlineActionResu
 }
 
 const field = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
-const numField = (f: FormData, k: string): number | null => {
-  const v = field(f, k);
-  return v === "" ? null : Number(v);
-};
+/** A signed decimal from a form (lat/lng, reefer temperatures, miles, a flat amount): blank is null, anything else unreadable is NaN, which the checks downstream refuse (lib/numbers.ts). */
+const numField = (f: FormData, k: string): number | null => readDecimal(field(f, k), { signed: true });
 const yesNo = (f: FormData, k: string): boolean | null => (field(f, k) === "yes" ? true : field(f, k) === "no" ? false : null);
+
+/**
+ * A drop as the form gave it. Someone who may not see driver pay (no billing capability) sets no leg pay: a flat amount they post is ignored and the
+ * leg closes with none, for billing to set on the statement (Chris 2026-12-05).
+ */
+function dropInputOf(f: FormData, me: Identity): DropInput {
+  const pay = seesPay(me);
+  return {
+    type: field(f, "type"),
+    reason: field(f, "reason"),
+    locationName: field(f, "locationName") || null,
+    lat: numField(f, "lat"),
+    lng: numField(f, "lng"),
+    slot: field(f, "slot") || null,
+    locationSetBy: field(f, "lat") !== "" ? "emergency_pin" : "dispatcher_typed",
+    outgoingNext: field(f, "outgoingNext"),
+    sealNumber: field(f, "sealNumber") || null,
+    reeferSetTemp: numField(f, "reeferSetTemp"),
+    reeferActualTemp: numField(f, "reeferActualTemp"),
+    reeferFuelPct: numField(f, "reeferFuelPct"),
+    conditionOk: yesNo(f, "conditionOk"),
+    conditionNotes: field(f, "conditionNotes") || null,
+    milesDriven: numField(f, "milesDriven"),
+    milesSource: field(f, "milesSource") || null,
+    flatPay: pay ? numField(f, "flatPay") : null,
+    flatPayLater: !pay
+  };
+}
+
+/** The pay the next driver at a handoff is saved with: the form's for someone who may see pay, else that driver's usual pay (the assignAction rule); a driver with none is refused with who sets it. */
+async function receivePayOf(f: FormData, me: Identity): Promise<{ kind: PayKind; rate: number }> {
+  const typed = { kind: field(f, "payKind") as PayKind, rate: readDecimal(field(f, "rate")) ?? Number.NaN };
+  if (seesPay(me)) return typed;
+  const usual = await usualPayOf(field(f, "driverId"));
+  if (usual.kind === "missing") throw new DispatchError("no_default_pay", usual.error);
+  if (usual.kind === "pay") return { kind: usual.payKind as PayKind, rate: Number(usual.rate) };
+  // A driver not on this desk: nothing typed is kept, and receiveHandoff refuses the driver.
+  return { kind: "cpm", rate: 0 };
+}
 
 /** The driver left the load at a place (docs/RELAY_DESIGN.md): recorded by the dispatcher for the driver until the phone can do it. The load waits in the yard for the next driver. */
 export async function dropAction(formData: FormData) {
-  await requireCan("dispatch");
+  const me = await requireCan("dispatch");
   const loadId = String(formData.get("loadId"));
   await attempt(loadId, async () => {
-    await recordDrop(loadId, {
-      type: field(formData, "type"),
-      reason: field(formData, "reason"),
-      locationName: field(formData, "locationName") || null,
-      lat: numField(formData, "lat"),
-      lng: numField(formData, "lng"),
-      slot: field(formData, "slot") || null,
-      locationSetBy: field(formData, "lat") !== "" ? "emergency_pin" : "dispatcher_typed",
-      outgoingNext: field(formData, "outgoingNext"),
-      sealNumber: field(formData, "sealNumber") || null,
-      reeferSetTemp: numField(formData, "reeferSetTemp"),
-      reeferActualTemp: numField(formData, "reeferActualTemp"),
-      reeferFuelPct: numField(formData, "reeferFuelPct"),
-      conditionOk: yesNo(formData, "conditionOk"),
-      conditionNotes: field(formData, "conditionNotes") || null,
-      milesDriven: numField(formData, "milesDriven"),
-      milesSource: field(formData, "milesSource") || null,
-      flatPay: numField(formData, "flatPay")
-    });
+    await recordDrop(loadId, dropInputOf(formData, me));
     return "Handoff recorded. The load is waiting in the yard for its next driver.";
   });
 }
 
 /** The next driver took the load (their tap, entered by the dispatcher for them until the phone can). */
 export async function receiveAction(formData: FormData) {
-  await requireCan("dispatch");
+  const me = await requireCan("dispatch");
   const loadId = String(formData.get("loadId"));
   await attempt(loadId, async () => {
     await receiveHandoff(field(formData, "handoffId"), {
       driverId: field(formData, "driverId"),
       vehicleId: field(formData, "vehicleId") || null,
-      pay: { kind: field(formData, "payKind") as PayKind, rate: Number(field(formData, "rate")) },
+      pay: await receivePayOf(formData, me),
       sealMatches: yesNo(formData, "sealMatches"),
       conditionOk: yesNo(formData, "conditionOk"),
       conditionNotes: field(formData, "conditionNotes") || null,
@@ -328,39 +349,21 @@ export async function discrepancyAction(formData: FormData) {
 }
 
 export async function dropRelayAction(formData: FormData): Promise<InlineActionResult> {
-  await requireCan("dispatch");
+  const me = await requireCan("dispatch");
   const loadId = String(formData.get("loadId"));
   return tryInline(async () => {
-    await recordDrop(loadId, {
-      type: field(formData, "type"),
-      reason: field(formData, "reason"),
-      locationName: field(formData, "locationName") || null,
-      lat: numField(formData, "lat"),
-      lng: numField(formData, "lng"),
-      slot: field(formData, "slot") || null,
-      locationSetBy: field(formData, "lat") !== "" ? "emergency_pin" : "dispatcher_typed",
-      outgoingNext: field(formData, "outgoingNext"),
-      sealNumber: field(formData, "sealNumber") || null,
-      reeferSetTemp: numField(formData, "reeferSetTemp"),
-      reeferActualTemp: numField(formData, "reeferActualTemp"),
-      reeferFuelPct: numField(formData, "reeferFuelPct"),
-      conditionOk: yesNo(formData, "conditionOk"),
-      conditionNotes: field(formData, "conditionNotes") || null,
-      milesDriven: numField(formData, "milesDriven"),
-      milesSource: field(formData, "milesSource") || null,
-      flatPay: numField(formData, "flatPay")
-    });
+    await recordDrop(loadId, dropInputOf(formData, me));
     return "Handoff recorded. The load is waiting in the yard for its next driver.";
   });
 }
 
 export async function receiveRelayAction(formData: FormData): Promise<InlineActionResult> {
-  await requireCan("dispatch");
+  const me = await requireCan("dispatch");
   return tryInline(async () => {
     await receiveHandoff(field(formData, "handoffId"), {
       driverId: field(formData, "driverId"),
       vehicleId: field(formData, "vehicleId") || null,
-      pay: { kind: field(formData, "payKind") as PayKind, rate: Number(field(formData, "rate")) },
+      pay: await receivePayOf(formData, me),
       sealMatches: yesNo(formData, "sealMatches"),
       conditionOk: yesNo(formData, "conditionOk"),
       conditionNotes: field(formData, "conditionNotes") || null,
@@ -884,6 +887,13 @@ export async function updateLoadClaimAction(claimId: string, input: ClaimUpdateI
   return out;
 }
 
+export async function markClaimStatusLetterAction(claimId: string): Promise<ClaimResult> {
+  await requireCan("dispatch", "bill");
+  const out = await markClaimStatusLetter(String(claimId));
+  if (out.ok) refreshLoads();
+  return out;
+}
+
 export async function removeLoadClaimAction(claimId: string): Promise<ClaimResult> {
   await requireCan("admin");
   const out = await removeLoadClaim(String(claimId));
@@ -1156,13 +1166,20 @@ export async function discardQuoteAction(id: string): Promise<{ ok: boolean }> {
 
 /** Everything that shows a load or its money has to look again after one of these. */
 function refreshLoads() {
-  for (const path of ["/loads", "/dispatch", "/planner", "/alerts", "/audit", "/kpi", "/invoices", "/customers", "/lanes"]) revalidatePath(path);
-  revalidatePath("/", "layout");
+  refreshLoadPaths();
 }
 
 export async function saveLoadDetailsAction(loadId: string, values: LoadEditValues): Promise<EditResult> {
   await requireCan("dispatch");
   const out = await saveLoadDetails(loadId, values);
+  if (out.ok && out.changed) refreshLoads();
+  return out;
+}
+
+/** "Use" on the road miles a stop change measured: only the miles change, from the load as it stands (see acceptMeasuredMiles). */
+export async function acceptMeasuredMilesAction(loadId: string, miles: number, version: string): Promise<EditResult> {
+  await requireCan("dispatch");
+  const out = await acceptMeasuredMiles(loadId, Number(miles), String(version));
   if (out.ok && out.changed) refreshLoads();
   return out;
 }

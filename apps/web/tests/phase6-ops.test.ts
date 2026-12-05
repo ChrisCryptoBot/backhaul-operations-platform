@@ -162,7 +162,7 @@ describe("Phase 6 pure logic and safety invariants", () => {
     expect((ackBy.getTime() - opened.getTime()) / 86_400_000).toBe(CLAIM_ACK_DAYS);
     expect((decideBy.getTime() - opened.getTime()) / 86_400_000).toBe(CLAIM_DECIDE_DAYS);
 
-    expect(validateClaimCreate({ type: "damage", pieces: "3", amount: "425.50", openedAt: "2027-03-01" })).toMatchObject({
+    expect(validateClaimCreate({ type: "damage", pieces: "3", amount: "425.50", openedAt: "2027-03-01" }, new Date("2027-03-10T12:00:00Z"))).toMatchObject({
       ok: true,
       value: { type: "damage", pieces: 3, amount: 425.5 }
     });

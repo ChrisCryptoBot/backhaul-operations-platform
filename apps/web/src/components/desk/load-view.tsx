@@ -45,6 +45,7 @@ import { deriveTimeline } from "@/lib/desk-timeline";
 import { CAN_CANCEL, CAN_RESCHEDULE, CAN_TONU, reasonLabel } from "@/lib/disruptions";
 import { toCentralLocal } from "@/lib/zoned";
 import { workspaceTimezone } from "@/server/tl/zone";
+import { papersKeptReason } from "@/lib/documents";
 import { TrackingPanel } from "./tracking-panel";
 import { providerName } from "@/server/partners/call";
 import { ACTION_LABEL } from "@/lib/audit-diff";
@@ -95,13 +96,14 @@ const TONE: Record<string, "ok" | "warn" | "bad"> = { accept: "ok", caution: "wa
  * A short summary and the next step on top; then Trip, Money, Paperwork and More. What this stage asks for is in view; what is rarer is one line that opens (kit/fold.tsx). Nothing about a load lives anywhere else.
  */
 export async function LoadView({ id }: { id: string }) {
-  const detail = await getLoadDetail(id);
-  // The page under it says "not found" (app/(desk)/loads/[id]); the drawer just does not open.
-  if (!detail) return null;
-
   const access = await checkAccess("read");
   const me = access.ok ? access.identity : null;
   const may = (...caps: Capability[]) => !!me && canAny(me.role, me.grants, caps);
+  // Driver pay is left out on the server for someone who may not see it (not hidden in the page: it is not in what the page is sent).
+  const seesPay = may("billing_details");
+  const detail = await getLoadDetail(id, undefined, undefined, { seesPay });
+  // The page under it says "not found" (app/(desk)/loads/[id]); the drawer just does not open.
+  if (!detail) return null;
   const gate = (body: React.ReactNode, ...caps: Capability[]) => <ReadOnlyGate allowed={may(...caps)}>{body}</ReadOnlyGate>;
   const readOnlyNote = may("dispatch", "figures", "documents", "billing_details", "bill") ? null : (
     <p className="tl-note" role="note">You can read this load but not change it. A dispatcher or the accounting office can.</p>
@@ -109,7 +111,7 @@ export async function LoadView({ id }: { id: string }) {
 
   const [{ byLoad }, feed, loadSettlements, waivedMap, tracking, evidence, holders, legs, batons, primaryInv, loadSupplementals, suppDetention, checkCalls, claims, unbilledExtras] = await Promise.all([
     getAlerts(new Date(), currentWorkspaceId(), "open", id),
-    listLoadAudit(id),
+    listLoadAudit(id, 25, undefined, { seesPay }),
     settlementsOfLoad(id),
     waivedDetentionLoads([id]),
     getLoadTracking(id),
@@ -307,6 +309,7 @@ export async function LoadView({ id }: { id: string }) {
   });
   const deliveryStopOptions = load.stops.filter((s) => roleOfStop(s) === "delivery").map((s) => ({ id: s.id, label: `Stop ${s.stopSequence}, ${s.facilityName ?? s.addressString}` }));
   const stopLabelOf = (id: string | null) => (id ? (deliveryStopOptions.find((s) => s.id === id)?.label ?? null) : null);
+  const papersKept = papersKeptReason({ status: load.status, paymentStatus: load.paymentStatus, onStatement: anySettled });
   const docsLocked = load.factoringStatus !== "none" && load.factoringStatus !== "rejected" ? "This load's invoice has gone to a factoring company, so its documents stay as they were sent." : null;
 
   // Stops & Cities for Ribbon
@@ -364,7 +367,7 @@ export async function LoadView({ id }: { id: string }) {
   // ── Tab 1: Route & Stops Workbench ─────────────────────────────────────────────────────────
   const trailerOpen = load.status === "draft" || load.status === "accepted" || load.status === "in_progress";
   const relayWho = !!me && may("dispatch");
-  const relayOptions = openBaton && relayWho ? await receiveOptions(id) : null;
+  const relayOptions = openBaton && relayWho ? await receiveOptions(id, { seesPay }) : null;
   const canHandOff = relayWho && load.status === "in_progress" && !!a && a.status === "in_progress" && !openBaton;
   const relaySec = legs.length === 0 && batons.length === 0 && !canHandOff ? null : (
     <section className="sec">
@@ -430,7 +433,7 @@ export async function LoadView({ id }: { id: string }) {
                       <p className="tl-note">This says dispatch has seen it. The next driver can then take the load, and the report stays on it.</p>
                     </ConfirmForm>
                   ) : null}
-                  <ReceiveForm action={receiveRelayAction} loadId={load.id} handoff={{ id: b.id, type: b.type, locationName: b.locationName, tractorOutId: b.tractorOutId, tractorOutName: b.tractorOutName, sealNumber: b.sealNumber }} drivers={relayOptions.drivers} trucks={relayOptions.trucks} rateConTotal={rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge))} blockedByDiscrepancy={b.state === "disputed"} />
+                  <ReceiveForm action={receiveRelayAction} loadId={load.id} handoff={{ id: b.id, type: b.type, locationName: b.locationName, tractorOutId: b.tractorOutId, tractorOutName: b.tractorOutName, sealNumber: b.sealNumber }} drivers={relayOptions.drivers} trucks={relayOptions.trucks} rateConTotal={seesPay ? rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge)) : 0} payHidden={!seesPay} blockedByDiscrepancy={b.state === "disputed"} />
                   {b.state === "dropped" ? <DiscrepancyForm action={discrepancyRelayAction} loadId={load.id} handoffId={b.id} location={b.locationName ?? "the handoff"} /> : null}
                 </div>
               ) : null}
@@ -439,7 +442,7 @@ export async function LoadView({ id }: { id: string }) {
         })}
         {canHandOff && a ? (
           <div className="u-mt12">
-            <DropForm action={dropRelayAction} loadId={load.id} loadNumber={load.loadNumber ?? "this load"} driverName={a.driver.name} payKind={a.payKind} />
+            <DropForm action={dropRelayAction} loadId={load.id} loadNumber={load.loadNumber ?? "this load"} driverName={a.driver.name} payKind={seesPay ? a.payKind : null} />
             <p className="tl-note u-mt6">For a planned relay, a driver who ran out of hours, or a breakdown. If the driver was recalled while rolling, this is how the load moves on.</p>
           </div>
         ) : null}
@@ -520,7 +523,7 @@ export async function LoadView({ id }: { id: string }) {
               loadId={load.id}
               payHidden={!may("billing_details")}
               // Driver pay never reaches the page of someone who may not see it: not in the list, not as the starting value.
-              drivers={may("billing_details") ? drivers : drivers.map((d) => ({ ...d, payKind: null, payRate: null, noUsualPay: d.payKind == null || d.payRate == null }))}
+              drivers={drivers}
               initial={may("billing_details") ? { driverId: a?.driverId ?? null, payKind: a?.payKind ?? null, rate: a ? num(a.payRate) : null } : { driverId: a?.driverId ?? null, payKind: null, rate: null }} rateConTotal={rateConTotal(num(load.quotedRevenue), num(load.fuelSurcharge))}
               needs={[
                 // Each box is asked up front, "only if ...": the page form cannot ask again after the server says which apply, and a reason typed in one never covers another.
@@ -1046,24 +1049,28 @@ export async function LoadView({ id }: { id: string }) {
   );
 
   // Taking something back is rare and needs a reason: it is under More, so the foot holds only this stage's next action.
-  const canUndoTrip = (load.status === "in_progress" && !!a) || ((load.status === "cancelled" || load.status === "tonu") && !load.paymentStatus) || (load.status === "completed" && !load.paymentStatus && !settled && !!a);
-  const canUndoMoney = load.paymentStatus === "invoiced" || load.paymentStatus === "paid";
+  // Each "take back" is offered on one condition, and the fold opens only when at least one is (loads review 2026-12-05, L13: a part-settled relay or a factored invoice showed it empty).
+  const undoPickup = load.status === "in_progress" && !!a;
+  const undoCancel = (load.status === "cancelled" || load.status === "tonu") && !load.paymentStatus && !anySettled;
+  const undoDelivery = load.status === "completed" && !load.paymentStatus && !anySettled && !!a;
+  const undoInvoice = load.paymentStatus === "invoiced" && (load.factoringStatus === "none" || load.factoringStatus === "rejected") && !(paidAmount != null && paidAmount > 0);
+  const undoPaid = load.paymentStatus === "paid" || (load.paymentStatus === "invoiced" && paidAmount != null && paidAmount > 0);
   const correctionsSec =
-    canUndoTrip || canUndoMoney ? (
+    undoPickup || undoCancel || undoDelivery || undoInvoice || undoPaid ? (
       <div className="lv-more">
         {gate(
           <>
-          {load.status === "in_progress" && a ? (
+          {undoPickup ? (
             <ConfirmForm action={undoStartAction} fields={{ loadId: load.id }} label="Take the pickup back" title={`Take back the pickup on ${load.loadNumber ?? "this load"}?`} eyebrow="Trip" confirmLabel="Take it back" destructive askReason>
               <p className="tl-note">For a pickup entered against the wrong load, or before it happened.</p>
             </ConfirmForm>
           ) : null}
-          {(load.status === "cancelled" || load.status === "tonu") && !load.paymentStatus ? (
+          {undoCancel ? (
             <ConfirmForm action={reopenCancelledAction} fields={{ loadId: load.id }} label={load.status === "tonu" ? "Take the TONU back" : "Reopen this load"} title={`Reopen ${load.loadNumber ?? "this load"}?`} eyebrow="Load" confirmLabel="Reopen it" askReason>
               <p className="tl-note">For a load cancelled or turned into a TONU by mistake.</p>
             </ConfirmForm>
           ) : null}
-          {load.status === "completed" && !load.paymentStatus && !anySettled && a ? (
+          {undoDelivery ? (
             <ConfirmForm action={reopenDeliveredAction} fields={{ loadId: load.id }} label="Take the delivery back" title={`Take back the delivery of ${load.loadNumber ?? "this load"}?`} eyebrow="Trip" confirmLabel="Take it back" destructive askReason>
               <p className="tl-note">For a delivery entered against the wrong load.</p>
             </ConfirmForm>
@@ -1073,12 +1080,12 @@ export async function LoadView({ id }: { id: string }) {
         )}
         {gate(
           <>
-          {load.paymentStatus === "invoiced" && (load.factoringStatus === "none" || load.factoringStatus === "rejected") && !(paidAmount != null && paidAmount > 0) ? (
+          {undoInvoice ? (
             <ConfirmForm action={voidInvoiceAction} fields={{ loadId: load.id }} label="Take the invoice back" title={`Take back ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Invoice" confirmLabel="Take it back" destructive askReason>
               <p className="tl-note">For an invoice made for the wrong amount or the wrong customer.</p>
             </ConfirmForm>
           ) : null}
-          {(load.paymentStatus === "paid" || (load.paymentStatus === "invoiced" && paidAmount != null && paidAmount > 0)) ? (
+          {undoPaid ? (
             <ConfirmForm action={undoPaidAction} fields={{ loadId: load.id }} label="Undo payment" title={`Take back the latest payment on ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Payment" confirmLabel="Take it back" destructive askReason>
               <p className="tl-note">For a payment entered against the wrong invoice.</p>
             </ConfirmForm>
@@ -1473,6 +1480,7 @@ export async function LoadView({ id }: { id: string }) {
             items={docs.map((d) => ({ id: d.id, kind: d.kind, name: d.name, bytes: d.bytes, when: dateTime(d.createdAt), by: d.addedBy, stop: stopLabelOf(d.stopId), toDriver: d.toDriver }))}
             locked={docsLocked}
             canRemove={may("documents_remove")}
+            papersKept={papersKept}
             defaultKind={load.status === "completed" ? "pod" : "rate_con"}
             deliveryStops={deliveryStopOptions}
           />,
@@ -1488,6 +1496,7 @@ export async function LoadView({ id }: { id: string }) {
               deliveryStops={deliveryStopOptions}
               locked={docsLocked}
               canRemove={may("documents_remove")}
+            papersKept={papersKept}
               defaultKind={load.status === "completed" ? "pod" : "rate_con"}
             />,
             "documents"
@@ -1502,6 +1511,7 @@ export async function LoadView({ id }: { id: string }) {
             defaultClaimant={load.brokerName}
             items={claims.map((c) => ({
               id: c.id,
+              claimNumber: c.claimNumber,
               type: c.type,
               status: c.status,
               pieces: c.pieces,
@@ -1511,11 +1521,15 @@ export async function LoadView({ id }: { id: string }) {
               openedAt: c.openedAt.toISOString(),
               ackBy: c.ackBy.toISOString(),
               decideBy: c.decideBy.toISOString(),
+              acknowledgedAt: c.acknowledgedAt?.toISOString() ?? null,
+              decidedAt: c.decidedAt?.toISOString() ?? null,
+              statusAdvisedAt: c.statusAdvisedAt?.toISOString() ?? null,
               note: c.note
             }))}
             invoiced={Boolean(load.paymentStatus)}
-            canEdit={may("documents") || may("dispatch") || may("bill")}
-            canRemove={may("documents_remove") || may("admin")}
+            // The same rule as the server (actions.ts): dispatch or billing records and moves a claim, an admin removes one.
+            canEdit={may("dispatch") || may("bill")}
+            canRemove={may("admin")}
             canWriteOff={may("writeoff")}
           />
         </div>
@@ -1529,7 +1543,6 @@ export async function LoadView({ id }: { id: string }) {
       driverView={driverView}
       driverName={a?.driver.name ?? null}
       equipmentType={load.trailer?.number ? `Trailer ${load.trailer.number}` : (load.trailerType ?? null)}
-      showPay={may("billing_details")}
       stopZones={Object.fromEntries(load.stops.map((s) => [s.stopSequence, stopZones[s.id]]))}
       originZone={load.stops[0] ? stopZones[load.stops[0].id] : workspaceZone}
       destinationZone={lastStopZone ?? workspaceZone}

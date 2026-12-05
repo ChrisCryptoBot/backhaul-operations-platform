@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { AUDIT_GROUPS, type AuditAction, type AuditSnapshot } from "@/lib/audit-diff";
+import { AUDIT_GROUPS, PAY_TRAIL_ACTIONS, summaryWithoutPay, type AuditAction, type AuditSnapshot } from "@/lib/audit-diff";
 import { auditRange } from "@/lib/audit-range";
 import { DESK_ACTOR, currentActor } from "./identity";
 import { currentWorkspaceId } from "./workspace";
@@ -116,9 +116,11 @@ export async function listEntityAudit(entityId: string, limit = 25, workspaceId 
 }
 
 /** The activity feed on a load. */
-export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
+/** `seesPay` false: the pay is taken out of the events that name it, and their before/after are left off (lib/audit-diff.ts summaryWithoutPay). */
+export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId(), opts: { seesPay?: boolean } = {}): Promise<AuditRow[]> {
   const rows = await prisma.auditEvent.findMany({ where: { loadId, workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit });
-  return rows.map(toRow);
+  if (opts.seesPay !== false) return rows.map(toRow);
+  return rows.map((e) => (PAY_TRAIL_ACTIONS.includes(e.action) ? { ...toRow(e), summary: summaryWithoutPay(e), before: null, after: null } : toRow(e)));
 }
 
 /** The same list for some terminals only, read in SQL (an event has no terminal of its own: it is found through its load or its unit). */

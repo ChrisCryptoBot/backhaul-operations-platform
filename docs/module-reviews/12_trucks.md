@@ -77,8 +77,6 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
   - constants/vehicleData.ts
   - supabase/functions/eld-sync/index.ts
 Memory notes for this module (leads, re-check every claim): telematics-radar-status.md, desk-whereabouts-history-status.md, math-audit-status.md, cost-profile-layout-only.md
-Earlier review / plan files (re-check each item: fixed, open, or wrong):
-  - C:\Users\14698\.claude\plans\restart-dev-first-then-cozy-naur.md
 Desk docs (dispatch-desk/docs): ASSET_HISTORY.md, TELEMATICS_RADAR.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

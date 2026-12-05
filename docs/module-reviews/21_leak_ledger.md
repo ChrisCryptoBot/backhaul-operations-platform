@@ -47,7 +47,6 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/pinned-header.test.ts
 Memory notes for this module (leads, re-check every claim): desk-leak-read-engine-status.md, site-pivot-leak-read.md, money-plan-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
-  - C:\Users\14698\.claude\plans\restart-dev-first-then-cozy-naur.md
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
 Desk docs (dispatch-desk/docs): LEAK_LEDGER.md, LEAK_AUDIT_2026-11.md, MONEY_PLAN.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Money.dc.html

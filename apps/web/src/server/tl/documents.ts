@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, isDocKind, type DocKind } from "@/lib/documents";
+import { CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, isDocKind, isKeptPaper, papersKeptReason, type DocKind } from "@/lib/documents";
 import { recordAudit } from "./audit";
 import { removeFiles, storeFile } from "./message-files";
 import type { CheckedFile } from "./messages";
@@ -80,15 +80,28 @@ export async function setDocumentToDriver(id: string, toDriver: boolean, now = n
 
 export async function removeLoadDocument(id: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<DocResult> {
   const scope = await allowedFor(workspaceId, allowed);
-  const d = await prisma.loadDocument.findFirst({ where: { id, workspaceId, load: { deletedAt: null, ...inTerminal(scope) } }, include: { load: { select: { loadNumber: true, factoringStatus: true } } } });
-  if (!d) return { ok: false, error: "That document does not exist." };
-  // What went to the factor must stay as it was sent.
-  if (d.load.factoringStatus !== "none" && d.load.factoringStatus !== "rejected") return { ok: false, error: "This load's invoice has gone to a factoring company, so its documents stay as they were sent." };
-  await prisma.$transaction(async (tx) => {
+  const found = await prisma.loadDocument.findFirst({ where: { id, workspaceId, load: { deletedAt: null, ...inTerminal(scope) } }, select: { loadId: true } });
+  if (!found) return { ok: false, error: "That document does not exist." };
+  // Checked and removed under the same lock on the load that adding takes, so a delivery, an invoice or a statement made in the same moment is seen.
+  const out = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`select id from loads where id = ${found.loadId} for update`;
+    const d = await tx.loadDocument.findFirst({
+      where: { id, workspaceId, load: { deletedAt: null, ...inTerminal(scope) } },
+      include: { load: { select: { loadNumber: true, status: true, paymentStatus: true, factoringStatus: true, settlement: { select: { id: true } }, settlementLegs: { select: { id: true }, take: 1 } } } }
+    });
+    if (!d) return { ok: false as const, error: "That document does not exist." };
+    // What went to the factor must stay as it was sent.
+    if (d.load.factoringStatus !== "none" && d.load.factoringStatus !== "rejected") return { ok: false as const, error: "This load's invoice has gone to a factoring company, so its documents stay as they were sent." };
+    if (isKeptPaper(d.kind)) {
+      const kept = papersKeptReason({ status: d.load.status, paymentStatus: d.load.paymentStatus, onStatement: !!d.load.settlement || d.load.settlementLegs.length > 0 });
+      if (kept) return { ok: false as const, error: kept };
+    }
     await tx.loadDocument.delete({ where: { id } });
     await recordAudit({ entity: "load", action: "document_removed", loadId: d.loadId, loadNumber: d.load.loadNumber, summary: `${DOC_LABEL[d.kind as DocKind] ?? d.kind} removed: ${d.name}`, before: { Document: d.name }, after: null, at: now, workspaceId }, tx);
+    return { ok: true as const, storageKey: d.storageKey };
   });
-  await removeFiles([d.storageKey]);
+  if (!out.ok) return out;
+  await removeFiles([out.storageKey]);
   return { ok: true, id };
 }
 

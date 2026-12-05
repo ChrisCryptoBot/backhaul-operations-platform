@@ -86,6 +86,8 @@ const HISTORY_COLUMNS: Column[] = [
   { key: "rph", label: "$/hr", align: "num", priority: 2 },
   { key: "money", label: "Where the money is", max: 220 }
 ];
+/** Net pay, profit a mile and $ an hour are priced with the driver's pay: margin, shown only with billing_details (Chris 2026-11-24). */
+const MARGIN_KEYS = new Set(["net", "profit", "rph"]);
 
 const DELETED_COLUMNS: Column[] = [
   { key: "load", label: "Load", sticky: true, width: 150 },
@@ -109,10 +111,13 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
   // The open board is the loads still moving. History is read a page at a time: the database filters, sorts, searches and counts it.
   const histFilter = asHistoryFilter(searchParams?.filter);
   const histSort = asHistorySort(searchParams?.sort);
+  // Margin (net pay, profit a mile, $ an hour) only for someone who may see driver pay: not drawn, and not a sort, for anyone else.
+  const seesPay = (await checkAccess("billing_details")).ok;
   const [openAll, { byLoad }, hist, dispatchAccess, billAccess] = await Promise.all([
+    // The open rows also give History and Deleted their "Open" count under the same search; the alerts are only drawn on the open board (loads review 2026-12-05, L11).
     listBoardRows(currentWorkspaceId(), "open", terminal),
-    getAlerts(new Date(), currentWorkspaceId(), "open", undefined, terminal),
-    view === "history" ? listHistory({ filter: histFilter, sort: histSort, q, page: Number(searchParams?.page) || 1, terminal }) : Promise.resolve(null),
+    view === "open" ? getAlerts(new Date(), currentWorkspaceId(), "open", undefined, terminal) : Promise.resolve({ byLoad: new Map() } as Pick<Awaited<ReturnType<typeof getAlerts>>, "byLoad">),
+    view === "history" ? listHistory({ filter: histFilter, sort: histSort, q, page: Number(searchParams?.page) || 1, terminal, seesPay }) : Promise.resolve(null),
     checkAccess("dispatch"),
     checkAccess("bill")
   ]);
@@ -216,6 +221,7 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
   if (hist) {
     const filter = hist.filter;
     const sort = hist.sort;
+    const historyColumns = seesPay ? HISTORY_COLUMNS : HISTORY_COLUMNS.filter((c) => !MARGIN_KEYS.has(c.key));
     const hrefFor = (next: { filter?: string; sort?: string; q?: string; page?: number }) => {
       const p = new URLSearchParams({ view: "history" });
       const f = next.filter ?? filter;
@@ -322,9 +328,13 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
           driver: r.driverName ?? <span className="dim">—</span>,
           pay: r.status === "cancelled" ? <span className="dim">—</span> : r.status === "tonu" ? <span title="The TONU fee">{usd(r.grossRevenue)}</span> : usd(r.grossRevenue),
           perMile: fellThrough(r) ? <span className="dim">—</span> : perMile(r.perMile),
-          net: needs(r.netPay == null, usd(r.netPay ?? 0)),
-          profit: needs(r.profitPerMile == null, r.profitPerMile == null ? "" : `${r.profitPerMile < 0 ? "-" : ""}${perMile(Math.abs(r.profitPerMile))}`),
-          rph: needs(r.profitPerHour == null, `${usd(r.profitPerHour ?? 0)}/hr`),
+          ...(seesPay
+            ? {
+                net: needs(r.netPay == null, usd(r.netPay ?? 0)),
+                profit: needs(r.profitPerMile == null, r.profitPerMile == null ? "" : `${r.profitPerMile < 0 ? "-" : ""}${perMile(Math.abs(r.profitPerMile))}`),
+                rph: needs(r.profitPerHour == null, `${usd(r.profitPerHour ?? 0)}/hr`)
+              }
+            : {}),
           money:
             r.status === "cancelled" || (r.status === "tonu" && !r.paymentStatus) ? (
               <span className="dim">{reasonLabel(r.cancelReason)}</span>
@@ -357,7 +367,7 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
           <span className="tl-sub">
             Sort by
           </span>
-          <Tabs label="Sort" active={sort} hrefFor={(k) => hrefFor({ sort: k })} items={HISTORY_SORTS.map((s) => ({ key: s.key, label: s.label }))} />
+          <Tabs label="Sort" active={sort} hrefFor={(k) => hrefFor({ sort: k })} items={HISTORY_SORTS.filter((s) => seesPay || !MARGIN_KEYS.has(s.key)).map((s) => ({ key: s.key, label: s.label }))} />
           {q ? (
             <Link href={hrefFor({ q: "" })} className="tl-tab" aria-current="true" title="Clear this filter">
               Matching “{q}” ×
@@ -374,7 +384,7 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
           </p>
         ) : null}
         {hist.total === 0 ? (
-          <DataTable id="loads-history" label="History" columns={HISTORY_COLUMNS} rows={[]} empty={<EmptyState icon="loads" title="No finished loads match">Try another filter, or clear the search.</EmptyState>} />
+          <DataTable id="loads-history" label="History" columns={historyColumns} rows={[]} empty={<EmptyState icon="loads" title="No finished loads match">Try another filter, or clear the search.</EmptyState>} />
         ) : (
           <LoadsSelectProvider loads={selectableHistory} canBill={mayBill}>
             <LoadsSelectBar />
@@ -387,7 +397,7 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
                     {month && month.loads > g.rows.length ? ` (${g.rows.length} on this page)` : ""}
                     {month && month.earned > 0 ? ` · ${usd(month.earned)} earned` : ""}
                   </h2>
-                  <DataTable id={`loads-history--${g.key}`} label={`History, ${g.label}`} columns={HISTORY_COLUMNS} rows={g.rows.map(rowOf)} />
+                  <DataTable id={`loads-history--${g.key}`} label={`History, ${g.label}`} columns={historyColumns} rows={g.rows.map(rowOf)} />
                 </section>
               );
             })}

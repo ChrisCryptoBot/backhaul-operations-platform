@@ -6,7 +6,10 @@ import { recordAudit } from "./audit";
 import { lockWorkspace } from "./plan";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
-import { ensureInvoiceRecords } from "./invoice-records";
+import { ensureInvoiceRecords, voidImportedInvoices } from "./invoice-records";
+import { inScope, type Terminals } from "@/lib/scope";
+import { allowedFor } from "./scope";
+import { inTerminal } from "./terminal-sql";
 
 /**
  * Loading a carrier's finished loads from a file. The file is read and checked here, on the server, every time: the preview a person sees and the import that follows both run the same check against the
@@ -104,7 +107,7 @@ export async function previewLoadImport(text: string, mapping: LoadImportMap | n
 
 export type LoadImportResult = { ok: true; created: number; duplicates: number; skipped: number; batchId: string; withoutTruck: number } | { ok: false; error: string };
 
-export async function commitLoadImport(text: string, mapping: LoadImportMap | null, fileName: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<LoadImportResult> {
+export async function commitLoadImport(text: string, mapping: LoadImportMap | null, fileName: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<LoadImportResult> {
   const r = await read(text, mapping, workspaceId);
   if (!r.ok) return r;
   if (missingFields(r.map).length > 0) return { ok: false, error: `Match a column to ${missingFields(r.map).map((f) => f.label).join(", ")} first.` };
@@ -113,7 +116,9 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
   const file = fileName.trim().slice(0, 120) || "loads.csv";
   const batchId = randomUUID().replace(/-/g, "").slice(0, 16);
   const mark = importChannel(batchId);
-  const trucks = await prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true } });
+  // A truck named in the file is matched only among the trucks this person works with: a member limited to some terminals does not put loads on another terminal's truck.
+  const scope = await allowedFor(workspaceId, allowed);
+  const trucks = (await prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true, terminal: true } })).filter((t) => inScope(scope, t.terminal));
   const truckOf = new Map(trucks.flatMap((t) => (t.name ? [[t.name.toLowerCase(), t.id] as const] : [])));
 
   const out = await prisma.$transaction(
@@ -210,16 +215,39 @@ export type RemoveImportResult = { ok: true; removed: number } | { ok: false; er
 
 /**
  * Take a whole import away again: every load of the batch still on the desk is deleted (the way a deleted load is: it can be restored from the Deleted loads list). The batch has to be one this desk made.
+ * The billing the file itself brought (the invoice records and payments the import wrote) goes with it: those records are voided, and come back if a load is restored.
+ * All or nothing (Chris 2026-12-05): not once anything happened to one of its loads on the desk after the import (a driver statement, an invoice or supplemental the desk
+ * issued, a payment recorded on the desk), and not by someone who cannot reach every load of it (another terminal's loads are theirs).
  */
-export async function removeLoadImport(batchId: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<RemoveImportResult> {
+export async function removeLoadImport(batchId: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<RemoveImportResult> {
   if (!/^[0-9a-f]{16}$/.test(batchId)) return { ok: false, error: "That import is not on this desk." };
   const made = await prisma.auditEvent.findFirst({ where: { workspaceId, action: "loads_import_completed", entityId: batchId }, select: { id: true } });
   if (!made) return { ok: false, error: "That import is not on this desk." };
+  const scope = await allowedFor(workspaceId, allowed);
   return prisma.$transaction(async (tx) => {
     await lockWorkspace(tx, workspaceId);
-    const res = await tx.load.updateMany({ where: { workspaceId, channel: importChannel(batchId), deletedAt: null }, data: { deletedAt: now } });
-    if (res.count === 0) return { ok: false as const, error: "Nothing of that import is left on the desk." };
-    await recordAudit({ entity: "load", entityId: batchId, action: "loads_import_removed", summary: `${res.count.toLocaleString("en-US")} imported ${res.count === 1 ? "load" : "loads"} removed`, before: null, after: { Removed: String(res.count) }, at: now, workspaceId }, tx);
+    const batch = { workspaceId, channel: importChannel(batchId), deletedAt: null };
+    const [{ n: worked } = { n: 0 }] = await tx.$queryRaw<Array<{ n: number }>>`
+      select count(*)::int as n from loads l
+      where l.workspace_id = ${workspaceId} and l.channel = ${importChannel(batchId)} and l.deleted_at is null and (
+        exists (select 1 from settlement_loads sl where sl.load_id = l.id)
+        or exists (select 1 from settlement_legs sg where sg.load_id = l.id)
+        or exists (select 1 from invoice_loads il join invoices i on i.id = il.invoice_id where il.load_id = l.id and i.status <> 'void' and i.id <> 'ini_' || l.id)
+        or exists (select 1 from invoice_lines ln join invoices i on i.id = ln.invoice_id where ln.load_id = l.id and i.status <> 'void' and i.id <> 'ini_' || l.id)
+        or exists (select 1 from invoice_payments p where p.invoice_id = 'ini_' || l.id and p.source <> 'import'))`;
+    if (worked > 0) {
+      return { ok: false as const, error: `${worked.toLocaleString("en-US")} ${worked === 1 ? "load of this import has" : "loads of this import have"} been billed, paid or put on a driver statement on the desk since it came in, so the import stays as it is. Delete the other loads one by one, or take those back first.` };
+    }
+    if (scope != null) {
+      const [all, mine] = await Promise.all([tx.load.count({ where: batch }), tx.load.count({ where: { ...batch, ...inTerminal(scope) } })]);
+      if (mine < all) return { ok: false as const, error: "Some loads of this import are on another terminal's trucks or drivers. Someone who works every terminal can remove it." };
+    }
+    const ids = (await tx.load.findMany({ where: batch, select: { id: true } })).map((l) => l.id);
+    if (ids.length === 0) return { ok: false as const, error: "Nothing of that import is left on the desk." };
+    const voided = await voidImportedInvoices(tx, workspaceId, ids, now);
+    const res = await tx.load.updateMany({ where: { ...batch, id: { in: ids }, settlement: { is: null }, legs: { none: { settlementLeg: { isNot: null } } } }, data: { deletedAt: now } });
+    if (res.count !== ids.length) throw new Error("An imported load was put on a driver statement while the import was being removed.");
+    await recordAudit({ entity: "load", entityId: batchId, action: "loads_import_removed", summary: `${res.count.toLocaleString("en-US")} imported ${res.count === 1 ? "load" : "loads"} removed${voided > 0 ? `, with the ${voided.toLocaleString("en-US")} ${voided === 1 ? "invoice" : "invoices"} the file brought` : ""}`, before: null, after: { Removed: String(res.count), ...(voided > 0 ? { "Imported invoices voided": String(voided) } : {}) }, at: now, workspaceId }, tx);
     return { ok: true as const, removed: res.count };
   });
 }

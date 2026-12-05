@@ -25,6 +25,26 @@ export function describePay(kind: string, rate: number): string {
   return kind === "flat" ? `Flat $${r}` : kind === "cpm" ? `$${r}/mi` : `$${r}/hr`;
 }
 
+/**
+ * The load events whose summary names what a driver is paid: the pay an assignment was made at, and the amount a statement paid for the load. Someone without billing_details
+ * reads them without it (loads review 2026-12-05: the drawer's trail showed "assigned at $0.50/mi" to a dispatcher). The stored text is not changed.
+ */
+export const PAY_TRAIL_ACTIONS: readonly string[] = ["assigned", "reassigned", "load_settled"];
+const PAY_IN_TEXT = /(?:Flat )?-?\$[\d,]+(?:\.\d+)?(?:\/mi|\/hr)?|\d+(?:\.\d+)?% of the rate/g;
+
+/** An event's summary as someone who may not see driver pay reads it: the pay taken out, the sentence kept ("Alex Rivera assigned", "Paid to Alex Rivera on S-0003"). */
+export function summaryWithoutPay(e: { action: string; summary: string }): string {
+  if (!PAY_TRAIL_ACTIONS.includes(e.action)) return e.summary;
+  return e.summary
+    .replace(PAY_IN_TEXT, "<pay>")
+    .replace(/ from <pay> to <pay>/g, "")
+    .replace(/ (?:again )?at <pay>/g, (m) => (m.startsWith(" again") ? " again" : ""))
+    .replace(/ \(<pay>\)/g, "")
+    .replace(/: <pay>/g, "")
+    .replace(/, <pay>,/g, ",")
+    .replace(/<pay>/g, "pay hidden");
+}
+
 export type AuditAction =
   | "assigned"
   | "reassigned"
@@ -205,6 +225,7 @@ export type AuditAction =
   | "cost_profile_changed"
   | "claim_opened"
   | "claim_updated"
+  | "claim_status_letter"
   | "claim_removed";
 
 export const ACTION_LABEL: Record<string, string> = {
@@ -235,6 +256,7 @@ export const ACTION_LABEL: Record<string, string> = {
   document_shared: "Document shared",
   claim_opened: "OS&D claim opened",
   claim_updated: "OS&D claim updated",
+  claim_status_letter: "OS&D claim status letter sent",
   claim_removed: "OS&D claim removed",
   receipt_decided: "Receipt decided",
   member_added: "Person added to the desk",

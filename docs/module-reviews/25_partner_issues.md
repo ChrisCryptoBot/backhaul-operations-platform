@@ -99,7 +99,6 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): telematics-radar-status.md, partner-clips-status.md, spend-guardrails-status.md, money-plan-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
-  - C:\Users\14698\.claude\plans\restart-dev-first-then-cozy-naur.md
   - C:\Users\14698\.claude\plans\zany-noodling-puddle.md
 Desk docs (dispatch-desk/docs): PARTNER_BACKBONE.md, PARTNER_INTEGRATION_SPEC.md, MONEY_PLAN.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): System.dc.html

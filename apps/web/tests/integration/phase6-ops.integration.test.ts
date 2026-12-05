@@ -264,7 +264,7 @@ describe.skipIf(!run)("Phase 6 operations integration on demo_gate", () => {
     expect(await unbilledExtrasOfLoad(load.id, W)).toHaveLength(0);
   });
 
-  test("6.4: OS&D claims persist +30d/+120d deadlines, update status, and can be removed", async () => {
+  test("6.4: OS&D claims persist +30d/+120d deadlines, are numbered, move forward, and an acknowledged one is closed, not removed", async () => {
     const load = await prisma.load.create({
       data: { workspaceId: W, loadNumber: "P6-CLM-1", brokerName: "Claim Broker", status: "completed", completedAt: NOW, originAddress: "Dallas, TX", destinationAddress: "Houston, TX", quotedRevenue: 900 }
     });
@@ -275,15 +275,17 @@ describe.skipIf(!run)("Phase 6 operations integration on demo_gate", () => {
     const list = await listLoadClaims(load.id, W);
     expect(list).toHaveLength(1);
     const clm = list[0]!;
-    expect(clm).toMatchObject({ type: "shortage", pieces: 2, amount: 310, claimant: "Claim Broker", externalNumber: "CLM-77", status: "open" });
+    expect(clm).toMatchObject({ claimNumber: "CL-0001", type: "shortage", pieces: 2, amount: 310, claimant: "Claim Broker", externalNumber: "CLM-77", status: "open" });
     expect((clm.ackBy.getTime() - clm.openedAt.getTime()) / 86_400_000).toBe(30);
     expect((clm.decideBy.getTime() - clm.openedAt.getTime()) / 86_400_000).toBe(120);
 
     expect(await updateLoadClaim(created.id, { status: "acknowledged", note: "Carrier acknowledged" }, NOW, W)).toEqual({ ok: true, id: created.id });
-    expect((await listLoadClaims(load.id, W))[0]).toMatchObject({ status: "acknowledged", note: "Carrier acknowledged" });
+    expect((await listLoadClaims(load.id, W))[0]).toMatchObject({ status: "acknowledged", note: "Carrier acknowledged", acknowledgedAt: NOW });
 
-    expect(await removeLoadClaim(created.id, NOW, W)).toEqual({ ok: true, id: created.id });
-    expect(await listLoadClaims(load.id, W)).toHaveLength(0);
+    // Its file is kept (loads review 2026-12-05, L6): closed instead.
+    expect(await removeLoadClaim(created.id, NOW, W)).toMatchObject({ ok: false, error: expect.stringMatching(/CL-0001 is acknowledged, so its file is kept: close it instead/) });
+    expect(await updateLoadClaim(created.id, { status: "closed" }, NOW, W)).toEqual({ ok: true, id: created.id });
+    expect((await listLoadClaims(load.id, W))[0]).toMatchObject({ status: "closed" });
   });
 
   test("6.5 & 6.6: bookQuote links/creates Customer, findTwinLoad matches by customerId + RC#, and getQuoteLike preserves stop/freight details", async () => {

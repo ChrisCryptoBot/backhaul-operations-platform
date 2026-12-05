@@ -90,7 +90,7 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/lib/trip.ts
   - src/lib/stop-role.ts
   - src/lib/billing-details.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): saveLoadDetailsAction, saveBillingDetailsAction, deleteLoadAction, restoreLoadAction, startTripAction, undoStartAction, completeTripAction, correctTripAction, reopenDeliveredAction, reopenCancelledAction, saveExpensesAction, cancelAction, tonuAction, rescheduleAction, dropAction, receiveAction, discrepancyAction, dropRelayAction, receiveRelayAction, discrepancyRelayAction, acknowledgeDiscrepancyAction, logCheckCallAction, removeCheckCallAction, createLoadClaimAction, updateLoadClaimAction, removeLoadClaimAction, confirmStopEvidenceAction, dismissStopEvidenceAction, waiveDetentionAction, unwaiveDetentionAction, removeDocumentAction, setDocumentToDriverAction, previewLoadImportAction, commitLoadImportAction, removeLoadImportAction, previewHistoryImportAction, commitHistoryImportAction, removeHistoryImportAction, shareLocationAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): saveLoadDetailsAction, saveBillingDetailsAction, deleteLoadAction, restoreLoadAction, startTripAction, undoStartAction, completeTripAction, correctTripAction, reopenDeliveredAction, reopenCancelledAction, saveExpensesAction, cancelAction, tonuAction, rescheduleAction, dropAction, receiveAction, discrepancyAction, dropRelayAction, receiveRelayAction, discrepancyRelayAction, acknowledgeDiscrepancyAction, logCheckCallAction, removeCheckCallAction, createLoadClaimAction, updateLoadClaimAction, removeLoadClaimAction, markClaimStatusLetterAction, acceptMeasuredMilesAction, confirmStopEvidenceAction, dismissStopEvidenceAction, waiveDetentionAction, unwaiveDetentionAction, removeDocumentAction, setDocumentToDriverAction, previewLoadImportAction, commitLoadImportAction, removeLoadImportAction, previewHistoryImportAction, commitHistoryImportAction, removeHistoryImportAction, shareLocationAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): Load, Stop, TripSegment, LoadLeg, Handoff, LoadDocument, StopEvidence, LoadClaim, CheckCall, ImportedHistory
 CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): loads
 Tests for this module (verified paths from dispatch-desk/apps/web):
@@ -166,6 +166,7 @@ Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\you-re-picking-up-mid-build-optimized-canyon.md
   - C:\Users\14698\.claude\plans\i-want-you-to-synthetic-canyon-of-0883a2c4-5eb3-4f72-8b98-4272323ba175.md
   - C:\Users\14698\.claude\plans\review-prev-finalziation-plan-async-shamir-of-5ca0472d-2830-4a10-91e0-8679e19e3269.md
+  - C:\Users\14698\.claude\plans\shimmying-wiggling-tiger-of-695fcde2-643b-4792-88aa-4894db11874e.md
 Desk docs (dispatch-desk/docs): LOADS_MODULE_STATUS.md, RELAY_DESIGN.md, BATON_CONTRACT_V3.md, DETENTION_EVIDENCE.md, LOAD_IMPORT.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Loads.dc.html, LoadDetail.dc.html
 

@@ -3,8 +3,8 @@
 import { useRouter } from "next/navigation";
 import { TruckPicker } from "./truck-picker";
 import React from "react";
-import { completeTripAction, correctTripAction, invoiceLoadAction, paidAction, paySupplementalAction, saveExpensesAction, saveLoadDetailsAction, startTripAction } from "@/app/(desk)/actions";
-import { shortDate, usd } from "@/lib/desk-format";
+import { acceptMeasuredMilesAction, completeTripAction, correctTripAction, invoiceLoadAction, paidAction, paySupplementalAction, saveExpensesAction, saveLoadDetailsAction, startTripAction } from "@/app/(desk)/actions";
+import { miles, shortDate, usd } from "@/lib/desk-format";
 import { termsLabel, validateInvoice, type InvoiceContext, type InvoiceForm } from "@/lib/invoicing";
 import { dueAt } from "@/lib/overdue";
 import { isStopChangeReason, PACKING_GROUPS, REEFER_MODES, STOP_CHANGE_FEE_LABEL, STOP_CHANGE_REASONS, validateLoadEdit, type DealValues, type EditStopValues, type LoadEditValues, type StopChangeReason } from "@/lib/load-edit";
@@ -117,11 +117,22 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
   const [errors, setErrors] = React.useState<Errors>({});
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // After a stop change: the road route measured again, offered against the loaded miles on the load (never put in by itself). Kept here, so the refresh behind it does not lose it.
+  const [offer, setOffer] = React.useState<{ measured: number; current: number; version: string } | null>(null);
+  // "Use" changed the miles on the server after this form was saved: the form takes the same figure, and once it holds it, that is the saved state (else a later
+  // open would show the old miles, and saving would put them back).
+  const usedMiles = React.useRef(false);
+  React.useEffect(() => {
+    if (!usedMiles.current) return;
+    usedMiles.current = false;
+    kept.saved();
+  }, [v, kept]);
   React.useEffect(() => {
     if (open) {
       authority.reset();
       setErrors({});
       setMessage(null);
+      setOffer(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -207,14 +218,64 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
     const out = got.value;
     if (out.ok) {
       kept.saved();
-      setOpen(false);
       toast({ text: out.changed ? "Details saved." : "Nothing changed.", tone: "ok" });
       if (out.note) toast({ text: out.note, tone: "ok" });
       router.refresh();
+      if (out.milesOffer) {
+        setMessage(null);
+        setOffer(out.milesOffer);
+      } else setOpen(false);
     } else {
       setErrors(out.errors ?? {});
       setMessage(out.error ?? "Fix what is marked, then save.");
     }
+  }
+
+  async function takeMeasured() {
+    if (!offer) return;
+    setBusy(true);
+    const got = await tried(() => acceptMeasuredMilesAction(loadId, offer.measured, offer.version));
+    setBusy(false);
+    if (!got.ok) return setMessage(got.message);
+    if (!got.value.ok) return setMessage(got.value.error ?? "The miles could not be changed.");
+    if (v.deal) {
+      usedMiles.current = true;
+      setDeal({ loadedMiles: String(offer.measured) });
+    }
+    setOpen(false);
+    toast({ text: `Loaded miles are now ${miles(offer.measured)}.`, tone: "ok" });
+    if (got.value.note) toast({ text: got.value.note, tone: "ok" });
+    router.refresh();
+  }
+
+  if (offer) {
+    return (
+      <>
+        <button type="button" className="tl-btn sm" onClick={() => setOpen(true)}>
+          Edit details
+        </button>
+        <Modal
+          open={open}
+          onClose={() => setOpen(false)}
+          eyebrow={loadNumber}
+          title="Saved. The road route changed"
+          footer={
+            <>
+              {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
+              <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
+                Keep {miles(offer.current)}
+              </button>
+              <button type="button" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void takeMeasured()}>
+                {busy ? "Saving…" : `Use ${miles(offer.measured)}`}
+              </button>
+            </>
+          }>
+          <p className="tl-note">
+            With the new stops the road route is {miles(offer.measured)} loaded. The load says {miles(offer.current)}, and that stays unless you use the road figure. The driver&rsquo;s pay estimate follows whichever you keep.
+          </p>
+        </Modal>
+      </>
+    );
   }
 
   return (

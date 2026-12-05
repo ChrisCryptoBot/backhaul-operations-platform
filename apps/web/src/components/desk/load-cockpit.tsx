@@ -109,6 +109,7 @@ export function SplitDocViewer({
   items,
   locked,
   canRemove = true,
+  papersKept = null,
   defaultKind = "pod",
   deliveryStops = []
 }: {
@@ -116,6 +117,7 @@ export function SplitDocViewer({
   items: DocItem[];
   locked: string | null;
   canRemove?: boolean;
+  papersKept?: string | null;
   defaultKind?: DocItem["kind"];
   deliveryStops?: DeliveryStopOption[];
 }) {
@@ -390,6 +392,7 @@ export function SplitDocViewer({
             items={items}
             locked={locked}
             canRemove={canRemove}
+            papersKept={papersKept}
             defaultKind={defaultKind}
             deliveryStops={deliveryStops}
             selectedId={selectedId}
@@ -565,7 +568,6 @@ export function DriverCabSheet({
   driverView,
   driverName,
   equipmentType,
-  showPay = false,
   stopZones,
   originZone,
   destinationZone,
@@ -584,13 +586,13 @@ export function DriverCabSheet({
       dock_notes?: string;
     }>;
     equipment: { trailer_type?: string | null };
-    driver_pay: { kind: string; rate: number; estimate?: number };
+    /** Only for someone who may see driver pay: the server leaves it out otherwise. */
+    driver_pay?: { kind: string; rate: number; estimate?: number };
     reference: { broker_name?: string; load_number?: string };
     miles?: { loaded?: number };
   } | null;
   driverName: string | null;
   equipmentType: string | null;
-  showPay?: boolean;
   stopZones?: Record<number, string>;
   originZone?: string;
   destinationZone?: string;
@@ -599,75 +601,42 @@ export function DriverCabSheet({
   if (!driverView) return null;
 
   // Labelled by the kind the bridge sends (cpm | hourly | flat); a percent never reaches the driver (it goes as the set amount).
-  const payDesc = driverPayText(driverView.driver_pay, driverView.miles?.loaded);
+  const payDesc = driverView.driver_pay ? driverPayText(driverView.driver_pay, driverView.miles?.loaded) : null;
+
+  const rows: Array<{ key: string; role: string; when: string; address: string; po?: string; dock?: string }> = [];
+  if (driverView.origin?.address) rows.push({ key: "origin", role: "Pickup", when: cabWindowText(driverView.origin.window_earliest, originZone ?? fallbackZone), address: driverView.origin.address });
+  for (const st of driverView.stops) rows.push({ key: `stop-${st.seq}`, role: `Stop ${st.seq} · ${st.type}`, when: cabWindowText(st.window_earliest, stopZones?.[st.seq] ?? fallbackZone), address: st.address ?? "", po: st.po_number, dock: st.dock_notes });
+  if (driverView.destination?.address) rows.push({ key: "destination", role: "Delivery", when: cabWindowText(driverView.destination.window_earliest, destinationZone ?? fallbackZone), address: driverView.destination.address });
 
   return (
     <div className="cp-cab-sheet">
       <div className="cp-cab-sheet-head">
         <div>
-          <h4>Driver Cab Manifest (Mobile App Projection)</h4>
-          <span style={{ fontSize: 11, color: "var(--db-fg-dim)" }}>
-            Assigned to <strong>{driverName ?? "Unassigned"}</strong> · Equipment: {equipmentType ?? driverView.equipment.trailer_type ?? "Any Trailer"}
+          <h4>What the driver sees</h4>
+          <span className="cp-cab-who">
+            {driverName ?? "No driver yet"} · {equipmentType ?? driverView.equipment.trailer_type ?? "Any trailer"}
           </span>
         </div>
-        {showPay ? (
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 11, color: "var(--db-fg-dim)", textTransform: "uppercase" }}>Driver Pay (estimate)</div>
-            <div style={{ fontWeight: 700, fontSize: 13, color: "var(--db-accent-fg)" }}>{payDesc}</div>
-          </div>
+        {payDesc ? (
+          <span className="cp-cab-pay">
+            Their pay, estimated: <b>{payDesc}</b>
+          </span>
         ) : null}
       </div>
-
-      <div style={{ display: "grid", gap: 8, fontSize: 12 }}>
-        {driverView.origin?.address ? (
-          <div style={{ padding: "8px 10px", background: "var(--db-bg-card)", border: "1px solid var(--db-border)", borderRadius: "var(--db-r-md)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-              <strong style={{ color: "var(--db-pos)", textTransform: "uppercase", fontSize: 11 }}>Origin / Pickup</strong>
-              <span style={{ color: "var(--db-fg-dim)", fontSize: 11 }}>
-                {cabWindowText(driverView.origin.window_earliest, originZone ?? fallbackZone)}
-              </span>
+      <ol className="cp-cab-stops">
+        {rows.map((r) => (
+          <li key={r.key}>
+            <div className="cp-cab-line">
+              <span className="cp-cab-role">{r.role}</span>
+              <span className="cp-cab-when">{r.when}</span>
             </div>
-            <div>{driverView.origin.address}</div>
-          </div>
-        ) : null}
-
-        {driverView.stops.map((st) => (
-          <div key={st.seq} style={{ padding: "8px 10px", background: "var(--db-bg-card)", border: "1px solid var(--db-border)", borderRadius: "var(--db-r-md)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-              <strong style={{ color: "var(--db-accent-fg)", textTransform: "uppercase", fontSize: 11 }}>Stop {st.seq} ({st.type})</strong>
-              <span style={{ color: "var(--db-fg-dim)", fontSize: 11 }}>
-                {cabWindowText(st.window_earliest, stopZones?.[st.seq] ?? fallbackZone)}
-              </span>
-            </div>
-            <div>{st.address}</div>
-            {st.po_number ? <div style={{ color: "var(--db-fg-dim)", marginTop: 2 }}>PO / Ref: {st.po_number}</div> : null}
-            {st.dock_notes ? <div style={{ color: "var(--db-warn)", marginTop: 2 }}>Dock instructions: {st.dock_notes}</div> : null}
-          </div>
+            <div>{r.address}</div>
+            {r.po ? <div className="cp-cab-ref">PO / reference: {r.po}</div> : null}
+            {r.dock ? <div className="cp-cab-dock">Dock instructions: {r.dock}</div> : null}
+          </li>
         ))}
-
-        {driverView.destination?.address ? (
-          <div style={{ padding: "8px 10px", background: "var(--db-bg-card)", border: "1px solid var(--db-border)", borderRadius: "var(--db-r-md)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-              <strong style={{ color: "var(--db-accent-fg)", textTransform: "uppercase", fontSize: 11 }}>Destination / Delivery</strong>
-              <span style={{ color: "var(--db-fg-dim)", fontSize: 11 }}>
-                {cabWindowText(driverView.destination.window_earliest, destinationZone ?? fallbackZone)}
-              </span>
-            </div>
-            <div>{driverView.destination.address}</div>
-          </div>
-        ) : null}
-      </div>
-
-      <div style={{ padding: "6px 8px", background: "var(--db-bg-elev-2)", borderRadius: 4, fontSize: 11, color: "var(--db-fg-dim)", lineHeight: 1.4 }}>
-        <strong>TrueLane Driver Firewall:</strong> Customer financials, rate confirmations, carrier margins, and total freight revenue are completely excluded from the driver terminal payload.
-      </div>
-
-      <details>
-        <summary className="tl-sub" style={{ cursor: "pointer", fontSize: 11 }}>Show low-level JSON payload</summary>
-        <pre style={{ margin: "6px 0 0", padding: 8, background: "var(--db-bg)", borderRadius: 6, overflowX: "auto", fontSize: 11, color: "var(--db-fg-mid)" }}>
-          {JSON.stringify(driverView, null, 2)}
-        </pre>
-      </details>
+      </ol>
+      <p className="cp-cab-note">The phone gets the stops, their times and references, and the driver&apos;s own pay. The customer&apos;s rate, the revenue and the margin are never sent to it.</p>
     </div>
   );
 }

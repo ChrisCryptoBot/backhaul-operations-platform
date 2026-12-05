@@ -173,6 +173,7 @@ export function ReceiveForm({
   drivers,
   trucks,
   rateConTotal,
+  payHidden = false,
   blockedByDiscrepancy
 }: {
   action: Action;
@@ -181,6 +182,8 @@ export function ReceiveForm({
   drivers: Drivers;
   trucks: Array<{ id: string; name: string }>;
   rateConTotal: number | null;
+  /** For someone who may not see driver pay (billing_details): no pay fields and no pay in the list; the server saves the driver's usual pay. */
+  payHidden?: boolean;
   blockedByDiscrepancy: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -198,7 +201,7 @@ export function ReceiveForm({
           <input type="hidden" name="loadId" value={loadId} />
           <input type="hidden" name="handoffId" value={handoff.id} />
           <p className="tl-note">The next driver&rsquo;s tap alone transfers the load. {handoff.sealNumber ? `Seal on file: ${handoff.sealNumber}.` : ""}</p>
-          <AssignFields drivers={drivers} loadId={loadId} draftKey={`receive-driver:${handoff.id}`} forgetRef={forget} initial={{ driverId: null, payKind: null, rate: null }} rateConTotal={rateConTotal} askOverride overrideLabel="Reason, only if the driver or the truck is already on another load at that time" overridePlaceholder="For example: covering a sick driver" />
+          <AssignFields drivers={drivers} loadId={loadId} draftKey={`receive-driver:${handoff.id}`} forgetRef={forget} initial={{ driverId: null, payKind: null, rate: null }} rateConTotal={rateConTotal} payHidden={payHidden} askOverride overrideLabel="Reason, only if the driver or the truck is already on another load at that time" overridePlaceholder="For example: covering a sick driver" />
           {swap ? (
             <p className="tl-note u-mt10">A driver swap keeps the same truck{handoff.tractorOutName ? ` (${handoff.tractorOutName})` : ""}.</p>
           ) : (

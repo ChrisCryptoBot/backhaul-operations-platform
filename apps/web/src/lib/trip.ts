@@ -1,4 +1,5 @@
 import { MAX_WAIT_MINUTES } from "./detention-evidence";
+import { readWhole } from "./numbers";
 import { LOAD_LIMITS } from "./load-limits";
 import { parseCentralLocal } from "./zoned";
 
@@ -77,9 +78,8 @@ function time(errors: TripErrors, key: string, raw: string, now: number, require
 }
 
 function minutes(errors: TripErrors, key: string, raw: string, max = 1440): number | null {
-  const s = t(raw);
-  if (s === "") return null;
-  const n = Number(s);
+  const n = readWhole(raw);
+  if (n == null) return null;
   if (!Number.isInteger(n) || n < 0 || n > max) {
     errors[key] = `Whole minutes, 0 to ${max.toLocaleString("en-US")}.`;
     return null;
@@ -88,7 +88,7 @@ function minutes(errors: TripErrors, key: string, raw: string, max = 1440): numb
 }
 
 function money(errors: TripErrors, key: string, raw: string): number {
-  const s = t(raw).replace(/,/g, "");
+  const s = t(raw).replace(/^\$/, "").replace(/,/g, "");
   if (s === "") return 0;
   // Plain digits with at most one point: "1e3" and "0x10" are numbers to JavaScript but not dollar amounts.
   const n = /^(\d+(\.\d*)?|\.\d+)$/.test(s) ? Number(s) : Number.NaN;
