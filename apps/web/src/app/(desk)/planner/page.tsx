@@ -100,7 +100,7 @@ export default async function PlannerPage({ searchParams }: { searchParams?: { s
       <Pager page={page} pageSize={ROWS_PER_PAGE} total={pool.length} hrefFor={(n) => href({ page: n })} newer="Previous drivers" older="More drivers" />
       {untimed.length > 0 ? (
         <Card title={`No times yet · ${untimed.length}`} className="tl-card">
-          <p className="tl-note" style={{ marginBottom: 10 }}>These loads have no pickup or delivery time, so they cannot sit on a day. Add the times from the load.</p>
+          <p className="tl-note u-mb10">These loads have no pickup or delivery time, so they cannot sit on a day. Add the times from the load.</p>
           <ul className="feed">
             {untimed.map((u) => (
               <li key={u.loadId}>

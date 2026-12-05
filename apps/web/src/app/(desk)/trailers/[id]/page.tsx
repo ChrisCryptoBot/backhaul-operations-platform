@@ -81,7 +81,7 @@ export default async function TrailerPage({ params, searchParams }: { params: { 
         <div>
           <div className="tk-label">Can it go out?</div>
           <div className="qt-big">{t.archivedAt ? "Archived" : blocker ? "No" : soon ? "Yes, soon due" : "Yes"}</div>
-          <p className="tl-sub" style={{ marginTop: 6 }}>
+          <p className="tl-sub u-mt6">
             {t.archivedAt ? "Restore it to put it on loads." : blocker ? `${blocker}. It is kept off loads until that changes.` : soon ? `Its ${soon.what} lapses in ${soon.inDays} ${soon.inDays === 1 ? "day" : "days"}.` : "Nothing lapsed or due."}
           </p>
         </div>
@@ -112,12 +112,12 @@ export default async function TrailerPage({ params, searchParams }: { params: { 
             <CanGate caps={["dispatch", "bill"]}>
               <DwellAdjust trailerId={t.id} number={t.number} d={stay} typed={typed} freeHours={company.dwellFreeHours} />
             </CanGate>
-            <p className="tl-note" style={{ marginTop: 10 }}>A trailer dropped for longer than the free time with nothing booked for it is a dwell alert. The company sets the terms in Settings, Rules; a dispatcher or billing person can change the rate or the days, or waive the fee, for this stay.</p>
+            <p className="tl-note u-mt10">A trailer dropped for longer than the free time with nothing booked for it is a dwell alert. The company sets the terms in Settings, Rules; a dispatcher or billing person can change the rate or the days, or waive the fee, for this stay.</p>
           </Card>
         ) : null}
         <Card title="Hooked to">
           {t.archivedAt ? <p className="tl-note">An archived trailer is not hooked to anything.</p> : <CanGate caps={["dispatch"]}><HookTrailer trailerId={t.id} tractor={t.currentVehicle} /></CanGate>}
-          <p className="tl-note" style={{ marginTop: 10 }}>A tractor pulls one trailer at a time. Where it is: {t.location ?? "not on file"}{t.terminal ? ` · ${t.terminal} terminal` : ""}.</p>
+          <p className="tl-note u-mt10">A tractor pulls one trailer at a time. Where it is: {t.location ?? "not on file"}{t.terminal ? ` · ${t.terminal} terminal` : ""}.</p>
         </Card>
       </div>
 
@@ -161,7 +161,7 @@ export default async function TrailerPage({ params, searchParams }: { params: { 
         </CanGate>
       </Card>
 
-      <div style={{ marginTop: 12 }}>
+      <div className="u-mt12">
         <Card title="Changes">
           {history.length === 0 ? (
             <p className="tl-note">Nothing has been changed on this trailer yet.</p>

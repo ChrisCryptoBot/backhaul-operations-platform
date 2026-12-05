@@ -1248,6 +1248,18 @@ h2.t-sec{margin:14px 10px 8px;color:var(--mid)}
 }
 
 @layer app {
+/* ---- Spacing utilities: what used to be a one-line inline style (style={{ marginTop: 8 }}). !important keeps the inline style's precedence over every
+   ordinary rule, in any layer, so moving one here changes nothing on screen (tests/no-legacy-css.test.ts ratchets the inline ones down). ---- */
+.u-mt6{margin-top:6px !important}
+.u-mt8{margin-top:8px !important}
+.u-mt10{margin-top:10px !important}
+.u-mt12{margin-top:12px !important}
+.u-mb8{margin-bottom:8px !important}
+.u-mb10{margin-bottom:10px !important}
+.u-mb12{margin-bottom:12px !important}
+.u-m0{margin:0 !important}
+.u-push{margin-right:auto !important}
+
 /* ---- Big screens: the desk is drawn dense, for a laptop. At 100% browser zoom on a 1700px+ monitor it reads small, so the whole page is scaled the way 125% browser zoom would be (CSS zoom on the root, so type, spacing,
    tables, dialogs and pop-ups grow together). 1500 to 1699px gets 112%, 1700px and up 125%; below 1500px nothing changes. If a browser is already zoomed past 100% the width in CSS px shrinks and the step drops by itself.
    Anything sized from the viewport must divide by the zoom, hence --vh and --vw. Printing is never scaled. ---- */

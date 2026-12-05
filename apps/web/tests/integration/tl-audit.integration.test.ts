@@ -161,6 +161,9 @@ describe.skipIf(!run)("audit trail, unassign and the double-booking guard", () =
         ]
       }
     });
+    // A load made on the desk today is linked to its customer record; without the link the first save makes one, which is a change.
+    const customer = (await prisma.customer.findFirst({ where: { workspaceId: WS, name: { equals: "Audit Test Broker", mode: "insensitive" } } })) ?? (await prisma.customer.create({ data: { workspaceId: WS, name: "Audit Test Broker" } }));
+    await prisma.load.update({ where: { id: l.id }, data: { customerId: customer.id } });
     // The edit form shows the window on each stop's own clock and reads it back the same: saving with nothing changed changes nothing.
     const stored = await prisma.load.findUniqueOrThrow({ where: { id: l.id }, include: { stops: { orderBy: { stopSequence: "asc" } } } });
     const clocks = await stopClocksOf(l.id, WS);

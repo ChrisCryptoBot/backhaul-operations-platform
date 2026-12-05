@@ -96,7 +96,7 @@ describe("what each person is shown", () => {
     expect(shell).toContain("i.roles.includes(role as Role)");
     expect(shell).toContain(".filter((group) => group.items.length > 0)");
     // Dispatching is not for the billing office; billing is not for a dispatcher.
-    expect(nav).toMatch(/label: "Quote a load"[^}]*roles: \["admin", "dispatcher"\]/);
+    expect(nav).toMatch(/label: "Quote"[^}]*roles: \["admin", "dispatcher"\]/);
     // Driver pay links follow billing_details (a dispatcher with the billing grant sees them too), not a role list.
     expect(nav).toMatch(/label: "Payroll"[^}]*billing: true/);
     expect(nav).toMatch(/label: "Settlements"[^}]*billing: true/);

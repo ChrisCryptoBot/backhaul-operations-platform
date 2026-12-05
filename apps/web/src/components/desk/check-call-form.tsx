@@ -100,7 +100,7 @@ export function CheckCallForm({
         </label>
       </fieldset>
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}

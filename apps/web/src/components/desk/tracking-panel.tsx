@@ -44,7 +44,7 @@ export function TrackingPanel({ loadId, loadNumber, shared, providerName, sandbo
     <div className="trk">
       {shared ? (
         <>
-          <dl className="tl-kv" style={{ marginBottom: 8 }}>
+          <dl className="tl-kv u-mb8">
             <dt>Sharing with</dt>
             <dd>{providerName ?? "A tracking company"}{sandbox ? " (simulator)" : ""} since {shared.at}</dd>
             <dt>Link to send</dt>
@@ -60,7 +60,7 @@ export function TrackingPanel({ loadId, loadNumber, shared, providerName, sandbo
         </>
       ) : (
         <>
-          <p className="tl-note" style={{ marginBottom: 8 }}>Not shared. Sharing gives {providerName ?? "the tracking company"} this truck&apos;s position for this load, and returns a link the customer can follow.</p>
+          <p className="tl-note u-mb8">Not shared. Sharing gives {providerName ?? "the tracking company"} this truck&apos;s position for this load, and returns a link the customer can follow.</p>
           <label className="trk-agree" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 8 }}>
             <input type="checkbox" checked={agree} disabled={!!reason || pending} onChange={(e) => setAgree(e.target.checked)} />
             <span>I agree to share where the truck is for load {loadNumber}, and for this load only.</span>
@@ -74,7 +74,7 @@ export function TrackingPanel({ loadId, loadNumber, shared, providerName, sandbo
         </>
       )}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}

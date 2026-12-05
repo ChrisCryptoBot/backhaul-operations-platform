@@ -131,7 +131,7 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
         footer={
           <>
             {error ? (
-              <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>
+              <span className="tl-note warn u-push" role="alert">
                 {error}
               </span>
             ) : null}

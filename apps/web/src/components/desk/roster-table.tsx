@@ -54,7 +54,7 @@ function Conflicts({ items, onAnyway, busy }: { items: ConflictView[]; onAnyway:
     <div className="tl-note warn" role="alert" style={{ display: "grid", gap: 6 }}>
       <b>This puts booked freight outside the shift.</b>
       {items.map((c) => (
-        <p key={c.driverId} style={{ margin: 0 }}>
+        <p key={c.driverId} className="u-m0">
           {c.text}{" "}
           {c.loads.map((l) => (
             <Link key={l.loadId} href={`/loads/${l.loadId}`} target="_blank">

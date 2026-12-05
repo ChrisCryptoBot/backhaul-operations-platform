@@ -85,7 +85,7 @@ export default async function CustomerPage({ params, searchParams }: { params: {
               ))}
             </tbody>
           </table>
-          {k ? <p className="tl-note" style={{ marginTop: 10 }}>{k.avgWaitMinutes != null ? `Drivers wait ${k.avgWaitMinutes.toFixed(0)} minutes at a stop on average. ` : ""}{k.lost > 0 ? `${k.lost} ${k.lost === 1 ? "load" : "loads"} fell through (cancelled or a TONU).` : ""}</p> : null}
+          {k ? <p className="tl-note u-mt10">{k.avgWaitMinutes != null ? `Drivers wait ${k.avgWaitMinutes.toFixed(0)} minutes at a stop on average. ` : ""}{k.lost > 0 ? `${k.lost} ${k.lost === 1 ? "load" : "loads"} fell through (cancelled or a TONU).` : ""}</p> : null}
         </Card>
       ) : null}
 

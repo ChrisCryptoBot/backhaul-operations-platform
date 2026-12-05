@@ -306,7 +306,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
             </tbody>
           </table>
         )}
-        <p className="tl-note" style={{ marginTop: 10 }}>
+        <p className="tl-note u-mt10">
           On time follows the phone&apos;s rule: arriving up to an hour before the window opens to half an hour after it closes. A stop with no arrival entered is not scored, except the delivery, which is taken from when the load was delivered. Statements for what the driver is paid are on <Link href="/settlements">Settlements</Link>.
         </p>
       </Card>
@@ -352,7 +352,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
           </table>
         )}
         {!canBill ? (
-          <p className="tl-note" style={{ marginTop: 10 }}>
+          <p className="tl-note u-mt10">
             Read-only: {whoCan("bill")} can create or edit driver statements on <Link href="/settlements">Settlements</Link>.
           </p>
         ) : null}

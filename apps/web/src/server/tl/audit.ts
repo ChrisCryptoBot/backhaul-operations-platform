@@ -102,7 +102,7 @@ export async function listAudit(f: AuditFilter = {}, workspaceId = currentWorksp
       : {})
   };
   const [rows, total, all] = await Promise.all([
-    prisma.auditEvent.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.auditEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.auditEvent.count({ where }),
     prisma.auditEvent.count({ where: { workspaceId } })
   ]);
@@ -111,13 +111,13 @@ export async function listAudit(f: AuditFilter = {}, workspaceId = currentWorksp
 
 /** The history of one record (a trailer), newest first, found by its id. */
 export async function listEntityAudit(entityId: string, limit = 25, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
-  const rows = await prisma.auditEvent.findMany({ where: { entityId, workspaceId }, orderBy: { createdAt: "desc" }, take: limit });
+  const rows = await prisma.auditEvent.findMany({ where: { entityId, workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit });
   return rows.map(toRow);
 }
 
 /** The activity feed on a load. */
 export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
-  const rows = await prisma.auditEvent.findMany({ where: { loadId, workspaceId }, orderBy: { createdAt: "desc" }, take: limit });
+  const rows = await prisma.auditEvent.findMany({ where: { loadId, workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit });
   return rows.map(toRow);
 }
 

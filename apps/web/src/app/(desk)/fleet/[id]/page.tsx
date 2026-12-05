@@ -66,7 +66,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
         <div>
           <div className="tk-label">Break-even floor</div>
           <div className="qt-big">{d.stored ? perMile(d.stored.breakEven) : "—"}</div>
-          <p className="tl-sub" style={{ marginTop: 6 }}>{d.stored ? "Every load on this truck is measured against it." : "No cost profile yet. Fill it in below and the floor appears here."}</p>
+          <p className="tl-sub u-mt6">{d.stored ? "Every load on this truck is measured against it." : "No cost profile yet. Fill it in below and the floor appears here."}</p>
         </div>
         <dl className="tk-facts">
           <div>
@@ -126,7 +126,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
               </tbody>
             </table>
           )}
-          {t.drivers.length > 0 ? <p className="tl-note" style={{ marginTop: 10 }}>Driven by {t.drivers.map((x) => x.name).join(", ")}.</p> : null}
+          {t.drivers.length > 0 ? <p className="tl-note u-mt10">Driven by {t.drivers.map((x) => x.name).join(", ")}.</p> : null}
         </Card>
         </div>
       ) : null}
@@ -163,7 +163,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
       </Card>
 
       </CanGate>
-      <div style={{ marginTop: 12 }}>
+      <div className="u-mt12">
         <Card title="Changes">
           {history.length === 0 ? (
             <p className="tl-note">Nothing has been changed on this truck yet.</p>
@@ -177,7 +177,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
               ))}
             </ul>
           )}
-          <p className="tl-note" style={{ marginTop: 10 }}><Link href={`/audit?group=fleet&q=${encodeURIComponent(t.name ?? "")}`}>Everything in the audit log</Link></p>
+          <p className="tl-note u-mt10"><Link href={`/audit?group=fleet&q=${encodeURIComponent(t.name ?? "")}`}>Everything in the audit log</Link></p>
         </Card>
       </div>
         </div>

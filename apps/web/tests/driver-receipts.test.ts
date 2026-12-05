@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { bridgeState, reimbursedLabel, RECEIPT_KINDS, takeable, type BridgeReceiptRow } from "@/lib/driver-receipts";
 import { classifyLine } from "@/lib/form1099";
@@ -7,7 +8,7 @@ import { computeStatement, isNetPay, rowsTotalCents, statementOf, statementRows 
 import { ytdFromRows } from "@/lib/statement-pdf";
 
 /** Sync plan Step 5b: receipts, and what one does to a statement. */
-const SQL = readFileSync(join(__dirname, "../../../../supabase/migrations/20261122000600_bridge_driver_receipts.sql"), "utf8");
+const SQL = HAS_PHONE_REPO ? phoneSql("20261122000600_bridge_driver_receipts.sql") : "";
 const DESK_SQL = readFileSync(join(__dirname, "../../../prisma/migrations/20270110000000_driver_receipts/migration.sql"), "utf8");
 
 const load = { loadId: "L1", loadNumber: "DM-1", origin: "A", destination: "B", deliveredAt: "2026-11-10T00:00:00Z", loadedMiles: 400, payKind: "cpm" as const, payRate: 0.5, rateConTotal: 1000, assignedHours: null, brokerStatus: "paid" as const };
@@ -62,7 +63,7 @@ describe("what the desk takes and tells", () => {
 
   test("the kinds are the same here, in the desk's database and in the phone project's", () => {
     const list = RECEIPT_KINDS.map((k) => `'${k}'`).join(", ");
-    expect(SQL).toContain(`check (kind in (${list}))`);
+    if (HAS_PHONE_REPO) expect(SQL).toContain(`check (kind in (${list}))`);
     expect(DESK_SQL).toContain(`CHECK ("kind" IN (${list}))`);
   });
 });

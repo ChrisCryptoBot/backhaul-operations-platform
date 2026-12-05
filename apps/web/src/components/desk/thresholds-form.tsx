@@ -117,7 +117,7 @@ export function ThresholdsForm({ stored, fleetEmptyShare }: { stored: Record<key
                 <span>{red}% red</span>
                 <span>{top.toFixed(0)}%</span>
               </div>
-              <p className="tl-note" style={{ marginTop: 6 }}>
+              <p className="tl-note u-mt6">
                 {fleetEmptyShare == null
                   ? "There are no finished loads in the last four weeks to place on this bar."
                   : `The last four weeks ran ${(fleetEmptyShare * 100).toFixed(1)}% empty (the black mark). With these lines that is ${zone === "red" ? "red" : zone === "amber" ? "amber" : "green"}.`}
@@ -134,7 +134,7 @@ export function ThresholdsForm({ stored, fleetEmptyShare }: { stored: Record<key
                 <dt><VerdictMark state="reject" size={15} />Reject</dt>
                 <dd>More than {CARD_LINES.rejectPct}% under, or under your cost. A reason can still book it.</dd>
               </dl>
-              <p className="tl-note" style={{ marginTop: 6 }}>
+              <p className="tl-note u-mt6">
                 Those lines come from the audited rules, the same ones the phone uses, so they are not set here. With no market rate typed, the card reads the same lines against your own finished loads on that lane, using the two settings above.
               </p>
             </div>

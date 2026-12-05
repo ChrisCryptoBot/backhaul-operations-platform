@@ -25,8 +25,28 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/desk_ci
       RUN_DB_INTEGRATION: "true"
+      # A read-only token for ChrisCryptoBot/truelane-prod (the phone project). Some tests compare the desk with it: the bridge SQL and the vendored
+      # files (apps/web/tests/phone-repo.ts). Without the secret those tests are skipped and say so; with it they must run (REQUIRE_PHONE_REPO).
+      TRUELANE_READ_TOKEN: ${{ secrets.TRUELANE_READ_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      - name: Which phone commit the desk vendored from
+        if: env.TRUELANE_READ_TOKEN != ''
+        id: phone
+        run: echo "sha=$(grep -oE '[0-9a-f]{40}' apps/web/src/truelane/VENDORED.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Check out the phone project at that commit
+        if: env.TRUELANE_READ_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ChrisCryptoBot/truelane-prod
+          ref: ${{ steps.phone.outputs.sha }}
+          token: ${{ secrets.TRUELANE_READ_TOKEN }}
+          path: _truelane
+      - name: Point the tests at it
+        if: env.TRUELANE_READ_TOKEN != ''
+        run: |
+          echo "TRUELANE_ROOT=$GITHUB_WORKSPACE/_truelane" >> "$GITHUB_ENV"
+          echo "REQUIRE_PHONE_REPO=1" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

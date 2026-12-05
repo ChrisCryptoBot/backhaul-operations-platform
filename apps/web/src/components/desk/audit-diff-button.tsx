@@ -40,7 +40,7 @@ export function DiffButton({ title, eyebrow, rows, reason }: { title: string; ey
             ))}
           </tbody>
         </table>
-        {reason ? <p className="tl-note" style={{ marginTop: 12 }}>Reason: {reason}</p> : null}
+        {reason ? <p className="tl-note u-mt12">Reason: {reason}</p> : null}
       </Modal>
     </>
   );

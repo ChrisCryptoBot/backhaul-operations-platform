@@ -165,7 +165,9 @@ describe.skipIf(!run)("quoting a load on the demo database", () => {
     loadIds.push(saved.id);
     const back = (await getQuote(saved.id))!;
     expect(back.vehicleId).toBeNull();
-    expect(back.values.stops).toEqual(values.stops);
+    // What was typed comes back as typed; the stop fields left blank come back blank, beside the dock's own time zone.
+    expect(back.values.stops).toMatchObject(values.stops);
+    for (const s of back.values.stops) expect(s).toMatchObject({ appointmentEnd: "", facility: "", refs: "", notes: "", contactName: "", contactPhone: "", zone: "America/Chicago" });
     expect(back.values).toMatchObject({ broker: "W6 Broker", offer: "1800", fscUnit: "per_mile", payTermsDays: "30", factoringPct: "2.5", trailer: "dry_van", loadBack: true, emptyToPickup: "25", emptyHome: "100", loadedMiles: "260" });
     expect(Number(back.values.fsc)).toBeCloseTo(0.35, 3);
     expect(Number(back.values.marketRate)).toBeCloseTo(1900, 0); // typed as a total, kept per mile, read back as a total
@@ -173,7 +175,7 @@ describe.skipIf(!run)("quoting a load on the demo database", () => {
     expect(validateQuote(back.values).ok).toBe(true);
     // Updating it rewrites it rather than adding another.
     const again = await saveQuote({ ...back.values, offer: "1850" }, saved.id, truckId);
-    expect(again).toEqual({ ok: true, id: saved.id });
+    expect(again).toMatchObject({ ok: true, id: saved.id });
     expect((await getQuote(saved.id))!.values.offer).toBe("1850");
     expect((await getQuote(saved.id))!.vehicleId).toBe(truckId);
     expect(((await listQuotes()).rows).filter((q) => q.id === saved.id)).toHaveLength(1);

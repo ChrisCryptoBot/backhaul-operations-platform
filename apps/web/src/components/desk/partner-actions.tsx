@@ -212,7 +212,7 @@ export function FactorPanel({ info }: { info: FactorInfo }) {
         </dl>
       ) : null}
       {!canAct ? (
-        <p className="tl-note" role="note" style={{ margin: 0 }}>
+        <p className="tl-note u-m0" role="note">
           {info.who ?? "Accounting or Admin"} can send this invoice to the factor or update its status.
         </p>
       ) : info.paid ? null : (
@@ -243,7 +243,7 @@ export function FactorPanel({ info }: { info: FactorInfo }) {
         </>
       )}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}

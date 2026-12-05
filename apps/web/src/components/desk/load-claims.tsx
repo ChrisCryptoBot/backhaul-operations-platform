@@ -131,7 +131,7 @@ export function LoadClaims({
           No OS&amp;D claims on this load. Upload exception photos as <b>OS&amp;D photo</b> under Documents above (kept on the desk, not sent to the driver).
         </p>
       ) : (
-        <ul className="feed" style={{ marginBottom: 10 }}>
+        <ul className="feed u-mb10">
           {items.map((c) => (
             <li key={c.id}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -189,7 +189,7 @@ export function LoadClaims({
       </div>
 
       {open && canEdit ? (
-        <form onSubmit={(e) => void addClaim(e)} style={{ marginTop: 10 }}>
+        <form onSubmit={(e) => void addClaim(e)} className="u-mt10">
           <DraftNote draft={draft} what="this OS&D claim" />
           <div className="rc-grid">
             <label className="tl-field">
@@ -223,12 +223,12 @@ export function LoadClaims({
               <DateInput type="date" value={form.openedAt} onChange={(e) => setForm({ ...form, openedAt: e.target.value })} />
             </label>
           </div>
-          <label className="tl-field" style={{ marginTop: 8 }}>
+          <label className="tl-field u-mt8">
             Note
             <textarea maxLength={1000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="What happened at the dock (pallets short, damaged carton, OS&D ref)..." />
           </label>
           {error ? (
-            <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+            <p className="tl-note warn u-mt8" role="alert">
               {error}
             </p>
           ) : null}

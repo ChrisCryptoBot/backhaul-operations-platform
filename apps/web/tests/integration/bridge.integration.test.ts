@@ -455,7 +455,12 @@ describe.skipIf(!run)("the driver link, desk half", () => {
     await assignAndSend();
     await flushBridgeOutbox(t);
     const first = t.table[0]!;
-    const other = await prisma.driver.findFirstOrThrow({ where: { workspaceId: ws, active: true, id: { not: driverId } }, select: { id: true, phoneUserId: true } });
+    // Another driver who may legally drive today: an expired CDL or medical card refuses the assignment (the demo data ages).
+    const today = new Date();
+    const other = await prisma.driver.findFirstOrThrow({
+      where: { workspaceId: ws, active: true, id: { not: driverId }, AND: [{ OR: [{ cdlExpiry: null }, { cdlExpiry: { gt: today } }] }, { OR: [{ medicalCardExpiry: null }, { medicalCardExpiry: { gt: today } }] }] },
+      select: { id: true, phoneUserId: true }
+    });
     await prisma.driver.update({ where: { id: other.id }, data: { phoneUserId: PHONE_2 } });
     try {
       await assignDriver({ loadId, driverId: other.id, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" });

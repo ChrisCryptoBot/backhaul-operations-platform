@@ -102,7 +102,7 @@ export function RegionsCard({ regions, unassigned, canEdit }: { regions: RegionC
         </p>
       ) : null}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}

@@ -74,7 +74,7 @@ export function DeleteLoadButton({ loadId, loadNumber, driverName, blocked }: { 
         footer={
           <>
             {message ? (
-              <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>
+              <span className="tl-note warn u-push" role="alert">
                 {message}
               </span>
             ) : null}

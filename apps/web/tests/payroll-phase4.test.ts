@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { payState, phoneRev } from "@/lib/driver-pay";
 import { daysWithPayroll, unpaidAge } from "@/lib/statement-pay";
@@ -47,8 +46,8 @@ describe("the phone's state and revision (Q9, P-15)", () => {
     expect(phoneRev(s, false)).toBe(phoneRev(s));
     expect(phoneRev({ ...s, payrollSentAt: null, payrollReference: null, payrollRejectedAt: ago(2) })).not.toBe(phoneRev(s));
   });
-  test("the phone project's table accepts every state the desk writes (bridge migration 20261127000000)", () => {
-    const sql = readFileSync(join(__dirname, "../../../../supabase/migrations/20261127000000_bridge_driver_pay_delayed.sql"), "utf8");
+  phoneTest("the phone project's table accepts every state the desk writes (bridge migration 20261127000000)", () => {
+    const sql = phoneSql("20261127000000_bridge_driver_pay_delayed.sql");
     for (const st of ["finalized", "sent", "paid", "void", "delayed"]) expect(sql).toContain(`'${st}'`);
   });
 });

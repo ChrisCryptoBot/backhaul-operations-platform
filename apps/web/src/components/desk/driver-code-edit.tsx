@@ -25,7 +25,7 @@ export function DriverCodeEdit({ driverId, code }: { driverId: string; code: str
     });
   return (
     <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-      <label className="tl-field" style={{ margin: 0 }}>
+      <label className="tl-field u-m0">
         <span className="db-sr-only">Driver code</span>
         <input value={form.code} maxLength={8} size={9} aria-label="Driver code" onChange={(e) => setForm({ code: cleanDriverCode(e.target.value) })} />
       </label>

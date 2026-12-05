@@ -1,10 +1,8 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { DRIVER_STATUS_COLUMNS, statusPlan, toStatusRow, type DriverStatusRow } from "@/lib/driver-status";
 
 /** Phase 2 step 4: the desk's half of the HOS read mirror, checked against the phone project's SQL so the two cannot drift. */
-const PHONE_SQL = join(__dirname, "../../../../supabase/migrations/20261121000500_bridge_driver_status.sql");
 
 const driver = (over: Partial<Parameters<typeof toStatusRow>[1]> = {}) => ({
   id: "drv_1",
@@ -49,8 +47,8 @@ describe("HOS read mirror, desk rules", () => {
     expect(statusPlan([a], [])).toEqual({ write: [a], remove: [] });
   });
 
-  test("the phone's SQL has the same columns, limits and key", () => {
-    const sql = readFileSync(PHONE_SQL, "utf8");
+  phoneTest("the phone's SQL has the same columns, limits and key", () => {
+    const sql = phoneSql("20261121000500_bridge_driver_status.sql");
     for (const c of DRIVER_STATUS_COLUMNS) expect(sql).toContain(c);
     expect(sql).toMatch(/primary key \(org_id, driver_sub\)/);
     expect(sql).toMatch(/drive_minutes between 0 and 1440/);

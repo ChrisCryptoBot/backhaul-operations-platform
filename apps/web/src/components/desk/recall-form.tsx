@@ -71,7 +71,7 @@ export function RecallForm({ action, loadId, driverName, loadNumber, accepted }:
         title={`Take ${driverName} off ${loadNumber}?`}
         footer={
           <>
-            {error ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{error}</span> : null}
+            {error ? <span className="tl-note warn u-push" role="alert">{error}</span> : null}
             <button type="button" className="tl-btn" onClick={cancel}>Cancel</button>
             <button type="button" className="tl-btn danger" disabled={pending || !code || (accepted && rolling && miles.trim() !== "" && !source)} onClick={send}>
               {pending ? "Recalling…" : "Recall load"}
@@ -115,7 +115,7 @@ export function RecallForm({ action, loadId, driverName, loadNumber, accepted }:
             ) : null}
           </fieldset>
         ) : null}
-        <label className="tl-field" style={{ marginTop: 12 }}>
+        <label className="tl-field u-mt12">
           Note (optional)
           <textarea value={note} maxLength={RECALL_NOTE_MAX} onChange={(e) => setNote(e.target.value)} placeholder="A few words" />
         </label>

@@ -566,7 +566,7 @@ function TruckFields({ values, set, errors, onMake, onModel }: { values: Record<
           {typeMake ? (
             <>
               <input ref={makeBox} value={values.make} onChange={set("make")} placeholder="Make" autoComplete="off" />
-              <button type="button" className="tl-btn sm" style={{ marginTop: 6 }} onClick={() => backToList("make")}>
+              <button type="button" className="tl-btn sm u-mt6" onClick={() => backToList("make")}>
                 Pick from the list instead
               </button>
             </>
@@ -587,7 +587,7 @@ function TruckFields({ values, set, errors, onMake, onModel }: { values: Record<
             <>
               <input ref={modelBox} value={values.model} onChange={set("model")} placeholder="Model" autoComplete="off" />
               {!typeMake ? (
-                <button type="button" className="tl-btn sm" style={{ marginTop: 6 }} onClick={() => backToList("model")}>
+                <button type="button" className="tl-btn sm u-mt6" onClick={() => backToList("model")}>
                   Pick from the list instead
                 </button>
               ) : null}
@@ -812,7 +812,7 @@ export function AddTruck({ use }: { use?: UnitUse }) {
         Add a truck{countText(use)}
       </button>
       <Modal open={open} onClose={() => setOpen(false)} eyebrow="New truck" title="Add a truck">
-        <p className="tl-note" style={{ marginBottom: 10 }}>You set its costs next, on its own page. Until it has a cost profile, loads on it show no verdict.</p>
+        <p className="tl-note u-mb10">You set its costs next, on its own page. Until it has a cost profile, loads on it show no verdict.</p>
         <TruckForm onDone={() => setOpen(false)} />
       </Modal>
     </>
@@ -1042,7 +1042,7 @@ export function CostProfileForm({
         </div>
 
         <h3 className="th-group">Insurance</h3>
-        <div className="t-seg" role="group" aria-label="How insurance is entered" style={{ marginBottom: 10 }}>
+        <div className="t-seg u-mb10" role="group" aria-label="How insurance is entered">
           <button type="button" aria-pressed={!live.insuranceItemised} onClick={() => itemise(false)}>
             One total
           </button>
@@ -1089,8 +1089,8 @@ export function CostProfileForm({
 
         <h3 className="th-group">Who drives</h3>
         {choice("This truck is run", "archetype", COST_ARCHETYPES.map((a) => ({ key: a.value, label: a.value === "hired_driver" ? "By a paid driver" : a.value === "leased_on" ? "Leased on to a carrier" : "By its owner" })), errors.archetype)}
-        {blurb ? <p className="tl-note" style={{ marginTop: 6 }}>{live.archetype === "hired_driver" ? "A driver you pay runs it. Their pay and payroll burden count in every verdict." : live.archetype === "leased_on" ? "It runs under another carrier's authority, and the carrier keeps a cut." : "The owner drives it. No labour line in the verdict."}</p> : null}
-        <div className="th-grid" style={{ marginTop: 12 }}>
+        {blurb ? <p className="tl-note u-mt6">{live.archetype === "hired_driver" ? "A driver you pay runs it. Their pay and payroll burden count in every verdict." : live.archetype === "leased_on" ? "It runs under another carrier's authority, and the carrier keeps a cut." : "The owner drives it. No labour line in the verdict."}</p> : null}
+        <div className="th-grid u-mt12">
           {field("driverHourlyTarget", { label: targetLabel, hint: live.archetype === "hired_driver" ? "What the truck should clear for you an hour, after the driver is paid." : undefined })}
           {live.archetype === "hired_driver" ? (
             <>
@@ -1107,7 +1107,7 @@ export function CostProfileForm({
           ) : null}
           {field("factoringFeePct")}
         </div>
-        {live.archetype === "hired_driver" ? <p className="tl-note" style={{ marginTop: 6 }}>A driver&apos;s own usual pay is on the Drivers page; a load&apos;s pay is set when it is assigned.</p> : null}
+        {live.archetype === "hired_driver" ? <p className="tl-note u-mt6">A driver&apos;s own usual pay is on the Drivers page; a load&apos;s pay is set when it is assigned.</p> : null}
 
         <h3 className="th-group">Targets</h3>
         <div className="th-grid">{field("dailyRevenueTarget")}</div>
@@ -1183,7 +1183,7 @@ export function CostProfileForm({
             ) : null}
           </>
         ) : (
-          <p className="tl-note" style={{ marginTop: 12 }}>Type the miles driven in a month to see the floor.</p>
+          <p className="tl-note u-mt12">Type the miles driven in a month to see the floor.</p>
         )}
         <p className="tl-note" style={{ marginTop: 14 }}>
           {openLoads > 0 ? `${openLoads} open ${openLoads === 1 ? "load is" : "loads are"} on this truck and will be judged on the new floor. ` : ""}

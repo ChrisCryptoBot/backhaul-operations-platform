@@ -87,7 +87,7 @@ function TripExtras<T extends ExpenseValues>({ v, set, errors, tonu }: { v: T; s
           <input inputMode="decimal" value={miles.home} onChange={(e) => set({ miles: { ...miles, home: e.target.value } })} />
         </Fld>
       </div>
-      <p className="tl-note" style={{ margin: 0 }}>The miles actually driven replace the quoted ones in every per-mile figure; the quote&apos;s miles are kept to show the difference.</p>
+      <p className="tl-note u-m0">The miles actually driven replace the quoted ones in every per-mile figure; the quote&apos;s miles are kept to show the difference.</p>
       <label className="dlg-check">
         <input type="checkbox" checked={v.backhaul === true} onChange={(e) => set({ backhaul: e.target.checked })} /> A load covers the way home
       </label>
@@ -230,7 +230,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
         title="Edit this load"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setOpen(false)}>
               Cancel
             </button>
@@ -244,7 +244,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
           {v.deal ? (
             <>
               <h3 className="th-group">The deal</h3>
-              {dealLocked ? <p className="tl-note" style={{ marginBottom: 8 }}>{dealLocked}</p> : null}
+              {dealLocked ? <p className="tl-note u-mb8">{dealLocked}</p> : null}
               <div className="rc-grid">
                 <Fld label="Truck" error={errors["deal.vehicleId"]} hint={!dealLocked && truckLocked ? "A load that has started keeps its truck." : undefined}>
                   <TruckPicker
@@ -338,7 +338,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
             {text("hazmatEmergencyPhone", "Hazmat emergency phone", { inputMode: "tel" })}
           </div>
           {hasHazmat ? (
-            <p className="tl-note warn" style={{ marginTop: 8 }}>
+            <p className="tl-note warn u-mt8">
               Check the driver&apos;s H endorsement (49 CFR 383.93)
             </p>
           ) : null}
@@ -353,7 +353,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
               <input type="checkbox" checked={v.palletJack} onChange={(e) => set({ palletJack: e.target.checked })} /> Needs a pallet jack
             </label>
           </div>
-          <div className="rc-grid" style={{ marginTop: 12 }}>
+          <div className="rc-grid u-mt12">
             {text("payTermsDays", "Pay terms (days)", { inputMode: "numeric" })}
           </div>
           <Fld label="Notes" error={errors.notes}>
@@ -362,15 +362,15 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
 
           <h3 className="th-group">Stops</h3>
           {scheduleLocked ? (
-            <p className="tl-note" style={{ marginBottom: 8 }}>
+            <p className="tl-note u-mb8">
               This load is finished, so where and when its stops are cannot change. The rest can still be corrected.
             </p>
           ) : isInProgress ? (
-            <p className="tl-note" style={{ marginBottom: 8 }}>
+            <p className="tl-note u-mb8">
               This load has started. Visited stops stay locked, but unvisited stops after the last check-in can still be updated, added, reordered or dropped with a reason.
             </p>
           ) : driverName ? (
-            <p className="tl-note" style={{ marginBottom: 8 }}>
+            <p className="tl-note u-mb8">
               {driverName} is on this load. If a place or time changes, they confirm it again.
             </p>
           ) : null}
@@ -442,7 +442,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
             </div>
           ) : null}
           {isInProgress && stopsChanged ? (
-            <div className="rc-grid" style={{ marginTop: 12 }}>
+            <div className="rc-grid u-mt12">
               <Fld label="Reason for mid-trip stop change" error={errors.stopChangeReason} hint="Recorded in the audit trail.">
                 <select value={v.stopChangeReason ?? ""} onChange={(e) => set({ stopChangeReason: (e.target.value || undefined) as StopChangeReason | undefined })} aria-invalid={errors.stopChangeReason ? true : undefined}>
                   <option value="">Pick a reason</option>
@@ -456,7 +456,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
               {text(
                 "stopChangeFee",
                 v.stopChangeReason && isStopChangeReason(v.stopChangeReason) ? `${STOP_CHANGE_FEE_LABEL[v.stopChangeReason]} fee ($)` : "Stop change / reconsignment fee ($)",
-                { inputMode: "decimal", hint: "Optional extra charge for the broker invoice." }
+                { inputMode: "decimal", hint: "Optional extra charge for the customer invoice." }
               )}
             </div>
           ) : null}
@@ -561,7 +561,7 @@ export function TripEntry({
   return (
     <>
       {has || delivered || spentTotal > 0 || pod.note ? (
-        <table className="tl-table" style={{ marginBottom: 12 }} aria-label="Stops">
+        <table className="tl-table u-mb12" aria-label="Stops">
           <thead>
             <tr>
               <th>Stop</th>
@@ -585,10 +585,10 @@ export function TripEntry({
           </tbody>
         </table>
       ) : (
-        <p className="tl-note" style={{ marginBottom: 12 }}>Nothing recorded for the trip yet.</p>
+        <p className="tl-note u-mb12">Nothing recorded for the trip yet.</p>
       )}
       {delivered || pod.note || pod.without ? (
-        <dl className="tl-kv" style={{ marginBottom: 12 }}>
+        <dl className="tl-kv u-mb12">
           {delivered ? (
             <>
               <dt>Delivered</dt>
@@ -638,7 +638,7 @@ export function TripEntry({
         title={`${driverName ?? "The driver"} picked up`}
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setMode(null)}>
               Back
             </button>
@@ -679,7 +679,7 @@ export function TripEntry({
         title={`${driverName ?? "The driver"} delivered`}
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setMode(null)}>
               Back
             </button>
@@ -753,7 +753,7 @@ export function TripEntry({
         title="Arrivals, waits and seals"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setMode(null)}>
               Back
             </button>
@@ -811,7 +811,7 @@ export function TripEntry({
         title="What the trip cost"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setMode(null)}>
               Back
             </button>
@@ -930,7 +930,7 @@ export function InvoiceDialog({
         title="Create the invoice"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setOpen(false)}>
               Back
             </button>
@@ -945,7 +945,7 @@ export function InvoiceDialog({
             e.preventDefault();
             if (blockers.length === 0 && !busy) void create();
           }}>
-          {billTo ? <p className="tl-note" style={{ margin: 0 }}>Billed to <b>{billTo}</b></p> : null}
+          {billTo ? <p className="tl-note u-m0">Billed to <b>{billTo}</b></p> : null}
           {blockers.map((b) => (
             <p key={b} className="tl-note warn" role="alert">
               {b}
@@ -1142,7 +1142,7 @@ export function PaidDialog({
             <button type="button" className="tl-btn" onClick={() => setOpen(false)}>
               Back
             </button>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn primary" disabled={busy || (diff > 0 && !overAck)} onClick={() => void pay()}>
               Record the payment
             </button>

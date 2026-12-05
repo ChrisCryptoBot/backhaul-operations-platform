@@ -1,12 +1,11 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { AUTO_TO_DRIVER, CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, goesToDriver } from "@/lib/documents";
 import { AFTER_DELIVERY_MS, deskFilePath, documentPlan, filesOnPhone, rowsForLoad, type DocIn } from "@/lib/load-documents";
 import { supabaseTransport } from "@/server/bridge/transport";
 
 /** Sync plan Step 4: which load files reach the driver's phone, checked against the phone project's SQL so the two lists cannot drift. */
-const SQL = readFileSync(join(__dirname, "../../../../supabase/migrations/20261122000400_bridge_load_documents.sql"), "utf8");
+const SQL = HAS_PHONE_REPO ? phoneSql("20261122000400_bridge_load_documents.sql") : "";
 
 const doc = (o: Partial<DocIn>): DocIn => ({ id: "doc-0001", kind: "bol", name: "BOL.pdf", mime: "application/pdf", bytes: 100, sha256: "a", toDriver: false, ...o });
 
@@ -17,7 +16,7 @@ describe("which documents go to the driver", () => {
     for (const k of DOC_KINDS) expect(DOC_LABEL[k]).toBeTruthy();
   });
 
-  test("the phone project's table allows exactly those kinds", () => {
+  phoneTest("the phone project's table allows exactly those kinds", () => {
     const kinds = /check \(kind in \(([^)]+)\)\)/.exec(SQL)![1]!.split(",").map((s) => s.trim().replaceAll("'", ""));
     expect(kinds).toEqual([...AUTO_TO_DRIVER, CHOSEN_TO_DRIVER]);
     expect(SQL).not.toMatch(/grant [^;]*load_documents to authenticated/);
@@ -31,7 +30,7 @@ describe("which documents go to the driver", () => {
   test("a path is the desk's id in that driver's folder, never the name a person typed", () => {
     expect(deskFilePath("desk_ws1", "user_9", "abc-1", "application/pdf")).toBe("org/desk_ws1/desk/user_9/abc-1.pdf");
     expect(deskFilePath("desk_ws1", "user_9", "abc-1", "application/x-thing")).toBe("org/desk_ws1/desk/user_9/abc-1.bin");
-    expect(SQL).toContain("starts_with(path, 'org/' || org_id || '/desk/' || driver_sub || '/')");
+    if (HAS_PHONE_REPO) expect(SQL).toContain("starts_with(path, 'org/' || org_id || '/desk/' || driver_sub || '/')");
   });
 
   test("on the phone while sent, accepted or on the road, and a week after delivery; never on a cancelled load", () => {

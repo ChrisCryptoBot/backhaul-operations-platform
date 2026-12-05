@@ -1246,7 +1246,7 @@ export function QuoteDesk({
             </div>
           )}
           {list.rows.length < list.total ? (
-            <button type="button" className="tl-btn ghost sm" style={{ marginTop: 8 }} onClick={() => refilter(listQuery, listStatus, true)}>
+            <button type="button" className="tl-btn ghost sm u-mt8" onClick={() => refilter(listQuery, listStatus, true)}>
               {`Show more (${list.total - list.rows.length} left)`}
             </button>
           ) : null}
@@ -1400,7 +1400,7 @@ export function QuoteDesk({
                       <li style={{ listStyle: "none", marginTop: 2, marginBottom: 4 }}>
                         <details className="qt-more" open={Boolean(s.facility || s.contactName || s.contactPhone || s.notes || s.appointmentEnd || s.refs) || undefined}>
                           <summary className="tl-sub">Stop {i + 1} details (facility, closes, refs, contact &amp; notes)</summary>
-                          <div className="qt-grid" style={{ marginTop: 6 }}>
+                          <div className="qt-grid u-mt6">
                             <label className="tl-field">
                               Closes ({clockName(zoneAt(i) ?? undefined)})
                               <DateInput type="datetime-local" value={s.appointmentEnd ?? ""} onChange={(e) => setStop(i, { appointmentEnd: e.target.value })} aria-invalid={err(`stop${i}TimeEnd`) ? true : undefined} />
@@ -1743,7 +1743,7 @@ export function QuoteDesk({
                   </label>
                 </div>
                 {values.hazmatClass || values.hazmatUnNumber || values.hazmatPackingGroup ? (
-                  <p className="tl-note warn" style={{ marginTop: 8 }}>
+                  <p className="tl-note warn u-mt8">
                     Check the driver&apos;s H endorsement (49 CFR 383.93).{cautions.hazmat ? ` ${cautions.hazmat}` : ""}
                   </p>
                 ) : null}
@@ -1758,13 +1758,13 @@ export function QuoteDesk({
                     <input type="checkbox" checked={values.requiresPalletJack} onChange={(e) => set({ requiresPalletJack: e.target.checked })} /> Pallet jack needed
                   </label>
                 </div>
-                <label className="tl-field" style={{ marginTop: 8 }}>
+                <label className="tl-field u-mt8">
                   Load &amp; dock notes
                   <textarea rows={2} value={values.notes ?? ""} onChange={(e) => set({ notes: e.target.value })} placeholder="Dock terms, instructions, or notes saved on the load" />
                 </label>
               </details>
 
-              <details className="qt-more qt-advanced" open={advancedOpen || undefined} onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)} style={{ marginTop: 12 }}>
+              <details className="qt-more qt-advanced u-mt12" open={advancedOpen || undefined} onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}>
                 <summary>
                   Other costs & tolerances <span className="tl-sub">Dock wait, towing, permits, insurance rider.</span>
                 </summary>
@@ -2324,7 +2324,7 @@ export function QuoteDesk({
           {needs.authority ? (
             <label className="tl-field">
               Why book it anyway?
-              <textarea value={authorityReason} onChange={(e) => setAuthorityReason(e.target.value)} placeholder="For example: authority reinstated today, confirmed with the broker by phone" />
+              <textarea value={authorityReason} onChange={(e) => setAuthorityReason(e.target.value)} placeholder="For example: authority reinstated today, confirmed with the customer by phone" />
             </label>
           ) : null}
           {needs.past ? (
@@ -2491,7 +2491,7 @@ export function QuoteDesk({
             Done
           </button>
         }>
-        <p className="tl-note" style={{ marginBottom: 8 }}>This browser would not copy it for you. The text is selected: copy it, then paste it where it goes.</p>
+        <p className="tl-note u-mb8">This browser would not copy it for you. The text is selected: copy it, then paste it where it goes.</p>
         <textarea data-autofocus readOnly value={briefFallback?.text ?? ""} rows={10} aria-label={briefFallback?.label ?? "Brief"} style={{ width: "100%" }} onFocus={(e) => e.currentTarget.select()} />
       </Modal>
     </div>

@@ -402,7 +402,7 @@ export async function LoadView({ id }: { id: string }) {
           const waiting = b.state === "dropped" || b.state === "disputed";
           const lvl = handoffLevel(b, new Date());
           return (
-            <div key={b.id} className="tl-note" style={{ marginTop: 12 }}>
+            <div key={b.id} className="tl-note u-mt12">
               <b>{HANDOFF_TYPE_LABEL[b.type as HandoffType] ?? b.type}</b> · {HANDOFF_STATE_LABEL[b.state as HandoffState] ?? b.state} · {HANDOFF_REASON_LABEL[b.reason as HandoffReason] ?? b.reason}
               <div>
                 {b.outDriverName ?? "The driver"} left it at {b.locationName ?? "a pin"}{b.locationSlot ? `, spot ${b.locationSlot}` : ""} {dateTime(b.droppedAt)}
@@ -438,9 +438,9 @@ export async function LoadView({ id }: { id: string }) {
           );
         })}
         {canHandOff && a ? (
-          <div style={{ marginTop: 12 }}>
+          <div className="u-mt12">
             <DropForm action={dropRelayAction} loadId={load.id} loadNumber={load.loadNumber ?? "this load"} driverName={a.driver.name} payKind={a.payKind} />
-            <p className="tl-note" style={{ marginTop: 6 }}>For a planned relay, a driver who ran out of hours, or a breakdown. If the driver was recalled while rolling, this is how the load moves on.</p>
+            <p className="tl-note u-mt6">For a planned relay, a driver who ran out of hours, or a breakdown. If the driver was recalled while rolling, this is how the load moves on.</p>
           </div>
         ) : null}
       </div>
@@ -457,7 +457,7 @@ export async function LoadView({ id }: { id: string }) {
             {trailerBlocker(load.trailer) ? <span className="tl-chip bad" style={{ marginLeft: 8 }}>{trailerBlocker(load.trailer)}</span> : null}
           </p>
         ) : (
-          <p className="tl-note" style={{ marginBottom: 10 }}>No trailer unit is on this load{load.trailerType ? ` (it needs ${load.trailerType.replace(/_/g, " ")})` : ""}.</p>
+          <p className="tl-note u-mb10">No trailer unit is on this load{load.trailerType ? ` (it needs ${load.trailerType.replace(/_/g, " ")})` : ""}.</p>
         )}
         {trailerOpen ? gate(<AssignTrailer loadId={load.id} current={load.trailer ? { id: load.trailer.id, number: load.trailer.number } : null} />, "dispatch") : null}
       </div>
@@ -468,9 +468,9 @@ export async function LoadView({ id }: { id: string }) {
     <section className="sec">
       <h3>Driver & HOS Assignment</h3>
       <div className="sec-box">
-        {hasHazmat ? <p className="tl-note warn" style={{ marginBottom: 10 }}>Check the driver&apos;s H endorsement (49 CFR 383.93)</p> : null}
+        {hasHazmat ? <p className="tl-note warn u-mb10">Check the driver&apos;s H endorsement (49 CFR 383.93)</p> : null}
         {a ? (
-          <dl className="tl-kv" style={{ marginBottom: 12 }}>
+          <dl className="tl-kv u-mb12">
             <dt>Driver</dt>
             <dd>{a.driver.name}</dd>
             {a.driver.phone ? (
@@ -510,7 +510,7 @@ export async function LoadView({ id }: { id: string }) {
             ) : null}
           </dl>
         ) : (
-          <p className="tl-note" style={{ marginBottom: 12 }}>No driver yet.</p>
+          <p className="tl-note u-mb12">No driver yet.</p>
         )}
 
         {canAssign ? (
@@ -533,7 +533,7 @@ export async function LoadView({ id }: { id: string }) {
         ) : null}
 
         {a && load.status === "in_progress" && may("dispatch") ? (
-          <p className="tl-note" style={{ marginTop: 8 }}>This load is on the road, so the driver cannot be recalled. To move it to another driver, use Hand off under Relay.</p>
+          <p className="tl-note u-mt8">This load is on the road, so the driver cannot be recalled. To move it to another driver, use Hand off under Relay.</p>
         ) : null}
 
         {canUnassign && a && (a.status === "dispatched" || a.status === "accepted") ? (
@@ -609,7 +609,7 @@ export async function LoadView({ id }: { id: string }) {
       </div>
 
       {dt.stops.length > 0 ? (
-        <div className="sec-box" style={{ marginTop: 8 }}>
+        <div className="sec-box u-mt8">
           <table className="tl-table" aria-label="Waiting at the docks">
             <thead>
               <tr>
@@ -632,13 +632,13 @@ export async function LoadView({ id }: { id: string }) {
           </table>
           {waivedReason != null ? (
             <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <p className="tl-note" style={{ margin: 0 }}>
+              <p className="tl-note u-m0">
                 Detention waived: &ldquo;{waivedReason}&rdquo;.
               </p>
               {may("bill") ? <UnwaiveDetentionButton loadId={load.id} loadNumber={load.loadNumber} /> : null}
             </div>
           ) : load.status === "completed" && dt.unbilled > 0 && may("bill") ? (
-            <div style={{ marginTop: 8 }}>
+            <div className="u-mt8">
               <WaiveDetentionButton loadId={load.id} loadNumber={load.loadNumber} amount={dt.unbilled} />
             </div>
           ) : null}
@@ -704,7 +704,7 @@ export async function LoadView({ id }: { id: string }) {
       <section className="sec">
         <h3>Invoice Details</h3>
         <div className="sec-box">
-          <dl className="tl-kv" style={{ marginBottom: 10 }}>
+          <dl className="tl-kv u-mb10">
             <dt>Number</dt>
             <dd>{load.invoiceNumber ?? "—"} · {termsLabel(load.payTermsDays)}</dd>
             <dt>Sent</dt>
@@ -779,7 +779,7 @@ export async function LoadView({ id }: { id: string }) {
         </span>
         <span className="tl-sub"> · {dateTime(decision.decidedAt)}</span>
         {decision.overrideReason ? (
-          <p className="tl-note" style={{ marginTop: 6 }}>
+          <p className="tl-note u-mt6">
             {decision.overrideReason}
             {decision.overrideNotes ? `: ${decision.overrideNotes}` : ""}
           </p>
@@ -867,7 +867,7 @@ export async function LoadView({ id }: { id: string }) {
           </ul>
         )}
         {feed.length >= 25 && load.loadNumber ? (
-          <p className="tl-note" style={{ marginTop: 8 }}>
+          <p className="tl-note u-mt8">
             The latest 25 are shown. <Link href={`/audit?q=${encodeURIComponent(load.loadNumber)}`}>See all history in the audit log</Link>.
           </p>
         ) : null}
@@ -934,7 +934,7 @@ export async function LoadView({ id }: { id: string }) {
   const shelfSec = (
       <section className="sec">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-          <h3 style={{ margin: 0 }}>Partner integrations</h3>
+          <h3 className="u-m0">Partner integrations</h3>
           <span style={{ fontSize: 11, color: "var(--db-fg-dim)" }}>{shelfHeader(shelfConnected)}</span>
         </div>
         <div className="cp-shelf-grid">
@@ -1094,7 +1094,7 @@ export async function LoadView({ id }: { id: string }) {
       <StatusChip status={load.status} />
       {fellThrough || deckMargin == null ? null : (
         <span className={`tl-chip ${deckMargin >= 0 ? "ok" : "bad"}`}>
-          {deckMargin >= 0 ? `+$${deckMargin.toFixed(2)}/mi vs floor` : `−$${Math.abs(deckMargin).toFixed(2)}/mi vs floor`}
+          {`${deckMargin >= 0 ? "+" : ""}${perMile(deckMargin)} vs floor`}
         </span>
       )}
       {a && ASSIGNMENT_STATUS[a.status]?.label !== LOAD_STATUS[load.status]?.label ? <AssignmentChip status={a.status} /> : null}
@@ -1301,7 +1301,7 @@ export async function LoadView({ id }: { id: string }) {
       <h3>Check calls</h3>
       <div className="sec-box">
         {checkCalls.length === 0 ? (
-          <p className="tl-sub" style={{ marginBottom: 10 }}>
+          <p className="tl-sub u-mb10">
             No check calls logged on this load yet.
           </p>
         ) : (

@@ -140,7 +140,7 @@ export function TerminalsCard({ rows, canEdit, regions = [] }: { rows: TerminalC
         </div>
       ) : null}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 10 }}>
+        <p className="tl-note warn u-mt10" role="alert">
           {error}
         </p>
       ) : null}

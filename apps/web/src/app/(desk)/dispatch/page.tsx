@@ -236,7 +236,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   };
   const More = ({ column, total }: { column: keyof typeof limits; total: number }) =>
     total > limits[column] ? (
-      <p className="tl-note" style={{ marginTop: 10 }}>
+      <p className="tl-note u-mt10">
         The soonest {limits[column]} of {total}. <Link href={moreHref(column)} scroll={false}>Show {Math.min(COLUMN_STEP, total - limits[column])} more</Link>
       </p>
     ) : null;

@@ -20,7 +20,7 @@ export default function LoadDrawerError({ reset }: { error: Error & { digest?: s
             }>
             The desk could not read it just now. Try again, or reload the page.
           </ErrorState>
-          <button type="button" className="tl-btn ghost sm" onClick={() => router.back()} style={{ marginTop: 10 }}>
+          <button type="button" className="tl-btn ghost sm u-mt10" onClick={() => router.back()}>
             Close
           </button>
         </div>

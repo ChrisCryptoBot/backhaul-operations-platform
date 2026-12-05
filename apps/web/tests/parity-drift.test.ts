@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { HAS_PHONE_REPO, PHONE_ROOT } from "./phone-repo";
 // @ts-expect-error - vendor-truelane.mjs is an ES module script without d.ts declarations
 import { FILES, MOVED } from "../scripts/vendor-truelane.mjs";
 
@@ -14,11 +15,11 @@ import { FILES, MOVED } from "../scripts/vendor-truelane.mjs";
  * If someone modifies pricing or domain logic in the phone repo, this test fails
  * immediately, ensuring the desk never drifts silently.
  */
-const root = process.env.TRUELANE_ROOT ?? "C:/Users/14698/OneDrive/Desktop/TRUELANE";
+const root = PHONE_ROOT;
 const dest = path.join(__dirname, "..", "src", "truelane");
 
 describe("Phase 0.7: TrueLane parity drift guard", () => {
-  it("vendors exactly 41 files with zero drift from the mobile app gold standard", () => {
+  it.skipIf(!HAS_PHONE_REPO)("vendors exactly 41 files with zero drift from the mobile app gold standard", () => {
     const filesList = FILES as string[];
     const movedList = MOVED as Array<[string, string]>;
     const totalFiles = filesList.length + movedList.length;

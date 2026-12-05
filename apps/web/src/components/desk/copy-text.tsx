@@ -41,7 +41,7 @@ export function CopyText({ text, label, size = "sm" }: { text: string; label: st
             Done
           </button>
         }>
-        <p className="tl-note" style={{ marginBottom: 8 }}>This browser would not copy it for you. The text is selected: copy it, then paste it into your email.</p>
+        <p className="tl-note u-mb8">This browser would not copy it for you. The text is selected: copy it, then paste it into your email.</p>
         <textarea ref={box} readOnly value={text} rows={11} aria-label={label} style={{ width: "100%" }} onFocus={(e) => e.currentTarget.select()} />
       </Modal>
     </>

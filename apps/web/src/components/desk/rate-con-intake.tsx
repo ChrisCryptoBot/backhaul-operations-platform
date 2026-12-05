@@ -599,7 +599,7 @@ export function RateConIntake({ liveReading }: { liveReading: boolean }) {
                   </label>
                 </div>
                 {draft.load.hazmatClass || draft.load.hazmatUnNumber ? (
-                  <p className="tl-note warn" style={{ marginTop: 8 }}>
+                  <p className="tl-note warn u-mt8">
                     Check the driver&apos;s H endorsement (49 CFR 383.93)
                   </p>
                 ) : null}

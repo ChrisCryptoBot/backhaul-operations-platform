@@ -456,12 +456,12 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
         </>
       ) : null}
       <Card title="Alert rules" className="tl-card">
-        <p className="tl-note" style={{ marginBottom: 10 }}>What raises a block, warn or info alert on a load, with the timings above.</p>
+        <p className="tl-note u-mb10">What raises a block, warn or info alert on a load, with the timings above.</p>
         <Link href="/settings/rules" className="tl-btn">See the rules</Link>
       </Card>
       {isPlatformAdmin(me) ? (
         <Card title="Sign-up requests" className="tl-card">
-          <p className="tl-note" style={{ marginBottom: 10 }}>Who has asked for an account, and which large fleets are waiting for a person to set them up.</p>
+          <p className="tl-note u-mb10">Who has asked for an account, and which large fleets are waiting for a person to set them up.</p>
           <Link href="/settings/requests" className="tl-btn">See the requests</Link>
         </Card>
       ) : null}

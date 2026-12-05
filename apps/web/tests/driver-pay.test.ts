@@ -1,12 +1,11 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { assertStatementSafe, driverSafeStatement, payLines, payPlan, payState, SHARE_OF_LOAD, toBalanceRow, toStatementRow, type DriverBalanceRow } from "@/lib/driver-pay";
 import { statementOf, type StatementLine } from "@/lib/settlement";
 import { statementPdfModel } from "@/lib/statement-pdf";
 
 /** Sync plan Step 5a: a driver's pay as their own phone is told it, checked against the phone project's SQL. */
-const SQL = readFileSync(join(__dirname, "../../../../supabase/migrations/20261122000500_bridge_driver_pay.sql"), "utf8");
+const SQL = HAS_PHONE_REPO ? phoneSql("20261122000500_bridge_driver_pay.sql") : "";
 
 const line = (o: Partial<StatementLine>): StatementLine => ({ loadId: "L1", loadNumber: "DM-1", lane: "Dallas, TX to Reno, NV", deliveredAt: "2026-11-10T18:00:00Z", basis: "$0.65 a mile × 400 mi", payKind: "cpm", payRate: 0.65, hours: null, amount: 260, brokerStatus: "paid_short", ...o });
 const st = statementOf(
@@ -63,7 +62,7 @@ describe("a statement for the phone", () => {
     expect(toStatementRow({ orgId: "o", driverSub: "u", s: { ...s, paidAt: "2026-11-10T02:00:00Z", paidMethod: "payroll" }, pdfPath: null, rev: "1", tz: "America/Chicago" })).toMatchObject({ state: "paid", paid_on: "2026-11-09", paid_method: "Payroll" });
   });
 
-  test("every key the desk sends is a column the phone project has", () => {
+  phoneTest("every key the desk sends is a column the phone project has", () => {
     for (const k of Object.keys(row)) expect(SQL).toMatch(new RegExp(`\\n  ${k} `));
     const b = toBalanceRow({ orgId: "o", driverSub: "u", deskDriverId: "d", escrowHeldCents: 0, advances: [], options: [], unsettled: { cents: 0, loads: 0, unpriced: 0 }, ytd: null });
     for (const k of Object.keys(b)) expect(SQL).toMatch(new RegExp(`\\n  ${k} `));

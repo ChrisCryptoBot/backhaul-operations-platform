@@ -126,7 +126,7 @@ export default async function LanePage({ searchParams }: { searchParams?: { lane
             </tbody>
           </table>
         )}
-        {loads.length > 15 ? <p className="tl-note" style={{ marginTop: 10 }}>The latest 15 of {loads.length}.</p> : null}
+        {loads.length > 15 ? <p className="tl-note u-mt10">The latest 15 of {loads.length}.</p> : null}
       </Card>
     </>
   );

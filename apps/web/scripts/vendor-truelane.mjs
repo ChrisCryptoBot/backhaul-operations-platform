@@ -65,33 +65,36 @@ export const MOVED = [
   ["supabase/functions/_shared/partners/contract.ts", "partners/contract.ts"]
 ];
 
-const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"]).toString().trim();
+// Imported (tests/parity-drift reads FILES and MOVED): only the lists. Run directly: vendor.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"]).toString().trim();
 
-for (const [rel, to] of [...FILES.map((f) => [f, f]), ...MOVED]) {
-  const src = fs.readFileSync(path.join(root, rel), "utf8").replace(/\r\n/g, "\n");
-  const body = src
-    .replaceAll("'@/lib/", "'@/truelane/lib/")
-    .replaceAll("'@/utils/", "'@/truelane/utils/")
-    .replaceAll("'@/constants/", "'@/truelane/constants/");
-  const out = path.join(dest, to);
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, `// VENDORED from TrueLane ${rel} @ ${sha.slice(0, 8)}. Do not edit; run scripts/vendor-truelane.mjs.\n${body}`);
+  for (const [rel, to] of [...FILES.map((f) => [f, f]), ...MOVED]) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8").replace(/\r\n/g, "\n");
+    const body = src
+      .replaceAll("'@/lib/", "'@/truelane/lib/")
+      .replaceAll("'@/utils/", "'@/truelane/utils/")
+      .replaceAll("'@/constants/", "'@/truelane/constants/");
+    const out = path.join(dest, to);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, `// VENDORED from TrueLane ${rel} @ ${sha.slice(0, 8)}. Do not edit; run scripts/vendor-truelane.mjs.\n${body}`);
+  }
+
+  fs.writeFileSync(
+    path.join(dest, "VENDORED.md"),
+    [
+      "# Vendored TrueLane domain code",
+      "",
+      `Source: TrueLane checkout at commit \`${sha}\`.`,
+      "Refresh with `node scripts/vendor-truelane.mjs` (set `TRUELANE_ROOT` if the checkout is elsewhere), then run `npm test`.",
+      "These are the same modules the phone uses for the break-even floor, the verdict, market variance, load economics, invoices and analytics.",
+      "The golden tests in `tests/truelane-domain.test.ts` pin the figures on the TrueLane site ($650 over 545 mi = $1.19/mi, over 308 mi = $2.11/mi).",
+      "",
+      "## Files",
+      ...FILES.map((f) => `- \`${f}\``),
+      ...MOVED.map(([from, to]) => `- \`${from}\` (as \`${to}\`)`),
+      ""
+    ].join("\n")
+  );
+  console.log(`vendored ${FILES.length + MOVED.length} files from ${sha.slice(0, 8)} into ${path.relative(process.cwd(), dest)}`);
 }
-
-fs.writeFileSync(
-  path.join(dest, "VENDORED.md"),
-  [
-    "# Vendored TrueLane domain code",
-    "",
-    `Source: TrueLane checkout at commit \`${sha}\`.`,
-    "Refresh with `node scripts/vendor-truelane.mjs` (set `TRUELANE_ROOT` if the checkout is elsewhere), then run `npm test`.",
-    "These are the same modules the phone uses for the break-even floor, the verdict, market variance, load economics, invoices and analytics.",
-    "The golden tests in `tests/truelane-domain.test.ts` pin the figures on the TrueLane site ($650 over 545 mi = $1.19/mi, over 308 mi = $2.11/mi).",
-    "",
-    "## Files",
-    ...FILES.map((f) => `- \`${f}\``),
-    ...MOVED.map(([from, to]) => `- \`${from}\` (as \`${to}\`)`),
-    ""
-  ].join("\n")
-);
-console.log(`vendored ${FILES.length + MOVED.length} files from ${sha.slice(0, 8)} into ${path.relative(process.cwd(), dest)}`);

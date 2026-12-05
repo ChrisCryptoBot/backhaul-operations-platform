@@ -29,7 +29,7 @@ export function UnitWherePanel({ u }: { u: UnitWhere }) {
         <div>
           <div className="tk-label">{old ? "Last seen" : "Where it is"}</div>
           <div className="qt-big">{w ? w.label : "No position yet"}</div>
-          <p className="tl-sub" style={{ marginTop: 6 }}>
+          <p className="tl-sub u-mt6">
             {w ? [w.coords, w.ageText && !old ? `last fix ${w.ageText}` : null].filter(Boolean).join(" · ") : "It shows here as soon as an ELD reports where it is."}
           </p>
           {old && w?.ageMinutes != null ? <StaleFix minutes={w.ageMinutes}>It may have moved since.</StaleFix> : null}
@@ -63,7 +63,7 @@ export function UnitWherePanel({ u }: { u: UnitWhere }) {
               ))}
             </dl>
           )}
-          <p className="tl-note" style={{ marginTop: 10 }}>
+          <p className="tl-note u-mt10">
             A named place comes from the stops of your own loads: a unit that is standing within 300 metres of one is &ldquo;at&rdquo; it. Anywhere else the nearest town is named. A truck passing a dock is never called &ldquo;at&rdquo; it.
           </p>
         </Card>

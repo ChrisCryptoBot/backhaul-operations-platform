@@ -271,7 +271,7 @@ export default async function SettlementsPage({ searchParams }: { searchParams?:
           empty={<EmptyState icon="check" title="Every delivered load is on a finalized statement">A load shows here once it is delivered, until it is paid on one.</EmptyState>}
         />
         <Pager page={owedPage} pageSize={OWED_PAGE} total={unsettled.length} hrefFor={(n) => href({ owed: n })} newer="Previous" older="Next" />
-        <p className="tl-note" style={{ marginTop: 8 }}>
+        <p className="tl-note u-mt8">
           Pay follows each load&apos;s own assignment: per loaded mile, a set amount, hourly, or a percent of the rate confirmation. Hourly loads need their hours on the statement.
         </p>
       </Card>

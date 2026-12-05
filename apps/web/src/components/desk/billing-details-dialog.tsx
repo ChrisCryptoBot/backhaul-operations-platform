@@ -79,7 +79,7 @@ export function BillingDetailsDialog({ loadId, loadNumber, initial, invoiced }: 
         title="Billing details"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" onClick={() => setOpen(false)}>
               Back
             </button>

@@ -98,7 +98,7 @@ export function DropForm({ action, loadId, loadNumber, driverName, payKind }: { 
               <input name="lng" type="number" step="any" value={v.lng} onChange={set("lng")} />
             </label>
           </div>
-          <label className="tl-field" style={{ marginTop: 10 }}>What the outgoing driver does now
+          <label className="tl-field u-mt10">What the outgoing driver does now
             <select name="outgoingNext" value={v.outgoingNext} onChange={set("outgoingNext")} required>
               <option value="">Pick one</option>
               {OUTGOING_NEXT.map((n) => <option key={n} value={n}>{OUTGOING_NEXT_LABEL[n]}</option>)}
@@ -153,7 +153,7 @@ export function DropForm({ action, loadId, loadNumber, driverName, payKind }: { 
             </label>
           </div>
           <div style={{ ...row, justifyContent: "flex-end", alignItems: "center" }}>
-            {error ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{error}</span> : null}
+            {error ? <span className="tl-note warn u-push" role="alert">{error}</span> : null}
             <button type="button" className="tl-btn" onClick={() => { draft.discard(); setOpen(false); }}>Cancel</button>
             <button type="submit" className="tl-btn primary" disabled={pending || !v.outgoingNext || (!v.locationName.trim() && !(v.lat && v.lng)) || (payKind === "flat" && !(Number(v.flatPay) > 0))}>
               {pending ? "Saving…" : "Record the handoff"}
@@ -200,9 +200,9 @@ export function ReceiveForm({
           <p className="tl-note">The next driver&rsquo;s tap alone transfers the load. {handoff.sealNumber ? `Seal on file: ${handoff.sealNumber}.` : ""}</p>
           <AssignFields drivers={drivers} loadId={loadId} draftKey={`receive-driver:${handoff.id}`} forgetRef={forget} initial={{ driverId: null, payKind: null, rate: null }} rateConTotal={rateConTotal} askOverride overrideLabel="Reason, only if the driver or the truck is already on another load at that time" overridePlaceholder="For example: covering a sick driver" />
           {swap ? (
-            <p className="tl-note" style={{ marginTop: 10 }}>A driver swap keeps the same truck{handoff.tractorOutName ? ` (${handoff.tractorOutName})` : ""}.</p>
+            <p className="tl-note u-mt10">A driver swap keeps the same truck{handoff.tractorOutName ? ` (${handoff.tractorOutName})` : ""}.</p>
           ) : (
-            <label className="tl-field" style={{ marginTop: 10 }}>Truck taking the trailer
+            <label className="tl-field u-mt10">Truck taking the trailer
               <select name="vehicleId" value={v.vehicleId} onChange={(e) => setV((x) => ({ ...x, vehicleId: e.target.value }))} required>
                 <option value="">Pick a truck</option>
                 {trucks.filter((t) => t.id !== handoff.tractorOutId).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -229,7 +229,7 @@ export function ReceiveForm({
             </label>
           </div>
           <div style={{ ...row, justifyContent: "flex-end", alignItems: "center", marginTop: 10 }}>
-            {error ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{error}</span> : null}
+            {error ? <span className="tl-note warn u-push" role="alert">{error}</span> : null}
             <button type="button" className="tl-btn" onClick={() => { draft.discard(); setOpen(false); }}>Cancel</button>
             <button type="submit" className="tl-btn primary" disabled={pending}>
               {pending ? "Saving…" : "Hand the load to them"}
@@ -254,17 +254,17 @@ export function DiscrepancyForm({ action, loadId, handoffId, location }: { actio
           <input type="hidden" name="loadId" value={loadId} />
           <input type="hidden" name="handoffId" value={handoffId} />
           <p className="tl-note">The handoff is frozen as found and nobody can take the load until dispatch acknowledges it. This says what was found, not who is to blame.</p>
-          <label className="tl-field" style={{ marginTop: 10 }}>Who found it
+          <label className="tl-field u-mt10">Who found it
             <select name="raisedBy" value={v.raisedBy} onChange={(e) => setV((x) => ({ ...x, raisedBy: e.target.value }))}>
               <option value="incoming_driver">The incoming driver</option>
               <option value="dispatcher">Dispatch</option>
             </select>
           </label>
-          <label className="tl-field" style={{ marginTop: 10 }}>What was found
+          <label className="tl-field u-mt10">What was found
             <textarea name="notes" value={v.notes} onChange={(e) => setV((x) => ({ ...x, notes: e.target.value }))} placeholder="Bolt seal broken, tire slashed" data-autofocus />
           </label>
           <div style={{ ...row, justifyContent: "flex-end", alignItems: "center" }}>
-            {error ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{error}</span> : null}
+            {error ? <span className="tl-note warn u-push" role="alert">{error}</span> : null}
             <button type="button" className="tl-btn" onClick={() => { draft.discard(); setOpen(false); }}>Cancel</button>
             <button type="submit" className="tl-btn danger" disabled={pending || v.notes.trim().length < 3}>
               {pending ? "Saving…" : "Freeze the handoff"}

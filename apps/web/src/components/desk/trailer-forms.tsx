@@ -285,7 +285,7 @@ export function HookTrailer({ trailerId, tractor }: { trailerId: string; tractor
         </div>
       )}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}
@@ -357,9 +357,9 @@ export function AssignTrailer({ loadId, current }: { loadId: string; current: { 
           Put on
         </button>
       </div>
-      {hit?.blocker ? <p className="tl-note warn" style={{ marginTop: 8 }}>{hit.blocker}</p> : null}
+      {hit?.blocker ? <p className="tl-note warn u-mt8">{hit.blocker}</p> : null}
       {error ? (
-        <p className="tl-note warn" role="alert" style={{ marginTop: 8 }}>
+        <p className="tl-note warn u-mt8" role="alert">
           {error}
         </p>
       ) : null}

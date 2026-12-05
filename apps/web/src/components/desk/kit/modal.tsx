@@ -103,7 +103,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confir
       }>
       {children}
       {askReason ? (
-        <label className="tl-field" style={{ marginTop: 12 }}>
+        <label className="tl-field u-mt12">
           Reason (recorded in the audit trail)
           <textarea data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="A few words" />
         </label>

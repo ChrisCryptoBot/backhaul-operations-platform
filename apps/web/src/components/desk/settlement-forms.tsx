@@ -113,7 +113,7 @@ export function StartStatement({ presets, initial, label = "Start a statement", 
         title="Start a statement"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
               Cancel
             </button>
@@ -250,7 +250,7 @@ export function StartAllStatements({ presets }: { presets: PeriodPreset[] }) {
         title="Start statements for a period"
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
               {result ? "Close" : "Cancel"}
             </button>
@@ -744,7 +744,7 @@ export function SettlementEditor({
 
           <section className="tl-card">
             <h2>Adjustments</h2>
-            <p className="tl-note" style={{ marginBottom: 10 }}>For anything that is not a load: say what it is, and the load it belongs to when there is one. What comes off is a negative amount, for example -100.</p>
+            <p className="tl-note u-mb10">For anything that is not a load: say what it is, and the load it belongs to when there is one. What comes off is a negative amount, for example -100.</p>
             {reimbursements.length > 0 ? (
               <ul className="st-back" aria-label="Receipts paid back on this statement">
                 {reimbursements.map((r) => (
@@ -857,7 +857,7 @@ export function SettlementEditor({
                   })}
                 </tbody>
               </table>
-              <div className="dlg-row" style={{ marginTop: 10 }}>
+              <div className="dlg-row u-mt10">
                 <button type="button" className="tl-btn sm" onClick={() => setFuel(fuelOptions.map((f) => f.id))} disabled={pickedFuel.length === fuelOptions.length}>
                   Deduct all
                 </button>
@@ -1001,7 +1001,7 @@ export function SettlementEditor({
             <p className="tl-note">{payNote(st)} Taxes and payroll withholding are not worked out here.</p>
             {message ? <p className="tl-note warn" role="alert">{message}</p> : null}
             {canEdit ? (
-              <div className="dlg-row" style={{ marginTop: 12 }}>
+              <div className="dlg-row u-mt12">
                 <button type="button" className="tl-btn" disabled={busy != null} aria-busy={busy === "save" || undefined} onClick={() => void save()}>
                   {busy === "save" ? "Saving…" : "Save draft"}
                 </button>
@@ -1189,7 +1189,7 @@ export function MarkSettlementPaid({ id, number, driverName, total, workerType =
         title={`Mark ${number} paid?`}
         footer={
           <>
-            {message ? <span className="tl-note warn" role="alert" style={{ marginRight: "auto" }}>{message}</span> : null}
+            {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
             <button type="button" className="tl-btn" disabled={busy} onClick={() => setOpen(false)}>
               Cancel
             </button>

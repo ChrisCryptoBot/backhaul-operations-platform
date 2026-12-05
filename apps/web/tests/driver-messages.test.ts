@@ -1,12 +1,8 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
 import { attachmentPathAllowed, BRIDGE_KEEP_MS, DESK_DELIVERY_LABEL, deskBodyOf, deskDelivery, deskSenderId, driverFileFolder, fileNameOf, isPullable, purgeDue, SENDER_NAME_MAX, senderNameOf, toDriverRow, DRIVER_MESSAGE_BODY_MAX } from "@/lib/driver-messages";
 
 /** Phase 2 step 3: the desk's half of the message rules, checked against the phone project's SQL so the two cannot drift. */
-const PHONE_SQL = join(__dirname, "../../../../supabase/migrations/20261121000300_bridge_driver_messages.sql");
-const SENDER_SQL = join(__dirname, "../../../../supabase/migrations/20261122000300_bridge_sender_name.sql");
-const RETENTION_SQL = join(__dirname, "../../../../supabase/migrations/20261121000400_bridge_driver_messages_retention.sql");
 
 describe("driver messages, desk rules", () => {
   test("a desk message becomes a to_driver row keyed on the desk message id, files counted not sent", () => {
@@ -27,7 +23,7 @@ describe("driver messages, desk rules", () => {
     expect(toDriverRow({ ...base, senderName: "Maria Lopez" })).toMatchObject({ sender_id: "desk:o", sender_name: "Maria Lopez" });
     expect(toDriverRow({ ...base, senderName: "Dispatcher" }).sender_name).toBeNull();
     // The phone project's SQL holds the same limit.
-    expect(readFileSync(SENDER_SQL, "utf8")).toContain(`char_length(sender_name) between 1 and ${SENDER_NAME_MAX}`);
+    if (HAS_PHONE_REPO) expect(phoneSql("20261122000300_bridge_sender_name.sql")).toContain(`char_length(sender_name) between 1 and ${SENDER_NAME_MAX}`);
   });
 
   test("a driver's files the desk could not keep are named in the text with the reason; no storage path is copied into the text", () => {
@@ -63,8 +59,8 @@ describe("driver messages, desk rules", () => {
     expect(deskDelivery({ deliveredAt: null, readAt: null, onLink: true }, false)).toBe("saved");
   });
 
-  test("the retention migration lets the desk's service role delete, and only that", () => {
-    const sql = readFileSync(RETENTION_SQL, "utf8");
+  phoneTest("the retention migration lets the desk's service role delete, and only that", () => {
+    const sql = phoneSql("20261121000400_bridge_driver_messages_retention.sql");
     expect(sql).toMatch(/grant delete on bridge\.driver_messages to service_role;/);
     expect(sql).not.toMatch(/grant [^;]*delete[^;]* to (authenticated|anon)/);
   });
@@ -83,8 +79,8 @@ describe("driver messages, desk rules", () => {
     expect(attachmentPathAllowed("o", "u", "org/o/driver/u/../x/bol.jpg")).toBe(false);
   });
 
-  test("the phone's SQL has the same keys, directions, limits and folder", () => {
-    const sql = readFileSync(PHONE_SQL, "utf8");
+  phoneTest("the phone's SQL has the same keys, directions, limits and folder", () => {
+    const sql = phoneSql("20261121000300_bridge_driver_messages.sql");
     expect(sql).toMatch(/unique \(direction, sender_id, client_id\)/);
     expect(sql).toMatch(/direction in \('to_driver', 'to_desk'\)/);
     expect(sql).toMatch(new RegExp(`char_length\\(body\\) <= ${DRIVER_MESSAGE_BODY_MAX}`));

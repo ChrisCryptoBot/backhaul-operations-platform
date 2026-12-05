@@ -98,7 +98,7 @@ export function LoadDocuments({
   return (
     <div>
       {items.length === 0 ? (
-        <p className="tl-note" style={{ marginBottom: 10 }}>
+        <p className="tl-note u-mb10">
           No documents are kept on this load. Add the rate confirmation and the proof of delivery: factoring sends only what is here.
         </p>
       ) : (
