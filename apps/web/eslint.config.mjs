@@ -9,6 +9,6 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const compat = new FlatCompat({ baseDirectory: dir });
 const legacy = JSON.parse(fs.readFileSync(path.join(dir, ".eslintrc.json"), "utf8"));
 
-const config = [{ ignores: [".next/**", "node_modules/**"] }, ...compat.config(legacy)];
+const config = [{ ignores: [".next/**", ".next-*/**", "node_modules/**"] }, ...compat.config(legacy)];
 
 export default config;
