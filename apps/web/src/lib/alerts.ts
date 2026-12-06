@@ -225,6 +225,7 @@ export type Alert = { key: string; code: AlertCode; level: AlertLevel; loadId: s
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 const OPEN = ["draft", "accepted", "in_progress"];
+const CLOSED_WORDS: Record<string, string> = { cancelled: "cancelled", tonu: "a TONU", completed: "delivered", deleted: "deleted" };
 /** A delivered load with no proof of delivery file is flagged after this many days. */
 export const POD_ALERT_DAYS = 21;
 
@@ -304,7 +305,8 @@ export function deriveAlerts(loads: AlertLoad[], now: Date, t: AlertThresholds =
     }
 
     // The phone said one thing and the desk shows another: the driver may think they have a load at a pay the desk took back. Loud until someone acts on the assignment again.
-    if (open && l.linkFlag) add(l, "DRIVER_LINK_FLAG", "block", `The driver's phone and the desk disagree: ${l.linkFlag.message} Call the driver, then assign or send it again.`);
+    // On a load that is no longer open (DQ review M1) there is nothing to assign or send: the call is the whole answer.
+    if (l.linkFlag) add(l, "DRIVER_LINK_FLAG", "block", `The driver's phone and the desk disagree: ${l.linkFlag.message} ${open ? "Call the driver, then assign or send it again." : `Call the driver: this load is ${CLOSED_WORDS[l.status] ?? l.status}.`}`);
 
     if (a?.status === "dispatched" && a.dispatchedAt) {
       const waited = now.getTime() - a.dispatchedAt.getTime();

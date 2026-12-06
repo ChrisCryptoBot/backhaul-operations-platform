@@ -46,6 +46,13 @@ export type LinkState = { mode: BridgeMode; /** The item still waiting or given 
 export async function linkStateFor(loadId: string, driverId: string, workspaceId = currentWorkspaceId()): Promise<LinkState> {
   const mode = await driverMode(driverId, workspaceId);
   if (mode.mode !== "bridged") return { mode, item: null };
-  const item = await prisma.bridgeOutbox.findFirst({ where: { loadId, workspaceId, status: { in: ["pending", "failed"] } }, orderBy: { createdAt: "desc" }, select: { status: true, attempts: true, lastError: true } });
+  // Only this driver's own offer: a close still going to the driver who had the load before is theirs, not this driver's link (DQ review B0).
+  const driver = await prisma.driver.findFirst({ where: { id: driverId, workspaceId }, select: { phoneUserId: true } });
+  if (!driver?.phoneUserId) return { mode, item: null };
+  const item = await prisma.bridgeOutbox.findFirst({
+    where: { loadId, workspaceId, phoneUserId: driver.phoneUserId, kind: { in: ["dispatch", "update"] }, status: { in: ["pending", "failed"] } },
+    orderBy: { createdAt: "desc" },
+    select: { status: true, attempts: true, lastError: true }
+  });
   return { mode, item };
 }

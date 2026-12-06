@@ -22,6 +22,7 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
   const formRef = React.useRef<HTMLFormElement>(null);
   // The fields inside keep what was typed; once the assignment has gone through they are told to forget it.
   const forget = React.useRef<(() => void) | null>(null);
+  const pickRef = React.useRef<((driverId: string) => void) | null>(null);
   const [open, setOpen] = React.useState(false);
   const [data, setData] = React.useState<AssignOptions | null | undefined>(undefined);
   const [chosen, setChosen] = React.useState("");
@@ -33,8 +34,9 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
   const [reloads, setReloads] = React.useState(0);
   // A reload after "someone else changed it" keeps that message on screen; opening the window afresh clears it.
   const keepError = React.useRef(false);
-  // Assigned, and the send stopped on something missing: the window offers to send what was saved, and never assigns again.
-  const [saved, setSaved] = React.useState<{ message: string } | null>(null);
+  // Assigned, and the send stopped: on something missing, the window offers to send what was saved (and never assigns again); on a refusal (the driver not cleared, a note that repeats the
+  // load's money), only says why, as sending anyway would be refused the same way (DQ review m13).
+  const [saved, setSaved] = React.useState<{ message: string; missing: boolean } | null>(null);
   const close = React.useCallback(() => setOpen(false), []);
 
   React.useEffect(() => {
@@ -92,11 +94,11 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
     }
     forget.current?.();
     router.refresh();
-    const sentOut = out as { ok: true; sent?: boolean; message?: string };
+    const sentOut = out as { ok: true; sent?: boolean; message?: string; missing?: string };
     if (sentOut.sent === false) {
       // Saved, not sent: stay open on what is missing, with a way to send what was saved.
       setError(null);
-      setSaved({ message: sentOut.message ?? "Assigned. Not sent yet." });
+      setSaved({ message: sentOut.message ?? "Assigned. Not sent yet.", missing: Boolean(sentOut.missing) });
       return;
     }
     setOpen(false);
@@ -114,8 +116,9 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
     router.refresh();
   }
 
-  // The form starts from the chosen driver's usual pay; changing the driver in the form still does the same.
-  const chosenOption = data?.drivers.find((d) => d.id === chosen);
+  // One baseline for the whole window (not reset when switching drivers), so typed reasons and fields stay under one draft key per load.
+  const defaultDriverId = data?.suggestions[0]?.driverId ?? data?.drivers.find((d) => !d.blocker && !d.busy)?.id ?? data?.drivers[0]?.id ?? "";
+  const defaultOption = data?.drivers.find((d) => d.id === defaultDriverId);
 
   return (
     <>
@@ -141,11 +144,13 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
                   {saved.message}
                 </span>
                 <button type="button" className="tl-btn" onClick={close}>
-                  Leave it ready to send
+                  {saved.missing ? "Leave it ready to send" : "Close"}
                 </button>
-                <button type="button" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void sendSaved()}>
-                  {busy ? "Sending…" : "Send anyway"}
-                </button>
+                {saved.missing ? (
+                  <button type="button" className="tl-btn primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void sendSaved()}>
+                    {busy ? "Sending…" : "Send anyway"}
+                  </button>
+                ) : null}
               </>
             ) : (
               <>
@@ -173,14 +178,14 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
                 <ul className="as-sugs">
                   {data.suggestions.map((s, i) => (
                     <li key={s.driverId}>
-                      <button type="button" className="as-sug" aria-pressed={chosen === s.driverId} onClick={() => setChosen(s.driverId)}>
+                      <button type="button" className="as-sug" aria-pressed={chosen === s.driverId} onClick={() => pickRef.current?.(s.driverId)}>
                         <span>
                           <b>{s.name}</b>
                           <span className="tl-sub">
                             {" "}
                             {data.seesPay ? payLabel(s.payKind, s.payRate) : null}
                             {s.truckName ? (data.hasTruck ? ` · priced on ${s.truckName}` : ` · priced on ${s.truckName}, which goes on the load`) : ""}
-                            {s.hosNote || s.truckNote ? <span className="as-note"> · {[s.hosNote, s.truckNote].filter(Boolean).join(" · ")}</span> : null}
+                            {s.hosNote || s.truckNote || s.shiftNote ? <span className="as-note"> · {[s.hosNote, s.truckNote, s.shiftNote].filter(Boolean).join(" · ")}</span> : null}
                           </span>
                         </span>
                         <span className={s.leftOver == null ? "tl-sub" : s.leftOver >= 0 ? "as-ok" : "as-bad"}>
@@ -204,9 +209,11 @@ export function AssignButton({ loadId, loadNumber, compact, label = "Assign" }: 
                 // Enter in a field saves; sending to the driver is always a press of its own.
                 void go(false);
               }}>
-              <AssignFields key={chosen} loadId={loadId} drivers={data.drivers} initial={{ driverId: chosen || null, payKind: chosenOption?.payKind ?? null, rate: chosenOption?.payRate ?? null }} rateConTotal={data.rateConTotal}
-                draftKey={`assign-queue:${loadId}:${chosen}`}
+              <AssignFields loadId={loadId} drivers={data.drivers} initial={{ driverId: defaultDriverId || null, payKind: defaultOption?.payKind ?? null, rate: defaultOption?.payRate ?? null }} rateConTotal={data.rateConTotal}
+                draftKey={`assign-queue:${loadId}`}
                 forgetRef={forget}
+                pickRef={pickRef}
+                onDriverChange={setChosen}
                 needs={needs.map((n) => ({ code: n.code, label: REASON_LABEL[n.code], hint: n.message }))}
                 payHidden={!data.seesPay}
               />

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { LIVE_POLL_MS, LIVE_PULL_MIN_MS, LIVE_REFRESH_MS, pullChanged, pullDue, refreshDue } from "@/lib/live-messages";
+import { answersNotice, LIVE_POLL_MS, LIVE_PULL_MIN_MS, LIVE_REFRESH_MS, pullChanged, pullDue, refreshDue } from "@/lib/live-messages";
 
 /** The Messages page keeps itself current: one bridge look per fleet per window, and a refresh only when something changed (or the fallback window runs out). */
 describe("live Messages page", () => {
@@ -29,5 +29,18 @@ describe("live Messages page", () => {
   test("the Messages page mounts the live loop", () => {
     const page = readFileSync(join(__dirname, "../src/app/(desk)/messages/page.tsx"), "utf8");
     expect(page).toContain("<LiveMessages />");
+  });
+
+  test("the Dispatch queue live refresh announces only when new answers came in (DQ review m5)", () => {
+    expect(answersNotice(undefined)).toBeNull();
+    expect(answersNotice(0)).toBeNull();
+    expect(answersNotice(-1)).toBeNull();
+    expect(answersNotice(1)).toBe("Updated: 1 answer came in");
+    expect(answersNotice(3)).toBe("Updated: 3 answers came in");
+    const live = readFileSync(join(__dirname, "../src/components/desk/live-refresh.tsx"), "utf8");
+    expect(live).toContain('role="status"');
+    expect(live).toContain('aria-live="polite"');
+    expect(live).toContain("db-sr-only");
+    expect(live).toContain("answersNotice(out?.answers)");
   });
 });

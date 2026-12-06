@@ -174,7 +174,9 @@ export function ReceiveForm({
   trucks,
   rateConTotal,
   payHidden = false,
-  blockedByDiscrepancy
+  blockedByDiscrepancy,
+  initiallyOpen = false,
+  onClosed
 }: {
   action: Action;
   loadId: string;
@@ -185,8 +187,16 @@ export function ReceiveForm({
   /** For someone who may not see driver pay (billing_details): no pay fields and no pay in the list; the server saves the driver's usual pay. */
   payHidden?: boolean;
   blockedByDiscrepancy: boolean;
+  /** Open the window at once: the queue reads the lists when Receive is pressed, then shows the form already open. */
+  initiallyOpen?: boolean;
+  /** Told when the window closes (cancelled or saved), so a form that was handed its lists can drop them and read them fresh next time. */
+  onClosed?: () => void;
 }) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpenState] = React.useState(initiallyOpen);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    if (!next) onClosed?.();
+  };
   const [v, setV, draft] = useDraft(`receive:${handoff.id}`, { vehicleId: "", sealMatches: "", conditionOk: "", conditionNotes: "" });
   const forget = React.useRef<(() => void) | null>(null);
   const { pending, error, onSubmit } = useSend(action, open, () => setOpen(false), () => { draft.saved(); forget.current?.(); });
@@ -240,6 +250,54 @@ export function ReceiveForm({
           </div>
         </form>
       </Modal>
+    </>
+  );
+}
+
+type ReceiveChoices = { drivers: Drivers; trucks: Array<{ id: string; name: string }>; rateConTotal: number; payHidden: boolean };
+
+/**
+ * The Receive button of a load waiting in a yard on the Dispatch queue (DQ review M4): ranking every driver for every handoff on every refresh made the page slow at a big fleet, so the lists are
+ * read when the dispatcher presses it. Whether pay shows is the server's answer, not this page's. Then it is the same form as on the load.
+ */
+export function ReceiveOnOpen({
+  options,
+  action,
+  loadId,
+  handoff,
+  blockedByDiscrepancy
+}: {
+  options: (loadId: string) => Promise<ReceiveChoices>;
+  action: Action;
+  loadId: string;
+  handoff: React.ComponentProps<typeof ReceiveForm>["handoff"];
+  blockedByDiscrepancy: boolean;
+}) {
+  const [choices, setChoices] = React.useState<ReceiveChoices | null>(null);
+  const [pending, start] = React.useTransition();
+  const [error, setError] = React.useState<string | null>(null);
+  // The lists are dropped when the window closes: who is free and who clashes moves, so opening it again reads them again. What was typed is kept (useDraft).
+  if (choices)
+    return <ReceiveForm action={action} loadId={loadId} handoff={handoff} drivers={choices.drivers} trucks={choices.trucks} rateConTotal={choices.payHidden ? 0 : choices.rateConTotal} payHidden={choices.payHidden} blockedByDiscrepancy={blockedByDiscrepancy} initiallyOpen onClosed={() => setChoices(null)} />;
+  return (
+    <>
+      <button
+        type="button"
+        className="tl-btn sm primary"
+        disabled={pending || blockedByDiscrepancy}
+        title={blockedByDiscrepancy ? "Acknowledge the reported discrepancy first" : undefined}
+        onClick={() =>
+          start(async () => {
+            setError(null);
+            const res = await tried(() => options(loadId));
+            if (res.ok) setChoices(res.value);
+            else setError(res.message);
+          })
+        }
+      >
+        {pending ? "Finding drivers…" : "Next driver takes the load"}
+      </button>
+      {error ? <span className="tl-note warn" role="alert">{error}</span> : null}
     </>
   );
 }

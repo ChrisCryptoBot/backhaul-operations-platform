@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
-import { assignDriver, dispatchLoad, DispatchError, driverSummaryFor, unassignLoad } from "@/server/tl/dispatch";
+import { assignDriver, dispatchLoad, DispatchError, driverSummaryFor, recordDriverResponse, unassignLoad } from "@/server/tl/dispatch";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { flushBridgeOutbox, pullBridgeResponses } from "@/server/bridge/service";
 import { memoryTransport } from "@/server/bridge/transport";
 import { clearAlertCache, getAlerts } from "@/server/tl/alerts";
 import { ANSWERS_EVERY_MS, pullAnswersNow, __resetLivePullForTest } from "@/server/bridge/live";
 import { linkStall } from "@/server/bridge/health";
+import { linkStateFor } from "@/server/bridge/outbox";
 import { pullStopEvents } from "@/server/bridge/stops";
 import { assertDriverSafe, type LoadSummary } from "@/server/tl/projector";
 import { completeTrip, startTrip } from "@/server/tl/execution";
@@ -36,6 +37,8 @@ describe.skipIf(!run)("the driver link, desk half", () => {
 
   const reset = async () => {
     await prisma.bridgeOutbox.deleteMany({ where: { loadId } });
+    // The memory table numbers its rows from 1 in every test: a flag kept from an earlier test would stand for this test's row (real rows have unique ids).
+    await prisma.auditEvent.deleteMany({ where: { loadId, action: "driver_link_flag", createdAt: { gte: startedAt } } });
     await prisma.loadDocument.deleteMany({ where: { loadId, addedBy: "Driver's phone" } });
     await prisma.checkCall.deleteMany({ where: { loadId, loggedBy: "Driver's phone" } });
     await prisma.stop.updateMany({ where: { loadId }, data: { arrivedAt: null, waitMinutes: null, sealNumber: null, arrivedSource: null } });
@@ -171,12 +174,12 @@ describe.skipIf(!run)("the driver link, desk half", () => {
     await flushBridgeOutbox(t);
     t.phone(t.table[0]!.id, { state: "accepted" });
     const now = new Date();
-    expect(await pullAnswersNow(t, { now })).toEqual({ pulled: true, changed: true });
+    expect(await pullAnswersNow(t, { now })).toEqual({ pulled: true, changed: true, answers: 1 });
     expect((await prisma.assignment.findUniqueOrThrow({ where: { loadId } })).status).toBe("accepted");
     // A second tab ten seconds later does not hit the link again.
-    expect(await pullAnswersNow(t, { now: new Date(now.getTime() + 10_000) })).toEqual({ pulled: false, changed: false });
+    expect(await pullAnswersNow(t, { now: new Date(now.getTime() + 10_000) })).toEqual({ pulled: false, changed: false, answers: 0 });
     // After the window, a look with nothing new says so.
-    expect(await pullAnswersNow(t, { now: new Date(now.getTime() + ANSWERS_EVERY_MS + 1) })).toEqual({ pulled: true, changed: false });
+    expect(await pullAnswersNow(t, { now: new Date(now.getTime() + ANSWERS_EVERY_MS + 1) })).toEqual({ pulled: true, changed: false, answers: 0 });
   });
 
   test("the queue says when the link has stopped: something due for the phones has waited past five minutes", async () => {
@@ -487,10 +490,16 @@ describe.skipIf(!run)("the driver link, desk half", () => {
     expect(t.table).toHaveLength(1);
     expect(t.table[0]!.status).toBe("cancelled");
 
-    // The phone answers the cancelled row late. The desk no longer has that driver on the load, so there is nothing to apply it to.
+    // The phone answers the cancelled row late. The desk no longer has that driver on the load: nothing is applied, and the desk says so loudly (DQ review M1).
     t.phone(t.table[0]!.id, { state: "accepted" });
-    expect(await pullBridgeResponses(t)).toMatchObject({ applied: 0 });
+    expect(await pullBridgeResponses(t)).toMatchObject({ applied: 0, flagged: 1 });
     expect((await prisma.load.findUniqueOrThrow({ where: { id: loadId } })).status).toBe("draft");
+    clearAlertCache();
+    const alert = (await getAlerts(new Date(), ws, "open")).alerts.find((x) => x.loadId === loadId && x.code === "DRIVER_LINK_FLAG");
+    expect(alert?.message).toContain("Sam Okafor's phone says they accepted it after the desk took the load off them.");
+    // Read again from the start (the row's sequence moved without a new answer): not flagged twice.
+    await prisma.workspace.update({ where: { id: ws }, data: { bridgeCursor: 0n } });
+    expect(await pullBridgeResponses(t)).toMatchObject({ flagged: 0 });
   });
 
   test("when the link is down the delivery is kept and retried with a growing wait, and after five tries the load says it was not delivered", async () => {
@@ -519,6 +528,200 @@ describe.skipIf(!run)("the driver link, desk half", () => {
     await prisma.bridgeOutbox.create({ data: { workspaceId: ws, loadId, kind: "dispatch", phoneUserId: PHONE } });
     expect(await flushBridgeOutbox(t, { now })).toMatchObject({ delivered: 1 });
     expect((await prisma.assignment.findUniqueOrThrow({ where: { loadId } })).bridgeError).toBeNull();
+  });
+
+  // Another driver who may legally drive today, linked to a second phone for the test (put back after).
+  const withOtherDriver = async (fn: (otherId: string) => Promise<void>) => {
+    const today = new Date();
+    const other = await prisma.driver.findFirstOrThrow({
+      where: { workspaceId: ws, active: true, id: { not: driverId }, AND: [{ OR: [{ cdlExpiry: null }, { cdlExpiry: { gt: today } }] }, { OR: [{ medicalCardExpiry: null }, { medicalCardExpiry: { gt: today } }] }] },
+      select: { id: true, phoneUserId: true }
+    });
+    await prisma.driver.update({ where: { id: other.id }, data: { phoneUserId: PHONE_2 } });
+    try {
+      await fn(other.id);
+    } finally {
+      await prisma.driver.update({ where: { id: other.id }, data: { phoneUserId: other.phoneUserId } });
+    }
+  };
+  const flags = () => prisma.auditEvent.count({ where: { loadId, action: "driver_link_flag", createdAt: { gte: startedAt } } });
+
+  test("B0: after a decline on the phone and a new driver, the new driver's accept on their phone lands on the desk", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    t.phone(t.table[0]!.id, { state: "declined", declined_reason: "Too far" });
+    expect(await pullBridgeResponses(t)).toMatchObject({ applied: 1 });
+    await withOtherDriver(async (otherId) => {
+      await assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" });
+      await dispatchLoad(loadId);
+      await flushBridgeOutbox(t);
+      const theirs = t.table.find((r) => r.assigned_driver_id === PHONE_2)!;
+      t.phone(theirs.id, { state: "accepted" });
+      const before = await flags();
+      await pullBridgeResponses(t);
+      expect((await prisma.assignment.findUniqueOrThrow({ where: { loadId } })).status).toBe("accepted");
+      expect(await flags()).toBe(before);
+    });
+  });
+
+  test("B0: reassigning an accepted driver raises no false link alert, and the new driver starts from version 0", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    t.phone(t.table[0]!.id, { state: "accepted" });
+    await pullBridgeResponses(t);
+    await withOtherDriver(async (otherId) => {
+      const before = await flags();
+      await assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" });
+      await flushBridgeOutbox(t);
+      await pullBridgeResponses(t);
+      await dispatchLoad(loadId);
+      await flushBridgeOutbox(t);
+      await pullBridgeResponses(t);
+      expect(await flags()).toBe(before);
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { loadId } });
+      expect(a.bridgeExecutionVersion).toBe(0);
+      expect(a.bridgeDispatchId).toBe(t.table.find((r) => r.assigned_driver_id === PHONE_2)!.id);
+    });
+  });
+
+  test("B0: a close for the old driver that keeps failing never marks the new driver's link, and is flagged by the old driver's name", async () => {
+    let down = false;
+    const t = memoryTransport({ down: () => down });
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    await withOtherDriver(async (otherId) => {
+      await assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" });
+      down = true;
+      let now = new Date();
+      for (let i = 0; i < 5; i++) {
+        await flushBridgeOutbox(t, { now });
+        now = new Date(now.getTime() + 2 * 86_400_000);
+      }
+      expect((await prisma.bridgeOutbox.findFirstOrThrow({ where: { loadId, kind: "reassign_old" } })).status).toBe("failed");
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { loadId } });
+      expect(a.bridgeError).toBeNull();
+      expect((await linkStateFor(loadId, otherId, ws)).item).toBeNull();
+      const flag = await prisma.auditEvent.findFirst({ where: { loadId, action: "driver_link_flag", createdAt: { gte: startedAt } }, orderBy: { createdAt: "desc" } });
+      expect(flag?.summary).toContain("Sam Okafor");
+      down = false;
+    });
+  });
+
+  test("B1: a no the dispatcher records for a linked driver takes the offer off their phone; the next driver's offer is the only one open", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    await recordDriverResponse(loadId, "declined", new Date(), "Called in: truck in the shop");
+    expect(await prisma.bridgeOutbox.count({ where: { loadId, kind: "cancel", status: "pending" } })).toBe(1);
+    await flushBridgeOutbox(t);
+    expect(t.table[0]!.status).toBe("cancelled");
+    await withOtherDriver(async (otherId) => {
+      await assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" });
+      await dispatchLoad(loadId);
+      await flushBridgeOutbox(t);
+      expect(t.table.filter((r) => r.status === "dispatched").map((r) => r.assigned_driver_id)).toEqual([PHONE_2]);
+      // The dispatcher's no is never sent twice: the old driver's row was already closed, so the reassign finds nothing open for them.
+      expect(await prisma.bridgeOutbox.count({ where: { loadId, kind: "reassign_old", status: "done" } })).toBe(1);
+    });
+  });
+
+  test("B1: a no made on the phone is closed when the load goes to someone else; taking off a driver who said no closes their row too", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    t.phone(t.table[0]!.id, { state: "declined", declined_reason: "Too far" });
+    await pullBridgeResponses(t);
+    expect(await prisma.bridgeOutbox.count({ where: { loadId, kind: "cancel" } })).toBe(0); // the phone's own no is not echoed back
+    await unassignLoad(loadId, null);
+    expect(await prisma.bridgeOutbox.count({ where: { loadId, kind: "cancel", status: "pending" } })).toBe(1);
+    await flushBridgeOutbox(t);
+    expect(t.table[0]!.status).toBe("cancelled");
+    expect(await pullBridgeResponses(t)).toMatchObject({ flagged: 0 }); // a closed row that only ever said no is nothing to flag
+  });
+
+  test("M1: a phone that starts the trip after the desk recalled an accepted load is flagged, even though the accept was known", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    t.phone(t.table[0]!.id, { state: "accepted" });
+    await pullBridgeResponses(t);
+    await unassignLoad(loadId, "Customer moved the pickup", undefined, undefined, undefined, "HOS_TIMEOUT");
+    await flushBridgeOutbox(t);
+    expect(await pullBridgeResponses(t)).toMatchObject({ flagged: 0 }); // the close echoes an accept the desk already had
+    t.phone(t.table[0]!.id, { state: "in_progress", started_at: new Date().toISOString() });
+    expect(await pullBridgeResponses(t)).toMatchObject({ flagged: 1 });
+  });
+
+  test("M1: a flag on a cancelled load still shows, with words for a load that is not open", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    await prisma.load.update({ where: { id: loadId }, data: { status: "cancelled" } });
+    await prisma.assignment.deleteMany({ where: { loadId } });
+    t.phone(t.table[0]!.id, { state: "accepted" });
+    expect(await pullBridgeResponses(t)).toMatchObject({ flagged: 1 });
+    clearAlertCache();
+    const alert = (await getAlerts(new Date(), ws, "all")).alerts.find((x) => x.loadId === loadId && x.code === "DRIVER_LINK_FLAG");
+    expect(alert?.message).toContain("this load is cancelled");
+  });
+
+  test("m3: an error that is not the desk refusing a step holds the cursor before the row, and is raised", async () => {
+    const t = memoryTransport();
+    await reset();
+    await assignAndSend();
+    await flushBridgeOutbox(t);
+    const cursor = Number((await prisma.workspace.findUniqueOrThrow({ where: { id: ws } })).bridgeCursor);
+    t.phone(t.table[0]!.id, { state: "accepted" });
+    // The driver_response is fine but the row points at a load id the database cannot read (a hiccup stand-in): not a DispatchError.
+    const real = t.changedSince;
+    t.changedSince = async (o, c, l) => (await real(o, c, l)).map((r) => ({ ...r, source_load_id: { bad: true } as unknown as string }));
+    await expect(pullBridgeResponses(t)).rejects.toThrow();
+    expect(Number((await prisma.workspace.findUniqueOrThrow({ where: { id: ws } })).bridgeCursor)).toBe(cursor);
+    t.changedSince = real;
+    expect(await pullBridgeResponses(t)).toMatchObject({ applied: 1 });
+  });
+
+  test("M7: a driver's answer that lands while a reassign is being checked is never covered by it: refused as stale, the load not left accepted beside an unsent driver", async () => {
+    await reset();
+    await assignAndSend();
+    await withOtherDriver(async (otherId) => {
+      // Someone holds the desk's lock; the reassign reads the load (sent, waiting), then waits for the lock. While it waits, the driver's yes lands.
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let locked!: () => void;
+      const isLocked = new Promise<void>((r) => (locked = r));
+      const holder = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`select id from workspaces where id = ${ws} for update`;
+          locked();
+          await gate;
+          await tx.assignment.update({ where: { loadId }, data: { status: "accepted", respondedAt: new Date() } });
+          await tx.load.update({ where: { id: loadId }, data: { status: "accepted" } });
+        },
+        { timeout: 20_000 }
+      );
+      await isLocked;
+      const attempt = assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test" }).catch((e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 800));
+      release();
+      await holder;
+      const got = await attempt;
+      expect((got as DispatchError).code).toBe("stale");
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { loadId } });
+      expect([a.driverId, a.status, (await prisma.load.findUniqueOrThrow({ where: { id: loadId } })).status]).toEqual([driverId, "accepted", "accepted"]);
+      // The window opened while it was only sent: its status no longer matches, so it is refused too.
+      const stale = await assignDriver({ loadId, driverId: otherId, pay: { kind: "cpm", rate: 0.6 }, overrideReason: "driver link test", expected: { assignmentVersion: a.assignmentVersion, driverId, status: "dispatched" } }).catch((e: unknown) => e);
+      expect((stale as DispatchError).code).toBe("stale");
+    });
   });
 
   test("a fleet that is not switched on is untouched: no queue, no reads", async () => {

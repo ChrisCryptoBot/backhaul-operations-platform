@@ -12,6 +12,12 @@ export function readDecimal(raw: string | null | undefined, opts: { signed?: boo
   return ok.test(s) ? Number(s) : Number.NaN;
 }
 
+/** A pay rate as typed: strictly a positive decimal (never hex, exponent or Infinity), or null. */
+export function parsePayRate(raw: string | null | undefined): number | null {
+  const n = readDecimal(raw);
+  return n != null && Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** A whole number: digits only (thousands commas allowed). NaN when it is not one; null when blank. */
 export function readWhole(raw: string | null | undefined): number | null {
   const s = (raw ?? "").trim().replace(/,/g, "");

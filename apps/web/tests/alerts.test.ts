@@ -45,7 +45,10 @@ describe("deriveAlerts", () => {
     const [a] = deriveAlerts([flagged], NOW).filter((x) => x.code === "DRIVER_LINK_FLAG");
     expect(a).toMatchObject({ level: "block" });
     expect(a!.message).toContain("The phone says accepted");
-    expect(codes([load({ status: "completed", linkFlag: flagged.linkFlag })])).not.toContain("DRIVER_LINK_FLAG");
+    // A load that is no longer open still shows it (the driver may be rolling on it), with nothing to assign or send (DQ review M1).
+    const [closed] = deriveAlerts([load({ status: "cancelled", linkFlag: flagged.linkFlag })], NOW).filter((x) => x.code === "DRIVER_LINK_FLAG");
+    expect(closed!.message).toContain("Call the driver: this load is cancelled.");
+    expect(closed!.message).not.toContain("assign or send it again");
   });
 
   test("after a relay hand-over the new driver is busy from the hand-over, not from the first pickup they never drove", () => {

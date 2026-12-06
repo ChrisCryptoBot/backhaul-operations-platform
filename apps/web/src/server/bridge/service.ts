@@ -14,7 +14,7 @@ import { BridgeTransportError, type BridgeTransport } from "./transport";
 import { deliverDriverMessage } from "./messages";
 export { enqueueMessage, pullDriverMessages, purgeDriverMessages, type MessagePullResult } from "./messages";
 export { mirrorDriverStatus } from "./status";
-import { BRIDGE_ENV, FAILURE_TEXT, MAX_ATTEMPTS, closeDispatchRow, interpretRow, newDispatchRow, nextAttemptAt, parseDriverResponse, phoneCompletionValues, podStopFor, replacementFor, updateDispatchRow, wholeOf, type DriverAnswer, type FailureWord } from "./core";
+import { BRIDGE_ENV, FAILURE_TEXT, MAX_ATTEMPTS, closeDispatchRow, interpretRow, newDispatchRow, nextAttemptAt, parseDriverResponse, phoneCompletionValues, podStopFor, replacementFor, updateDispatchRow, wholeOf, type BridgeRow, type DriverAnswer, type FailureWord } from "./core";
 import { checkAttachment } from "@/lib/attachments";
 import { attachmentPathAllowed, fileNameOf } from "@/lib/driver-messages";
 import { addLoadDocument } from "@/server/tl/documents";
@@ -91,6 +91,9 @@ export async function flushBridgeOutbox(transport: BridgeTransport, opts: { work
       if (w.count === 1) out.failed += 1;
       continue;
     }
+    // Only an offer to the driver who holds the load now says anything about their link: a close for the driver who had it before is that driver's, never the new one's (DQ review B0).
+    const forHolder = item.kind === "dispatch" || item.kind === "update";
+    const holder = { loadId, driver: { phoneUserId: item.phoneUserId } };
     try {
       const done = await deliver(transport, orgId, workspaceId, { ...item, loadId }, now);
       if (!done) {
@@ -102,7 +105,7 @@ export async function flushBridgeOutbox(transport: BridgeTransport, opts: { work
         const w = await tx.bridgeOutbox.updateMany({ where: held, data: { status: "done", doneAt: now, lastError: null, leaseUntil: null } });
         // The lease ran out and another run took the row: that run writes the outcome.
         if (w.count !== 1) return false;
-        await tx.assignment.updateMany({ where: { loadId }, data: { bridgeDispatchId: done.rowId, bridgeSyncedAt: now, bridgeError: null } });
+        if (forHolder) await tx.assignment.updateMany({ where: holder, data: { bridgeDispatchId: done.rowId, bridgeSyncedAt: now, bridgeError: null } });
         return true;
       });
       if (wrote) out.delivered += 1;
@@ -113,7 +116,16 @@ export async function flushBridgeOutbox(transport: BridgeTransport, opts: { work
       const wrote = await prisma.$transaction(async (tx) => {
         const w = await tx.bridgeOutbox.updateMany({ where: held, data: { attempts, status: giveUp ? "failed" : "pending", lastError: word, nextAttemptAt: nextAttemptAt(now, attempts), leaseUntil: null } });
         if (w.count !== 1) return false;
-        await tx.assignment.updateMany({ where: { loadId }, data: { bridgeError: giveUp ? word : null } });
+        if (forHolder) await tx.assignment.updateMany({ where: holder, data: { bridgeError: giveUp ? word : null } });
+        else if (giveUp) {
+          // The driver who had the load was never told it is off them: say so by their name, so someone calls them.
+          const [was, load] = await Promise.all([
+            tx.driver.findFirst({ where: { workspaceId, phoneUserId: item.phoneUserId }, select: { name: true } }),
+            tx.load.findFirst({ where: { id: loadId, workspaceId }, select: { loadNumber: true } })
+          ]);
+          const who = was?.name ?? "The driver who had it";
+          await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId, loadNumber: load?.loadNumber ?? null, summary: `Could not tell ${who}'s phone the load is off them: ${FAILURE_TEXT[word]} Call them.`, at: now, workspaceId, actor: ACTOR }, tx);
+        }
         return true;
       });
       if (!wrote) continue;
@@ -232,38 +244,57 @@ export async function pullBridgeResponses(transport: BridgeTransport, opts: { wo
   res.read = rows.length;
   // The last row read through. A delivery whose photos could not be fetched (the link did not answer) stops the run before it, so the next run takes it with its files.
   let through = wholeOf(ws.bridgeCursor);
+  // An error that is not the desk refusing a step (a database hiccup): the run stops there with the cursor before the row, and the error is raised once the cursor is saved (DQ review m3).
+  let failure: unknown = null;
   for (const row of rows) {
-    const a = row.source_load_id
-      ? await prisma.assignment.findFirst({ where: { loadId: row.source_load_id, load: { workspaceId, deletedAt: null } }, include: { driver: { select: { name: true, phoneUserId: true } }, load: { select: { id: true, loadNumber: true } } } })
-      : null;
-    if (!a || row.kind !== "dispatch") {
-      res.ignored += 1;
-      through = Math.max(through, wholeOf(row.sync_seq));
-      continue;
+    let out: RowOutcome;
+    try {
+      out = await pullRow(transport, row, orgId, workspaceId, now, tz);
+    } catch (e) {
+      failure = e;
+      break;
     }
-    const it = interpretRow({ row, orgId, phoneUserId: a.driver.phoneUserId, deskStatus: a.status, seenExecutionVersion: a.bridgeExecutionVersion });
-    if (it.kind === "ignore") {
-      res.ignored += 1;
-      through = Math.max(through, wholeOf(row.sync_seq));
-      continue;
-    }
-    if (it.kind === "flag") {
-      await prisma.$transaction(async (tx) => {
-        await tx.assignment.update({ where: { loadId: a.loadId }, data: { bridgeExecutionVersion: row.execution_version } });
-        await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId: a.load.id, loadNumber: a.load.loadNumber, summary: it.why, at: now, workspaceId, actor: ACTOR }, tx);
-      });
-      res.flagged += 1;
-      through = Math.max(through, wholeOf(row.sync_seq));
-      continue;
-    }
-    const answer = parseDriverResponse(row.driver_response, orgId)!;
-    const pods = it.steps.includes("completed") && answer.podRefs.length > 0 ? await fetchPods(transport, orgId, row.assigned_driver_id, answer) : { files: [], refused: 0 };
-    if (pods === "unreachable") {
+    // A delivery whose photos could not be fetched (the link did not answer) stops the run before it, so the next run takes it with its files.
+    if (out.kind === "waiting") {
       res.waiting += 1;
       break;
     }
-    let stopped: string | null = null;
-    let filed = 0;
+    res[out.kind] += 1;
+    res.filed += out.filed;
+    through = Math.max(through, wholeOf(row.sync_seq));
+  }
+  const was = wholeOf(ws.bridgeCursor);
+  if (through > was) await prisma.workspace.update({ where: { id: workspaceId }, data: { bridgeCursor: BigInt(through) } });
+  res.cursor = Math.max(through, was);
+  if (failure) throw failure;
+  return res;
+}
+
+type RowOutcome = { kind: "applied" | "flagged" | "ignored" | "waiting"; filed: number };
+const IGNORED: RowOutcome = { kind: "ignored", filed: 0 };
+
+/** One row the phone moved, applied to the desk. A step the desk's own rules refuse is flagged and passed; any other error is thrown, and the caller stops before this row (DQ review m3). */
+async function pullRow(transport: BridgeTransport, row: BridgeRow, orgId: string, workspaceId: string, now: Date, tz: string): Promise<RowOutcome> {
+  if (row.kind !== "dispatch" || !row.source_load_id) return IGNORED;
+  const a = await prisma.assignment.findFirst({ where: { loadId: row.source_load_id, load: { workspaceId, deletedAt: null } }, include: { driver: { select: { name: true, phoneUserId: true } }, load: { select: { id: true, loadNumber: true } } } });
+  // Only the load's current offer is read against the assignment. Any other row (the driver who had it before, a row the desk closed, a load recalled, cancelled or deleted) goes to the
+  // old-row rule, and never moves the current assignment's version (DQ review B0, M1).
+  if (!a || !isCurrentRow(row, a)) return (await oldRowAnswer(row, orgId, workspaceId, now)) ? { kind: "flagged", filed: 0 } : IGNORED;
+  const it = interpretRow({ row, orgId, phoneUserId: a.driver.phoneUserId, deskStatus: a.status, seenExecutionVersion: a.bridgeExecutionVersion });
+  if (it.kind === "ignore") return IGNORED;
+  if (it.kind === "flag") {
+    await prisma.$transaction(async (tx) => {
+      await tx.assignment.update({ where: { loadId: a.loadId }, data: { bridgeExecutionVersion: row.execution_version } });
+      await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId: a.load.id, loadNumber: a.load.loadNumber, summary: it.why, at: now, workspaceId, actor: ACTOR }, tx);
+    });
+    return { kind: "flagged", filed: 0 };
+  }
+  const answer = parseDriverResponse(row.driver_response, orgId)!;
+  const pods = it.steps.includes("completed") && answer.podRefs.length > 0 ? await fetchPods(transport, orgId, row.assigned_driver_id, answer) : { files: [], refused: 0 };
+  if (pods === "unreachable") return { kind: "waiting", filed: 0 };
+  let stopped: string | null = null;
+  let filed = 0;
+  try {
     for (const step of it.steps) {
       if (step === "accepted" || step === "declined") {
         await recordDriverResponse(a.loadId, step, now, step === "declined" ? (answer.declinedReason ?? undefined) : undefined, workspaceId, "phone");
@@ -294,19 +325,55 @@ export async function pullBridgeResponses(transport: BridgeTransport, opts: { wo
         if (notFiled > 0) stopped = `The driver's phone sent ${answer.podRefs.length} proof of delivery ${answer.podRefs.length === 1 ? "photo" : "photos"}; ${notFiled} could not be kept on the load (outside the driver's folder, gone, not a picture, or no room). Ask the driver for ${notFiled === 1 ? "it" : "them"}.`;
       }
     }
-    await prisma.$transaction(async (tx) => {
-      await tx.assignment.update({ where: { loadId: a.loadId }, data: { bridgeExecutionVersion: row.execution_version } });
-      if (stopped) await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId: a.load.id, loadNumber: a.load.loadNumber, summary: stopped, at: now, workspaceId, actor: ACTOR }, tx);
-    });
-    if (stopped) res.flagged += 1;
-    else res.applied += 1;
-    res.filed += filed;
-    through = Math.max(through, wholeOf(row.sync_seq));
+  } catch (e) {
+    // The desk refused a step by its own rules: shown and passed, so one row never holds up the rest. Anything else stops the run before this row (DQ review m3).
+    if (!(e instanceof DispatchError)) throw e;
+    stopped = `The phone says ${answer.state.replace("_", " ")}, but the desk could not record it: ${e.message}`;
   }
-  const was = wholeOf(ws.bridgeCursor);
-  if (through > was) await prisma.workspace.update({ where: { id: workspaceId }, data: { bridgeCursor: BigInt(through) } });
-  res.cursor = Math.max(through, was);
-  return res;
+  await prisma.$transaction(async (tx) => {
+    await tx.assignment.update({ where: { loadId: a.loadId }, data: { bridgeExecutionVersion: row.execution_version } });
+    if (stopped) await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId: a.load.id, loadNumber: a.load.loadNumber, summary: stopped, at: now, workspaceId, actor: ACTOR }, tx);
+  });
+  return { kind: stopped ? "flagged" : "applied", filed };
+}
+
+/** The load's current offer: the holder's own phone row, the one the desk last delivered (or, before that is known, an open one). Pure. */
+export function isCurrentRow(row: Pick<BridgeRow, "id" | "assigned_driver_id" | "status">, a: { bridgeDispatchId: string | null; driver: { phoneUserId: string | null } }): boolean {
+  if (row.assigned_driver_id !== a.driver.phoneUserId) return false;
+  return a.bridgeDispatchId != null ? a.bridgeDispatchId === row.id : row.status === "dispatched";
+}
+
+const STEP_WORDS: Record<string, string> = { accepted: "accepted it", in_progress: "picked it up", completed: "delivered it" };
+
+/**
+ * An answer on a phone row that is not the load's current offer (DQ review M1). No answer, or a no, is nothing to act on. A yes, a pickup or a delivery is fine only when the desk already
+ * recorded that driver at that step on this load since it was last sent to them, each step by its own record; otherwise the driver may be rolling on a load the desk took off them, so it is
+ * flagged, once per row and answer (the key is kept on the flag: closing a row or pointing it at its replacement moves its sequence without a new answer). Returns whether it flagged.
+ */
+async function oldRowAnswer(row: BridgeRow, orgId: string, workspaceId: string, now: Date): Promise<boolean> {
+  const answer = parseDriverResponse(row.driver_response, orgId);
+  if (!answer || answer.state === "declined") return false;
+  const load = await prisma.load.findFirst({ where: { id: row.source_load_id!, workspaceId }, select: { id: true, loadNumber: true } });
+  if (!load) return false;
+  const driver = await prisma.driver.findFirst({ where: { workspaceId, phoneUserId: row.assigned_driver_id }, select: { id: true, name: true } });
+  if (driver) {
+    const sent = await prisma.assignmentEvent.findFirst({ where: { workspaceId, loadId: load.id, driverId: driver.id, kind: "sent" }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+    const since = { gte: sent?.createdAt ?? new Date(0) };
+    const events = (kind: string) => prisma.assignmentEvent.count({ where: { workspaceId, loadId: load.id, driverId: driver.id, kind, createdAt: since } });
+    const audits = (action: string) => prisma.auditEvent.count({ where: { workspaceId, loadId: load.id, action, createdAt: since } });
+    const known =
+      answer.state === "accepted" ? (await events("accepted")) > 0 : answer.state === "in_progress" ? (await events("dropped")) > 0 || (await audits("trip_started")) > 0 : (await audits("delivered")) > 0;
+    if (known) return false;
+  }
+  const key = { "Phone row": row.id, "Phone answer": row.execution_version };
+  const seen = await prisma.auditEvent.findFirst({
+    where: { workspaceId, loadId: load.id, action: "driver_link_flag", AND: [{ after: { path: ["Phone row"], equals: row.id } }, { after: { path: ["Phone answer"], equals: row.execution_version } }] },
+    select: { id: true }
+  });
+  if (seen) return false;
+  const who = driver?.name ?? "A driver";
+  await recordAudit({ entity: "assignment", action: "driver_link_flag", loadId: load.id, loadNumber: load.loadNumber, summary: `${who}'s phone says they ${STEP_WORDS[answer.state]} after the desk took the load off them.`, after: key, at: now, workspaceId, actor: ACTOR });
+  return true;
 }
 
 export { BRIDGE_ENV, FAILURE_TEXT };

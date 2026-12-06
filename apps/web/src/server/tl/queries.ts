@@ -35,7 +35,7 @@ export const loadInclude = {
 
 export type BoardRow = Awaited<ReturnType<typeof listBoardRows>>[number];
 
-type BoardLoad = Prisma.LoadGetPayload<{ include: typeof loadInclude }>;
+export type BoardLoad = Prisma.LoadGetPayload<{ include: typeof loadInclude }>;
 
 /** One load as a row of the Loads, Dispatch and History screens, with TrueLane's verdict on the truck's own floor. */
 export function boardRowOf(l: BoardLoad) {
@@ -131,14 +131,11 @@ export const OPEN_LOAD_STATUSES = ["draft", "accepted", "in_progress", "schedule
 export const deskStatusOf = (status: string): string => (status === "scheduled" ? "accepted" : status === "dispatched" ? "draft" : status);
 
 /**
- * The live board: the loads still moving, with their verdicts, newest first. Finished loads are not read here (a fleet has tens of thousands of them);
- * History reads them a page at a time (history.ts). Pass scope "all" only for a small, bounded need.
+ * The loads behind the board, with everything a row and the alert rules read. A screen that shows both the board and the alerts (the Dispatch queue) reads the open ones once and hands
+ * the same answer to listBoardRows and getAlerts: at 2,000 open loads each read was about a second, most of it the trucks' cost profiles (DQ review M6, tests/perf/dispatch-queue.perf.test.ts).
  */
-/**
- * `terminal` keeps the loads placed in that terminal (on its truck or with its driver) and the loads not placed anywhere yet, which are everyone's to take.
- */
-export async function listBoardRows(workspaceId = currentWorkspaceId(), scope: "open" | "all" = "open", terminal: Terminals = null) {
-  const loads = await prisma.load.findMany({
+export function readBoardLoads(workspaceId = currentWorkspaceId(), scope: "open" | "all" = "open", terminal: Terminals = null): Promise<BoardLoad[]> {
+  return prisma.load.findMany({
     where: {
       workspaceId,
       deletedAt: null,
@@ -149,6 +146,17 @@ export async function listBoardRows(workspaceId = currentWorkspaceId(), scope: "
     include: loadInclude,
     orderBy: [{ scheduledDate: "desc" }, { createdAt: "desc" }]
   });
+}
+
+/**
+ * The live board: the loads still moving, with their verdicts, newest first. Finished loads are not read here (a fleet has tens of thousands of them);
+ * History reads them a page at a time (history.ts). Pass scope "all" only for a small, bounded need.
+ */
+/**
+ * `terminal` keeps the loads placed in that terminal (on its truck or with its driver) and the loads not placed anywhere yet, which are everyone's to take.
+ */
+export async function listBoardRows(workspaceId = currentWorkspaceId(), scope: "open" | "all" = "open", terminal: Terminals = null, loaded?: Promise<BoardLoad[]>) {
+  const loads = await (loaded ?? readBoardLoads(workspaceId, scope, terminal));
   const openHandoffsMap = await openHandoffByLoad(loads.map((l) => l.id), workspaceId);
   return loads.map((l) => {
     const h = openHandoffsMap.get(l.id);

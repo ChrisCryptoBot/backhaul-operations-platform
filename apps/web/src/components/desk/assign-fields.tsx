@@ -30,6 +30,8 @@ export function AssignFields({
   overridePlaceholder = "For example: team run",
   draftKey,
   forgetRef,
+  pickRef,
+  onDriverChange,
   needs = [],
   payHidden = false
 }: {
@@ -39,10 +41,14 @@ export function AssignFields({
   askOverride?: boolean;
   overrideLabel?: string;
   overridePlaceholder?: string;
-  /** What these fields are kept under; one per load by default. A form that restarts them for each suggestion gives each its own. */
+  /** What these fields are kept under; one per load by default. */
   draftKey?: string;
   /** For a form that does not submit the way a page form does: it calls this to forget what was kept, once the assignment has gone through. */
   forgetRef?: React.MutableRefObject<(() => void) | null>;
+  /** Switch the driver inside the single load draft without remounting the fields (used by best-fit cards in the queue modal). */
+  pickRef?: React.MutableRefObject<((driverId: string) => void) | null>;
+  /** Tells the surrounding modal which driver the form currently holds (including when restored from a kept draft). */
+  onDriverChange?: (driverId: string) => void;
   /** One box per condition that needs a reason (src/lib/assign-reasons.ts), each sent as `reason_<code>`: a reason typed in one never covers another. `hint` says why it is asked. */
   needs?: Array<{ code: ReasonCode; label: string; hint?: string }>;
   /** For someone who may not see driver pay (billing_details): no pay fields; the server saves the driver's usual pay. */
@@ -83,11 +89,19 @@ export function AssignFields({
   const setRate = (v: string) => setPick((p) => ({ ...p, rate: v }));
   const setOverrideReason = (v: string) => setPick((p) => ({ ...p, overrideReason: v }));
   const setReason = (code: string, v: string) => setPick((p) => ({ ...p, reasons: { ...(p.reasons ?? {}), [code]: v } }));
+  const pickDriver = (id: string) => {
+    const next = startsAt(id);
+    setPick((p) => ({ ...p, driverId: id, ...(next ? { kind: next.kind, rate: String(next.rate) } : {}) }));
+  };
   const anchor = React.useRef<HTMLSpanElement>(null);
   useClearOnSuccess(anchor, draft);
   React.useEffect(() => {
     if (forgetRef) forgetRef.current = draft.saved;
+    if (pickRef) pickRef.current = pickDriver;
   });
+  React.useEffect(() => {
+    onDriverChange?.(driverId);
+  }, [driverId, onDriverChange]);
   const usual = drivers.find((d) => d.id === driverId);
   const usualText = usual?.payKind ? payLabel(usual.payKind, usual.payRate) : null;
   const typed = Number(rate);
@@ -101,14 +115,7 @@ export function AssignFields({
           name="driverId"
           value={driverId}
           required
-          onChange={(e) => {
-            setDriverId(e.target.value);
-            const next = startsAt(e.target.value);
-            if (next) {
-              setKind(next.kind);
-              setRate(String(next.rate));
-            }
-          }}>
+          onChange={(e) => pickDriver(e.target.value)}>
           {drivers.map((d) => (
             <option key={d.id} value={d.id} disabled={!!d.blocker}>
               {optionText(d)}

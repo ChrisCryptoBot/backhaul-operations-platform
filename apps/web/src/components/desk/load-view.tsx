@@ -519,6 +519,10 @@ export async function LoadView({ id }: { id: string }) {
         {canAssign ? (
           <form action={assignAction} className="tl-form-row" style={{ marginBottom: canUnassign ? 10 : 0 }}>
             <input type="hidden" name="loadId" value={load.id} />
+            <input type="hidden" name="expectedPresent" value="1" />
+            <input type="hidden" name="expectedVersion" value={a ? String(a.assignmentVersion) : ""} />
+            <input type="hidden" name="expectedDriverId" value={a?.driverId ?? ""} />
+            <input type="hidden" name="expectedStatus" value={a?.status ?? ""} />
             <AssignFields
               loadId={load.id}
               payHidden={!may("billing_details")}
@@ -1005,7 +1009,11 @@ export async function LoadView({ id }: { id: string }) {
                 <input type="hidden" name="loadId" value={load.id} />
                 <button type="submit" disabled hidden tabIndex={-1} aria-hidden="true" />
                 <span className="tl-sub">
-                  Waiting on {a.driver.name}. {linked ? "Use this only when you have the answer by phone call or text, such as a driver out of coverage." : "Their phone is not connected, so the answer is entered here."} It is kept as answered by you:
+                  Waiting on {a.driver.name}.{" "}
+                  {linked
+                    ? "Use this only when you have the answer by phone call or text, such as a driver out of coverage. An accept recorded here updates the desk; the driver still taps Accept on their phone. A decline takes the offer off their phone."
+                    : "Their phone is not connected, so the answer is entered here."}{" "}
+                  It is kept as answered by you:
                 </span>
                 <DeclineNote loadId={load.id} />
                 <SubmitButton name="response" value="accepted" className="tl-btn primary sm">Driver accepts</SubmitButton>

@@ -1,4 +1,6 @@
 import { dateTime } from "./desk-format";
+import { loadWindow, type StopWindow } from "./schedule";
+import { inScope, type Terminals } from "./scope";
 
 /**
  * What a driver needs to be allowed to drive a load, and the first thing that is missing. Pure.
@@ -46,4 +48,22 @@ export function clearanceSoon(d: Clearance, now: Date, days: number): { what: st
     .filter((c): c is { what: string; on: Date } => c.on != null && c.on.getTime() >= now.getTime() && c.on.getTime() - now.getTime() <= days * DAY)
     .sort((a, b) => a.on.getTime() - b.on.getTime())[0];
   return soon ? { what: soon.what, on: soon.on, inDays: Math.ceil((soon.on.getTime() - now.getTime()) / DAY) } : null;
+}
+
+/**
+ * Why a load may not go to its driver now, or null (DQ review M5; Chris 2026-12-05): the driver no longer active, outside the sender's terminals, or not cleared for the whole trip, or the
+ * load's truck archived. Checked at send as well as at assign: cards, vets, times, drivers and trucks change in between. Hours are not here: their reason is taken at assign. Pure.
+ */
+export function blockerAtSend(
+  driver: Clearance & { name: string; active: boolean; terminal: string | null },
+  load: { stops: StopWindow[]; scheduledDate: Date | null; vehicle: { name: string | null; archivedAt: Date | null } | null },
+  scope: Terminals,
+  now: Date
+): { code: "driver_not_found" | "driver_outside_limit" | "driver_not_cleared" | "load_not_assignable"; message: string } | null {
+  if (!driver.active) return { code: "driver_not_found", message: `${driver.name} is no longer active on the desk. Assign another driver.` };
+  if (!inScope(scope, driver.terminal)) return { code: "driver_outside_limit", message: `${driver.name} is based outside the terminals you work. Ask an admin to send it, or assign another driver.` };
+  const blocker = driverBlocker(driver, now, loadWindow(load.stops)?.end ?? load.scheduledDate ?? null);
+  if (blocker) return { code: "driver_not_cleared", message: `${driver.name}: ${blocker}.` };
+  if (load.vehicle?.archivedAt) return { code: "load_not_assignable", message: `${load.vehicle.name ?? "The truck on this load"} is archived. Put another truck on the load before sending it.` };
+  return null;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearanceSoon, driverBlocker } from "../src/lib/clearance";
+import { blockerAtSend, clearanceSoon, driverBlocker } from "../src/lib/clearance";
 
 const at = (iso: string) => new Date(iso);
 const now = at("2027-03-01T12:00:00Z");
@@ -33,5 +33,24 @@ describe("a driver is cleared for the whole trip, not just today", () => {
 
   it("warns ahead of time about the insurance certificate too", () => {
     expect(clearanceSoon({ ...base, coiExpiresAt: at("2027-03-10T00:00:00Z") }, now, 30)).toMatchObject({ what: "Insurance certificate", inDays: 9 });
+  });
+});
+
+describe("send checks the driver and the truck again (DQ review M5)", () => {
+  const now = new Date("2026-12-05T12:00:00Z");
+  const ok = { name: "Casey Brooks", active: true, terminal: "Dallas", cdlExpiry: new Date("2028-01-01"), medicalCardExpiry: new Date("2027-06-01") };
+  const trip = { stops: [{ timeWindowEarliest: new Date("2026-12-06T08:00:00Z"), timeWindowLatest: new Date("2026-12-07T17:00:00Z") }], scheduledDate: null, vehicle: { name: "Unit 102", archivedAt: null } };
+
+  it("lets a cleared, active driver in the sender's terminals go on a live truck", () => {
+    expect(blockerAtSend(ok, trip, null, now)).toBeNull();
+    expect(blockerAtSend(ok, trip, ["Dallas"], now)).toBeNull();
+  });
+
+  it("refuses each of the four, by name", () => {
+    expect(blockerAtSend({ ...ok, medicalCardExpiry: new Date("2026-12-04") }, trip, null, now)).toEqual({ code: "driver_not_cleared", message: "Casey Brooks: Medical card expired." });
+    expect(blockerAtSend({ ...ok, medicalCardExpiry: new Date("2026-12-07T00:00:00Z") }, trip, null, now)?.code).toBe("driver_not_cleared");
+    expect(blockerAtSend({ ...ok, active: false }, trip, null, now)?.code).toBe("driver_not_found");
+    expect(blockerAtSend(ok, trip, ["Houston"], now)?.code).toBe("driver_outside_limit");
+    expect(blockerAtSend(ok, { ...trip, vehicle: { name: "Unit 102", archivedAt: new Date("2026-12-01") } }, null, now)).toEqual({ code: "load_not_assignable", message: "Unit 102 is archived. Put another truck on the load before sending it." });
   });
 });

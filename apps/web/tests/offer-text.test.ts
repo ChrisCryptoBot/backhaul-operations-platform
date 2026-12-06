@@ -28,7 +28,8 @@ describe("the offer as a text message, for a driver without the app", () => {
 
   it("leaves the pay figure out for someone who may not see driver pay", () => {
     const t = offerText(summary, "America/Chicago", false);
-    expect(t).toContain("Your pay: your usual pay.");
+    expect(t).toContain("Your pay: as agreed for this load.");
+    expect(t).not.toContain("usual");
     expect(t).not.toMatch(/0\.55|143/);
   });
 

@@ -7,7 +7,7 @@ import { evaluateTlLoad } from "./evaluate";
 import { notQuote } from "@/lib/quote-status";
 import { getThresholds } from "./thresholds";
 import { numOrNull } from "./convert";
-import { deskStatusOf, inTerminal, loadInclude } from "./queries";
+import { deskStatusOf, inTerminal, loadInclude, type BoardLoad } from "./queries";
 import { currentWorkspaceId } from "./workspace";
 import { termList } from "@/lib/scope";
 import { podStopsMissing } from "./documents";
@@ -45,20 +45,51 @@ export const clearAlertCache = () => answers.clear();
  * The alerts as of now. They are worked out from every load that can raise one, which every screen's header needs, so the answer is kept until the data moves or
  * the minute turns (the rules read the clock in hours and days; answer-cache.ts).
  */
-export async function getAlerts(now = new Date(), workspaceId = currentWorkspaceId(), scope: AlertScope = "all", extraId?: string, terminal: Terminals = null) {
+export async function getAlerts(now = new Date(), workspaceId = currentWorkspaceId(), scope: AlertScope = "all", extraId?: string, terminal: Terminals = null, openLoads?: Promise<BoardLoad[]>) {
   const t = await getThresholds(workspaceId);
   // The terminals in view are part of the kept answer's key (sorted: the same terminals in another order are one answer).
   const here = termList(terminal)?.slice().sort() ?? null;
-  return answers.remember([workspaceId, scope, extraId ?? null, clockBucket(now.getTime(), 60_000), t, here], workspaceId, () => buildAlerts(now, workspaceId, scope, extraId, terminal));
+  return answers.remember([workspaceId, scope, extraId ?? null, clockBucket(now.getTime(), 60_000), t, here], workspaceId, () => buildAlerts(now, workspaceId, scope, extraId, terminal, openLoads));
 }
 
-async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, extraId?: string, terminal: Terminals = null) {
+const CLOSED_FLAG_DAYS = 7;
+
+/** Driver-link flags of the last week on loads outside the open read (`openIds`), not answered by a later move of the assignment, with the load's state ("deleted" for a removed one). */
+async function closedLinkFlags(workspaceId: string, now: Date, openIds: string[], terminal: Terminals) {
+  const out = new Map<string, { loadNumber: string | null; status: string; flag: { message: string; at: Date } }>();
+  const recentFlags = await prisma.auditEvent.findMany({
+    where: { workspaceId, entity: "assignment", action: "driver_link_flag", createdAt: { gte: new Date(now.getTime() - CLOSED_FLAG_DAYS * DAY) }, loadId: { not: null } },
+    orderBy: { createdAt: "desc" },
+    distinct: ["loadId"],
+    select: { loadId: true, summary: true, createdAt: true }
+  });
+  // The open loads are left out here, not in the query: a week of flags is a handful of rows, and a NOT IN of every open load's id is a parameter list of thousands at a big fleet.
+  const openSet = new Set(openIds);
+  const flags = recentFlags.filter((f) => !openSet.has(f.loadId!));
+  if (flags.length === 0) return out;
+  const ids = flags.map((f) => f.loadId!);
+  const [loads, moves] = await Promise.all([
+    prisma.load.findMany({ where: { id: { in: ids }, workspaceId, ...notQuote, AND: [inTerminal(terminal)] }, select: { id: true, loadNumber: true, status: true, deletedAt: true } }),
+    prisma.assignmentEvent.groupBy({ by: ["loadId"], where: { workspaceId, loadId: { in: ids } }, _max: { createdAt: true } })
+  ]);
+  const lastMove = new Map(moves.map((m) => [m.loadId, m._max.createdAt]));
+  const byId = new Map(loads.map((l) => [l.id, l]));
+  for (const f of flags) {
+    const l = byId.get(f.loadId!);
+    if (!l || (lastMove.get(l.id)?.getTime() ?? 0) >= f.createdAt.getTime()) continue;
+    out.set(l.id, { loadNumber: l.loadNumber, status: l.deletedAt ? "deleted" : deskStatusOf(l.status), flag: { message: f.summary, at: f.createdAt } });
+  }
+  return out;
+}
+
+/** `openLoads`: the open loads of this workspace and terminal, already being read by the caller for its board (queries.ts readBoardLoads), so they are not read twice. */
+async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, extraId?: string, terminal: Terminals = null, openLoads?: Promise<BoardLoad[]>) {
   // Loads on a truck or with a driver of the scope, and loads not placed anywhere yet (queries.ts inTerminal); an AND so it never collides with a where that has its own OR.
   const base = { workspaceId, deletedAt: null, ...notQuote, AND: [inTerminal(terminal)] };
   const full = (where: object, take?: number) => prisma.load.findMany({ where: { ...base, ...where }, include: loadInclude, ...(take ? { orderBy: { completedAt: "desc" as const }, take } : {}) });
 
   const [open, delivered, uninvoiced, extra, outOwed, t] = await Promise.all([
-    full({ status: { in: OPEN } }),
+    openLoads ?? full({ status: { in: OPEN } }),
     scope === "all" ? full({ status: "completed", completedAt: { gte: new Date(now.getTime() - DETENTION_WINDOW_DAYS * DAY) } }, DELIVERED_CAP) : Promise.resolve([]),
     // Delivered (or a TONU with a fee) and not invoiced, of ANY age but only the newest 500 (the window above is for detention): a delivery nobody invoiced does not stop being owed money after ninety days.
     scope === "all" ? full({ OR: [{ status: "completed" }, { status: "tonu", tonuRevenue: { gt: 0 } }], paymentStatus: null }, DELIVERED_CAP) : Promise.resolve([]),
@@ -96,6 +127,8 @@ async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, ex
   const linkFlagByLoad = new Map(
     linkFlags.filter((f) => f.loadId && !((lastMove.get(f.loadId)?.getTime() ?? 0) >= f.createdAt.getTime())).map((f) => [f.loadId!, { message: f.summary, at: f.createdAt }])
   );
+  // A phone that answered on a load that is no longer open (cancelled, a TONU, delivered or deleted) in the last week: the driver may be rolling on it, so it shows too (DQ review M1).
+  const closed = await closedLinkFlags(workspaceId, now, linkIds, terminal);
   const seen = new Set<string>();
   const input: AlertLoad[] = [];
   for (const l of [...open, ...delivered, ...uninvoiced, ...extra]) {
@@ -125,10 +158,15 @@ async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, ex
       verdict: l.status === "draft" && profile ? (evaluateTlLoad(l, profile, l.vehicle)?.finalDecision ?? null) : null,
       stops: l.stops.map((s) => ({ timeWindowEarliest: s.timeWindowEarliest, timeWindowLatest: s.timeWindowLatest, referenceNumbers: s.referenceNumbers })),
       scheduledDate: l.scheduledDate,
-      linkFlag: linkFlagByLoad.get(l.id) ?? null,
+      linkFlag: linkFlagByLoad.get(l.id) ?? closed.get(l.id)?.flag ?? null,
       relayFrom: relayFromByLoad.get(l.id) ?? null,
       assignment: a ? { status: a.status, dispatchedAt: a.dispatchedAt, driver: { id: a.driver.id, name: a.driver.name, cdlExpiry: a.driver.cdlExpiry, medicalCardExpiry: a.driver.medicalCardExpiry, coiExpiresAt: a.driver.coiExpiresAt, vetStatus: a.driver.vetStatus, vetAuthorityActive: a.driver.vetAuthorityActive } } : null
     });
+  }
+  for (const [id, c] of closed) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    input.push({ id, loadNumber: c.loadNumber, status: c.status, paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: null, verdict: null, stops: [], assignment: null, linkFlag: c.flag });
   }
   for (const l of outOwed) {
     if (seen.has(l.id)) continue;

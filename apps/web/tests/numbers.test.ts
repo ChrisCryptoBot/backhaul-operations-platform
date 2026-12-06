@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { validateClaimCreate } from "@/lib/claims";
 import { validateLoadEdit, type LoadEditValues } from "@/lib/load-edit";
-import { readDecimal, readWhole } from "@/lib/numbers";
+import { parsePayRate, readDecimal, readWhole } from "@/lib/numbers";
 import { dropProblems } from "@/lib/relay";
 import { validateExpenses, validateStart } from "@/lib/trip";
 
@@ -79,5 +79,14 @@ describe("strict numbers", () => {
     const actions = fs.readFileSync(path.join(__dirname, "..", "src", "app", "(desk)", "actions.ts"), "utf8");
     expect(actions).toContain("const numField = (f: FormData, k: string): number | null => readDecimal(field(f, k), { signed: true });");
     expect(actions).toContain('rate: readDecimal(field(f, "rate")) ?? Number.NaN');
+  });
+
+  it("parsePayRate accepts positive plain decimals and refuses hex, exponent, zero or negative rates (DQ review m7/m12)", () => {
+    expect(parsePayRate("0.62")).toBe(0.62);
+    expect(parsePayRate("$0.62")).toBe(0.62);
+    expect(parsePayRate("1,500")).toBe(1500);
+    for (const bad of ["0x10", "1e3", "Infinity", "0", "-0.5", "", "abc", null, undefined]) {
+      expect(parsePayRate(bad), String(bad)).toBeNull();
+    }
   });
 });

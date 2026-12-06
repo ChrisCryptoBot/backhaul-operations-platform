@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { describePay } from "@/lib/audit-diff";
-import { driverBlocker } from "@/lib/clearance";
+import { blockerAtSend, driverBlocker } from "@/lib/clearance";
 import { dateTime, usd } from "@/lib/desk-format";
 import { activeWindow, loadWindow, windowsOverlap, type StopWindow, type Window } from "@/lib/schedule";
 import { PAY_KIND_KEYS, PERCENT_MAX, rateConTotal } from "@/lib/pay";
@@ -23,7 +23,7 @@ import { UNDO_ACCEPT_REASON } from "@/server/bridge/core";
 import { recordAssignmentEvent } from "./assignment-events";
 import { writePositioningLeg } from "./relay-legs";
 import { MILES_SOURCES, type MilesSource } from "@/lib/relay";
-import { isOfferedRecallCode, isRecallCode, recallReasonText, type RecallCode } from "@/lib/recall-reasons";
+import { isRecallCode, recallCodeRefusal, recallReasonText, type RecallCode } from "@/lib/recall-reasons";
 import { resolveIsContractor, type PayArrangement, type PayMilesBasis } from "@/lib/pay-arrangement";
 import { senderNameOf } from "@/lib/driver-messages";
 import { currentActor } from "./identity";
@@ -201,10 +201,13 @@ export async function assignDriver(
     reasons?: Reasons;
     /** Older callers (scripts, tests): one reason that covers a double-book and a change of driver, the two it always covered, and nothing added since. The screens send `reasons`. */
     overrideReason?: string | null;
-    /** What the dispatcher saw when they opened the window: the assignment's version and driver then (null: none). Someone else's change since is refused, never written over. */
-    expected?: { assignmentVersion: number | null; driverId: string | null } | null;
+    /** What the dispatcher saw when they opened the window: the assignment's version, driver and status then (null: none). Someone else's change since is refused, never written over.
+     * The status is part of it because a driver's answer moves the status and not the version (the version is the phone's "offer again" signal, server/bridge/service.ts). */
+    expected?: { assignmentVersion: number | null; driverId: string | null; status?: string | null } | null;
     /** The person's limit (null: not limited); read from the request when left out. Tests and scripts stand in for a request with it. */
     allowed?: Terminals;
+    /** Whether the person may see driver pay (billing_details): without it, the messages asking for reasons never name a pay (DQ review M2). Scripts and tests: true. */
+    seesPay?: boolean;
   },
   now = new Date(),
   workspaceId = currentWorkspaceId()
@@ -256,10 +259,14 @@ export async function assignDriver(
   const held = prev != null && (prev.status === "dispatched" || prev.status === "accepted");
   // A driver who already has the load (sent to them, or accepted) is not swapped for another without a reason, as taking them off it needs one.
   const replacing = held && prev!.driverId !== driver.id;
-  // The same driver, already holding it: a change of pay is a new offer (their phone's is taken back and it is sent again), so it needs a reason; no change at all is nothing to do.
-  const samePay = prev != null && prev.payKind === input.pay.kind && new Prisma.Decimal(prev.payRate).equals(input.pay.rate) && num(prev.payEstimate) === num(estimate);
+  // The same driver, already holding it: a change of pay is a new offer (their phone's is taken back and it is sent again), so it needs a reason; no change at all is nothing to do. Pay is the
+  // kind and the rate: an estimate that moved with the miles is not a new offer (DQ review m14), and is only brought up to date.
+  const samePay = prev != null && prev.payKind === input.pay.kind && new Prisma.Decimal(prev.payRate).equals(input.pay.rate);
   const repaid = held && !replacing && !samePay;
-  if (held && !replacing && samePay) return prev!;
+  if (held && !replacing && samePay) {
+    if (num(prev!.payEstimate) !== num(estimate)) return prisma.assignment.update({ where: { loadId: load.id }, data: { payEstimate: estimate } });
+    return prev!;
+  }
 
   // Every condition that needs a reason, each with its own: the dispatcher sees them all at once and a reason typed for one never covers another.
   const needs: ReasonNeed[] = [];
@@ -272,7 +279,10 @@ export async function assignDriver(
   if (hos.state === "short" || hos.state === "stale") needs.push({ code: "hos_short", message: `${driver.name}: ${hos.note}.` });
   const truckBusy = truck ? await findTruckClash(truck.id, load.id, loadWindow(load.stops), workspaceId) : null;
   if (truckBusy) needs.push({ code: "truck_busy", message: `${truckName} is already on ${truckBusy.loadNumber ?? "another load"} (${windowText(truckBusy.window)}).` });
-  if (repaid) needs.push({ code: "pay_changed", message: `${driver.name} was sent this load at ${describePay(prev!.payKind, num(prev!.payRate))}. The offer on their phone is taken back and the load has to be sent again.` });
+  if (repaid) {
+    const was = input.seesPay === false ? "at a different pay" : `at ${describePay(prev!.payKind, num(prev!.payRate))}`;
+    needs.push({ code: "pay_changed", message: `${driver.name} was sent this load ${was}. The offer on their phone is taken back and the load has to be sent again.` });
+  }
   const missing = missingReasons(needs, reasons);
   if (missing.length > 0) throw new DispatchError("reasons_needed", needsMessage(missing), missing);
 
@@ -281,12 +291,16 @@ export async function assignDriver(
     // locked, so the second one sees the first.
     await lockWorkspace(tx, workspaceId);
     // The load was read before the lock: re-read it here. One that was picked up, delivered, cancelled or deleted in between is not put back to a draft with a new driver.
-    const fresh = await tx.load.findFirst({ where: { id: load.id, workspaceId, deletedAt: null }, select: { status: true, assignment: { select: { assignmentVersion: true, driverId: true } } } });
+    const fresh = await tx.load.findFirst({ where: { id: load.id, workspaceId, deletedAt: null }, select: { status: true, assignment: { select: { assignmentVersion: true, driverId: true, status: true } } } });
     if (!fresh || !["draft", "accepted"].includes(fresh.status)) throw new DispatchError("load_not_assignable", "That load has started, finished or been cancelled since you opened it. Reload it.");
+    // The reasons were asked against the assignment as it was read before the lock: a driver who answered, or a send, since then changes what they cover (DQ review M7).
+    if ((fresh.assignment?.status ?? null) !== (prev?.status ?? null) || (fresh.assignment?.driverId ?? null) !== (prev?.driverId ?? null) || (fresh.assignment?.assignmentVersion ?? null) !== (prev?.assignmentVersion ?? null)) {
+      throw new DispatchError("stale", "The driver answered or the load changed while you were assigning it. Reload it to see where it stands.");
+    }
     // What the dispatcher saw when they opened the window is still what is there: another dispatcher's assignment since then is refused, never written over.
     if (input.expected) {
       const nowA = fresh.assignment;
-      if ((nowA?.assignmentVersion ?? null) !== input.expected.assignmentVersion || (nowA?.driverId ?? null) !== input.expected.driverId) {
+      if ((nowA?.assignmentVersion ?? null) !== input.expected.assignmentVersion || (nowA?.driverId ?? null) !== input.expected.driverId || (input.expected.status !== undefined && (nowA?.status ?? null) !== input.expected.status)) {
         throw new DispatchError("stale", "Someone else changed the driver on this load since you opened it. Reload it to see who has it.");
       }
     }
@@ -311,13 +325,23 @@ export async function assignDriver(
     const saved = prev
       ? await tx.assignment.update({
           where: { loadId: load.id },
-          data: { ...data, status: "draft", driverResponse: Prisma.JsonNull, assignmentVersion: { increment: 1 }, dispatchedAt: null, respondedAt: null }
+          data: {
+            ...data,
+            status: "draft",
+            driverResponse: Prisma.JsonNull,
+            assignmentVersion: { increment: 1 },
+            dispatchedAt: null,
+            respondedAt: null,
+            // A new driver starts their own phone row at version 0: what the last driver's phone said is not theirs (DQ review B0).
+            ...(prev.driverId !== driver.id ? { bridgeExecutionVersion: 0, bridgeDispatchId: null, bridgeSyncedAt: null, bridgeError: null } : {})
+          }
         })
       : await tx.assignment.create({ data: { loadId: load.id, status: "draft", ...data } });
     // The driver who had it on their phone (another one, or the same one at the old pay) has that offer taken back; the load goes again when the dispatcher sends it.
-    if (prev && (replacing || repaid)) await enqueueBridge(tx, { workspaceId, loadId: load.id, kind: "reassign_old", driverId: prev.driverId, now });
+    // A driver who said no keeps that row on their phone until it is closed: a new driver closes it too (DQ review B1).
+    if (prev && (replacing || repaid || (prev.status === "declined" && prev.driverId !== driver.id))) await enqueueBridge(tx, { workspaceId, loadId: load.id, kind: "reassign_old", driverId: prev.driverId, now });
     // A new driver has not said yes: a load that was accepted by the last one goes back to draft with the assignment (src/lib/load-state.ts).
-    if (load.status !== loadStatusFor("draft")) await tx.load.update({ where: { id: load.id }, data: { status: loadStatusFor("draft") } });
+    if (fresh.status !== loadStatusFor("draft")) await tx.load.update({ where: { id: load.id }, data: { status: loadStatusFor("draft") } });
     // Who is driving, and at what pay, is now known: freeze it with the rest of what the load was booked with.
     await freezeLoadSnapshot(tx, load.id, { labour: true });
     const why = reasonText(needs, reasons);
@@ -367,7 +391,8 @@ export async function unassignLoad(loadId: string, reason: string | null, now = 
   const needsReason = a.status === "dispatched" || a.status === "accepted";
   if (needsReason && !code) throw new DispatchError("reason_required", "Say why the driver is coming off a load that was already sent: pick a reason.");
   if (code && !isRecallCode(code)) throw new DispatchError("bad_reason", "That is not a reason a load can be recalled for.");
-  if (code && !isOfferedRecallCode(code)) throw new DispatchError("bad_reason", "A scheduled relay is handled in the Relay section once on the road, not as a recall.");
+  const refusal = code ? recallCodeRefusal(code) : null;
+  if (refusal) throw new DispatchError("bad_reason", refusal);
   const why = code ? recallReasonText(code, note) : note;
   if (positioning) {
     if (!needsReason || a.status !== "accepted") throw new DispatchError("bad_reason", "Miles driven are kept only when a driver who accepted the load is recalled while rolling empty to the pickup.");
@@ -378,7 +403,8 @@ export async function unassignLoad(loadId: string, reason: string | null, now = 
 
   await prisma.$transaction(async (tx) => {
     // The driver's phone is told the load is off them (the row is closed, never deleted: that is the phone's signal).
-    if (needsReason) await enqueueBridge(tx, { workspaceId, loadId, kind: "cancel", driverId: a.driverId, now });
+    // A driver who said no is told too: their row stays open on the phone until it is closed (DQ review B1).
+    if (needsReason || a.status === "declined") await enqueueBridge(tx, { workspaceId, loadId, kind: "cancel", driverId: a.driverId, now });
     try {
       // The load has to still be the state it was read in (not picked up, cancelled or deleted since), and the assignment is taken off once.
       await claimLoad(tx, loadId, workspaceId, ["draft", "accepted"], load.status === "accepted" ? { status: "draft" } : {});
@@ -506,8 +532,14 @@ export async function driverSummaryFor(loadId: string, workspaceId = currentWork
 export async function dispatchLoad(loadId: string, now = new Date(), opts: { sentWithout?: string } = {}, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
   const scope = await allowedFor(workspaceId, allowed);
   const summary = await driverSummaryFor(loadId, workspaceId, scope); // throws if not assigned, not in this workspace/terminal, or if anything would leak
-  const a = await prisma.assignment.findFirstOrThrow({ where: { loadId, load: { workspaceId, ...inTerminal(scope) } }, include: { driver: true, load: true } });
+  const a = await prisma.assignment.findFirst({ where: { loadId, load: { workspaceId, ...inTerminal(scope) } }, include: { driver: true, load: { include: { stops: true, vehicle: { select: { name: true, archivedAt: true } } } } } });
+  // Taken off by someone else since the summary was read: said in the desk's words, never a database error (DQ review m17).
+  if (!a) throw new DispatchError("not_assigned", "Assign a driver first.");
   if (a.status !== "draft") throw new DispatchError("already_sent", "This load was already sent to the driver.");
+  // Checked again at send, not only at assign (DQ review M5; Chris 2026-12-05): a card that lapsed or was corrected, a vet that failed, times that moved, a driver made inactive, a truck archived
+  // or a driver moved out of the sender's terminals since the load was assigned. Hours are not asked again here: their reason was taken at assign.
+  const sendBlocker = blockerAtSend(a.driver, a.load, scope, now);
+  if (sendBlocker) throw new DispatchError(sendBlocker.code, sendBlocker.message);
   const updated = await prisma.$transaction(async (tx) => {
     // The load itself is still on the desk and still sendable, checked again inside this transaction: a delete that lands between the read above and here is either waited for
     // (the row is locked) or makes this send fail, so a phone is never offered a load that was just deleted.
@@ -569,6 +601,8 @@ export async function recordDriverResponse(loadId: string, response: "accepted" 
       throw e;
     }
     const assignment = await tx.assignment.findUniqueOrThrow({ where: { loadId } });
+    // A no the dispatcher took for a driver whose phone is linked closes the offer on that phone, in this transaction: it never stays live beside the next driver's (DQ review B1).
+    if (via === "dispatcher" && response === "declined") await enqueueBridge(tx, { workspaceId, loadId, kind: "cancel", driverId: a.driverId, now });
     await recordAudit(
       {
         entity: "assignment",

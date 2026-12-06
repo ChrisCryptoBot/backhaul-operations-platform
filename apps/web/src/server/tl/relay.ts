@@ -434,9 +434,14 @@ export async function openHandoffByLoad(loadIds: string[], workspaceId: string) 
 export async function receiveOptions(loadId: string, opts: { seesPay: boolean }, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
   const al = allowed !== undefined ? allowed : await currentAllowed(workspaceId);
   const l = await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, ...inTerminal(al) }, include: loadInclude });
-  if (!l) return { drivers: [], trucks: [] as Array<{ id: string; name: string }> };
+  if (!l) return { drivers: [], trucks: [] as Array<{ id: string; name: string }>, rateConTotal: 0 };
   const ranked = await rankDrivers(l, workspaceId, await currentTerminal(workspaceId), al);
   const vehicles = await prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true, terminal: true }, orderBy: { name: "asc" }, take: 500 });
   const drivers = pickerOptions(ranked.options);
-  return { drivers: opts.seesPay ? drivers : withoutPay(drivers), trucks: vehicles.filter((v) => inScope(al, v.terminal)).map((v) => ({ id: v.id, name: v.name ?? "Unnamed truck" })) };
+  return {
+    drivers: opts.seesPay ? drivers : withoutPay(drivers),
+    trucks: vehicles.filter((v) => inScope(al, v.terminal)).map((v) => ({ id: v.id, name: v.name ?? "Unnamed truck" })),
+    /** The rate con total the pay fields check a flat pay against: only for someone who may see pay. */
+    rateConTotal: opts.seesPay ? rateConTotal(num(l.quotedRevenue), num(l.fuelSurcharge)) : 0
+  };
 }

@@ -10,6 +10,7 @@ import { workspaceTimezone } from "@/server/tl/zone";
 import { numOrNull } from "@/server/tl/convert";
 import { currentTerminal } from "@/server/tl/terminal";
 import { currentAllowed } from "@/server/tl/scope";
+import { inTerminal } from "@/server/tl/terminal-sql";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { checkAccess, guardRoute } from "@/server/tl/access";
 
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
     orderBy: { name: "asc" },
     take: 12
   });
-  const load = loadId ? await prisma.load.findFirst({ where: { id: loadId, workspaceId: currentWorkspaceId(), deletedAt: null }, select: { id: true, stops: true } }) : null;
+  const load = loadId ? await prisma.load.findFirst({ where: { id: loadId, workspaceId: currentWorkspaceId(), deletedAt: null, ...inTerminal(await currentAllowed()) }, select: { id: true, stops: true } }) : null;
   // A card has to last the whole trip: it is checked against when the load's last window closes.
   const tripEnd = load ? (loadWindow(load.stops)?.end ?? null) : null;
   const busyBy = load ? await driverClashNotes(drivers.map((d) => d.id), load.id, load.stops) : new Map<string, string>();

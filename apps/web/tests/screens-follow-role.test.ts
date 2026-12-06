@@ -91,9 +91,13 @@ describe("screens switch off the controls a role cannot use", () => {
     expect(drawer).toContain("payHidden={!seesPay} blockedByDiscrepancy");
     expect(drawer).not.toContain("showPay=");
     const queue = src("src/app/(desk)/dispatch/page.tsx");
-    expect(queue).toContain("receiveOptions(h.load.id, { seesPay })");
-    expect(queue).toContain("payHidden={!seesPay}");
-    expect(src("src/components/desk/relay-forms.tsx")).toContain("payHidden={payHidden}");
+    // The queue reads no Receive lists itself (DQ review M4): its button asks the server, which decides pay from the signed-in person and never from the page.
+    expect(queue).not.toContain("receiveOptions(");
+    expect(queue).toContain("options={receiveOptionsAction}");
+    expect(actions).toMatch(/async function receiveOptionsAction\(loadId: string\)[\s\S]*?requireCan\("dispatch"\);\s*const pay = seesPay\(me\);\s*return \{ \.\.\.\(await receiveOptions\(loadId, \{ seesPay: pay \}\)\), payHidden: !pay \};/);
+    const relayForms = src("src/components/desk/relay-forms.tsx");
+    expect(relayForms).toContain("payHidden={payHidden}");
+    expect(relayForms).toContain("payHidden={choices.payHidden}");
   });
 
   it("the drawer's driver sheet shows what the phone gets as rows, never the raw payload, and the take-back fold opens only on an action it holds (loads review 2026-12-05, L10/L13)", () => {

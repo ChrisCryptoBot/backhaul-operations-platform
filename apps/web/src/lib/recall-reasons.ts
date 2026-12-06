@@ -16,16 +16,21 @@ export const RECALL_LABELS: Record<RecallCode, string> = {
 
 /**
  * The codes a dispatcher can pick on a clean recall (the trip has not started). SCHEDULED_RELAY is defined but reserved: a relay is a handoff, which arrives with legs (phase 2),
- * so it is not offered as a reason to just take the driver off.
+ * so it is not offered as a reason to just take the driver off. DRIVER_NO_SHOW is offered now that migration 20270115000000_recall_driver_no_show is on production.
  */
-// DRIVER_NO_SHOW is known (a recall made with it reads right) but not offered until migration 20270115000000_recall_driver_no_show widens the database's reason check: offered
-// before that, a recall with it would be refused by the database. Add it to this list once the migration is applied.
-export const RECALL_OFFERED: readonly RecallCode[] = ["ASSIGNED_IN_ERROR", "HOS_TIMEOUT", "MECHANICAL_BREAKDOWN", "DRIVER_UNRESPONSIVE"];
+export const RECALL_OFFERED: readonly RecallCode[] = ["ASSIGNED_IN_ERROR", "HOS_TIMEOUT", "MECHANICAL_BREAKDOWN", "DRIVER_UNRESPONSIVE", "DRIVER_NO_SHOW"];
 
 export const isRecallCode = (v: unknown): v is RecallCode => typeof v === "string" && (RECALL_CODES as readonly string[]).includes(v);
 
 /** A code that can be used for a clean recall today: one of the offered ones. */
 export const isOfferedRecallCode = (v: unknown): v is RecallCode => isRecallCode(v) && RECALL_OFFERED.includes(v);
+
+/** Why a known recall code cannot be picked for a clean recall, or null when it is offered. */
+export function recallCodeRefusal(code: RecallCode, offered: readonly RecallCode[] = RECALL_OFFERED): string | null {
+  if (offered.includes(code)) return null;
+  if (code === "SCHEDULED_RELAY") return "A scheduled relay is handled in the Relay section once on the road, not as a recall.";
+  return `${RECALL_LABELS[code]} cannot be picked as a recall reason yet.`;
+}
 
 /** The longest note kept with a recall. */
 export const RECALL_NOTE_MAX = 300;

@@ -10,6 +10,7 @@ import { syncDriverReceipts } from "@/server/bridge/receipts";
 import { syncStatementQuestions } from "@/server/bridge/statement-questions";
 import { supabaseTransport } from "@/server/bridge/transport";
 import { fleetsWithLinksToPull, pullDriverLinks } from "@/server/bridge/links";
+import { purgeDeliveredOutbox } from "@/server/bridge/outbox-purge";
 
 /**
  * The driver link's heartbeat: deliver what is waiting for the drivers' phones and read what the phones have written. Called on a schedule (every minute) by whatever runs the desk's cron, with the
@@ -58,49 +59,72 @@ async function run(given: string) {
     }
   }
   const fleets = await prisma.workspace.findMany({ where: { bridgeOrgId: { not: null } }, select: { id: true } });
-  const out = { fleets: fleets.length, delivered: 0, failed: 0, retrying: 0, read: 0, applied: 0, flagged: 0, stopEvents: 0, messages: 0, purged: 0, clocks: 0, documents: 0, pay: 0, receipts: 0, questions: 0, ...links };
-  for (const f of fleets) {
-    // One fleet failing (the link down, a bad row) never stops the others.
+  const out = { fleets: fleets.length, delivered: 0, failed: 0, retrying: 0, read: 0, applied: 0, flagged: 0, stopEvents: 0, messages: 0, purged: 0, outboxCleared: 0, clocks: 0, documents: 0, pay: 0, receipts: 0, questions: 0, ...links };
+  // One step failing (the link down for one call, a bad row) never stops the fleet's other steps, nor the other fleets (DQ review m3): each counts as one retry, and runs again next minute.
+  const step = async (fn: () => Promise<void>) => {
     try {
-      const sent = await flushBridgeOutbox(transport, { workspaceId: f.id });
-      const got = await pullBridgeResponses(transport, { workspaceId: f.id });
-      out.delivered += sent.delivered;
-      out.failed += sent.failed;
-      out.retrying += sent.retrying;
-      out.read += got.read;
-      out.applied += got.applied;
-      out.flagged += got.flagged;
-      // Sync plan Step 2: what the driver recorded at each stop, and check calls. After the answers, so a stop event lands on a load the desk already has on the road.
-      const stopped = await pullStopEvents(transport, { workspaceId: f.id });
-      out.stopEvents += stopped.applied + stopped.checkCalls;
-      out.flagged += stopped.flagged;
-      // Phase 2 step 3: what drivers wrote, and read marks both ways.
-      const said = await pullDriverMessages(transport, { workspaceId: f.id });
-      out.messages += said.taken;
-      // Retention: messages read more than a day ago leave the bridge (the desk keeps the record). After the pull, so the last read marks are in.
-      const purged = await purgeDriverMessages(transport, { workspaceId: f.id });
-      out.purged += purged.removed;
-      // Phase 2 step 4: the HOS read mirror, written only when a driver's clocks changed since the last run.
-      const mirrored = await mirrorDriverStatus(transport, { workspaceId: f.id });
-      out.clocks += mirrored.written;
-      // Sync plan Step 4: the files on a load that its driver may see, sent and taken back as the desk stands now.
-      const filed = await mirrorLoadDocuments(transport, { workspaceId: f.id });
-      out.documents += filed.sent + filed.removed;
-      out.retrying += filed.failed;
-      // Sync plan Step 5a: each linked driver's own statements and balances.
-      const paid = await mirrorDriverPay(transport, { workspaceId: f.id });
-      out.pay += paid.statements + paid.removed + paid.balances;
-      out.retrying += paid.failed;
-      // Sync plan Step 5b: receipts in, and where each stands back out.
-      const slips = await syncDriverReceipts(transport, { workspaceId: f.id });
-      out.receipts += slips.taken + slips.told;
-      out.retrying += slips.waiting;
-      // Settlements plan Phase 6: drivers' questions about their statement lines in, and the answers back out.
-      const asked = await syncStatementQuestions(transport, { workspaceId: f.id });
-      out.questions += asked.taken + asked.answered;
+      await fn();
     } catch {
       out.retrying += 1;
     }
+  };
+  for (const f of fleets) {
+    const ws = { workspaceId: f.id };
+    await step(async () => {
+      const sent = await flushBridgeOutbox(transport, ws);
+      out.delivered += sent.delivered;
+      out.failed += sent.failed;
+      out.retrying += sent.retrying;
+    });
+    await step(async () => {
+      const got = await pullBridgeResponses(transport, ws);
+      out.read += got.read;
+      out.applied += got.applied;
+      out.flagged += got.flagged;
+    });
+    // Sync plan Step 2: what the driver recorded at each stop, and check calls. After the answers, so a stop event lands on a load the desk already has on the road.
+    await step(async () => {
+      const stopped = await pullStopEvents(transport, ws);
+      out.stopEvents += stopped.applied + stopped.checkCalls;
+      out.flagged += stopped.flagged;
+    });
+    // Phase 2 step 3: what drivers wrote, and read marks both ways. Then retention: messages read more than a day ago leave the bridge (the desk keeps the record), after the pull so the
+    // last read marks are in.
+    await step(async () => {
+      out.messages += (await pullDriverMessages(transport, ws)).taken;
+      out.purged += (await purgeDriverMessages(transport, ws)).removed;
+    });
+    // Phase 2 step 4: the HOS read mirror, written only when a driver's clocks changed since the last run.
+    await step(async () => {
+      out.clocks += (await mirrorDriverStatus(transport, ws)).written;
+    });
+    // Sync plan Step 4: the files on a load that its driver may see, sent and taken back as the desk stands now.
+    await step(async () => {
+      const filed = await mirrorLoadDocuments(transport, ws);
+      out.documents += filed.sent + filed.removed;
+      out.retrying += filed.failed;
+    });
+    // Sync plan Step 5a: each linked driver's own statements and balances.
+    await step(async () => {
+      const paid = await mirrorDriverPay(transport, ws);
+      out.pay += paid.statements + paid.removed + paid.balances;
+      out.retrying += paid.failed;
+    });
+    // Sync plan Step 5b: receipts in, and where each stands back out.
+    await step(async () => {
+      const slips = await syncDriverReceipts(transport, ws);
+      out.receipts += slips.taken + slips.told;
+      out.retrying += slips.waiting;
+    });
+    // Settlements plan Phase 6: drivers' questions about their statement lines in, and the answers back out.
+    await step(async () => {
+      const asked = await syncStatementQuestions(transport, ws);
+      out.questions += asked.taken + asked.answered;
+    });
+    // DQ review m4: what was delivered to the phones more than 30 days ago leaves the outbox (failed rows, an open load's cancel and an unconfirmed message stay; outbox-purge.ts).
+    await step(async () => {
+      out.outboxCleared += (await purgeDeliveredOutbox(ws)).removed;
+    });
   }
   return NextResponse.json({ ok: true, ...out });
 }

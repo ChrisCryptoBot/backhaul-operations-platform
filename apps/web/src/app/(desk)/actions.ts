@@ -19,7 +19,7 @@ import { assignDriver, dispatchLoad, DispatchError, driverSummaryFor, recordDriv
 import { offerText } from "@/lib/offer-text";
 import { isRecallCode } from "@/lib/recall-reasons";
 import { reasonsFrom, type Reasons } from "@/lib/assign-reasons";
-import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, receiveHandoff, recordDrop } from "@/server/tl/relay";
+import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, receiveHandoff, receiveOptions, recordDrop } from "@/server/tl/relay";
 import type { DropInput, MilesSource } from "@/lib/relay";
 import { retryBridgeDelivery } from "@/server/bridge/retry";
 import { endDriverLinkFromDesk, issueDriverInvite, pullDriverLinks } from "@/server/bridge/links";
@@ -60,7 +60,7 @@ import type { LoadEditValues } from "@/lib/load-edit";
 import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
 import { acceptMeasuredMiles, saveLoadDetails, type EditResult } from "@/server/tl/edit";
-import { assignFromQueue, assignOptions, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
+import { assignFromQueue, assignOptions, payWithoutSeeing, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
 import { can, canAny } from "@/lib/roles";
 import type { Identity } from "@/server/tl/identity";
 
@@ -86,7 +86,7 @@ import { importEldFleet, type ImportEldResult } from "@/server/partners/eld-impo
 import { adjustTrailerDwell, clearTrailerDwell, waiveTrailerDwell, type DwellInput, type DwellResult } from "@/server/tl/dwell";
 import { logCheckCall, removeCheckCall, type CheckCallInput, type CheckCallResult } from "@/server/tl/check-calls";
 import { refreshLoadPaths } from "@/server/tl/refresh-loads";
-import { readDecimal } from "@/lib/numbers";
+import { parsePayRate, readDecimal, readWhole } from "@/lib/numbers";
 import { createLoadClaim, markClaimStatusLetter, removeLoadClaim, updateLoadClaim, type ClaimResult } from "@/server/tl/claims";
 import type { ClaimCreateInput, ClaimUpdateInput } from "@/lib/claims";
 import { addRegion, archiveRegion, renameRegion, setMemberScope, setTerminalRegion, type MemberScopeInput, type RegionResult } from "@/server/tl/regions";
@@ -176,23 +176,35 @@ export async function assignAction(formData: FormData) {
   const loadId = String(formData.get("loadId"));
   await attempt(loadId, async () => {
     const driverId = String(formData.get("driverId"));
-    let kind = String(formData.get("payKind"));
-    let rate = Number(formData.get("rate"));
-    // Someone who may not see driver pay does not set it: the driver's usual pay is saved, whatever the form sent.
-    if (!seesPay(me)) {
-      const usual = await usualPayOf(driverId);
+    let kind = String(formData.get("payKind") ?? "");
+    let rawRate = String(formData.get("rate") ?? "");
+    // Someone who may not see driver pay does not set it: the pay already on the load for this driver, else their usual pay, whatever the form sent (DQ review M2).
+    const sees = seesPay(me);
+    if (!sees) {
+      const usual = await payWithoutSeeing(loadId, driverId);
       if (usual.kind === "missing") throw new DispatchError("no_default_pay", usual.error);
-      if (usual.kind === "pay") {
-        kind = usual.payKind;
-        rate = Number(usual.rate);
-      }
+      if (usual.kind === "none") throw new DispatchError("driver_not_found", "That driver is not available.");
+      kind = usual.payKind;
+      rawRate = usual.rate;
     }
+    const rate = parsePayRate(rawRate);
+    if (rate == null) throw new DispatchError("bad_pay", "Type the pay rate, above zero.");
+    const rawVer = readWhole(String(formData.get("expectedVersion") ?? ""));
+    const expected = formData.has("expectedPresent")
+      ? {
+          assignmentVersion: rawVer != null && Number.isFinite(rawVer) ? rawVer : null,
+          driverId: String(formData.get("expectedDriverId") ?? "") || null,
+          status: String(formData.get("expectedStatus") ?? "") || null
+        }
+      : null;
     await assignDriver({
       loadId,
       driverId,
       pay: { kind: kind as PayKind, rate },
       // One box per condition (src/lib/assign-reasons.ts): a reason typed for one never covers another.
-      reasons: reasonsFrom((k) => formData.get(k))
+      reasons: reasonsFrom((k) => formData.get(k)),
+      expected,
+      seesPay: sees
     });
     pushSoon(loadId);
     return "Driver assigned. Send it when you are ready.";
@@ -208,8 +220,19 @@ export async function assignOptionsAction(loadId: string): Promise<AssignOptions
   return assignOptions(loadId, undefined, { seesPay: seesPay(me) });
 }
 
+/**
+ * The Receive form's lists for one load waiting in a yard on the Dispatch queue, read when the dispatcher opens Receive and not for every handoff on every refresh (DQ review M4).
+ * Whether pay is shown and which terminals count are decided here from the signed-in person, never taken from the page.
+ */
+export async function receiveOptionsAction(loadId: string): Promise<ReceiveChoices> {
+  const me = await requireCan("dispatch");
+  const pay = seesPay(me);
+  return { ...(await receiveOptions(loadId, { seesPay: pay })), payHidden: !pay };
+}
+export type ReceiveChoices = Awaited<ReturnType<typeof receiveOptions>> & { payHidden: boolean };
+
 /** Assign from the queue or the planner. Answers in place (no redirect), and everything that shows a load looks again. */
-export async function assignFromQueueAction(input: { loadId: string; driverId: string; payKind: string; rate: string; reasons?: Reasons; expected?: { assignmentVersion: number | null; driverId: string | null } | null }): Promise<AssignOutcome> {
+export async function assignFromQueueAction(input: { loadId: string; driverId: string; payKind: string; rate: string; reasons?: Reasons; expected?: { assignmentVersion: number | null; driverId: string | null; status?: string | null } | null }): Promise<AssignOutcome> {
   const me = await requireCan("dispatch");
   const out = await assignFromQueue(input, { usualPayOnly: !seesPay(me) });
   if (out.ok) {
@@ -432,6 +455,8 @@ export async function respondAction(formData: FormData) {
     // A no is kept with its reason: the next dispatcher to look at the load needs to know why.
     if (response === "declined" && note.length < 3) throw new DispatchError("reason_required", "Say why the driver declined. It is kept with the answer.");
     await recordDriverResponse(loadId, response, new Date(), note || undefined);
+    // A no closes the offer on a linked driver's phone: sent now, not at the schedule's next run.
+    pushSoon(loadId);
     return response === "accepted" ? "Driver accepted." : "Driver declined. Pick another driver.";
   });
 }
@@ -466,7 +491,7 @@ export type AssignSendOutcome = AssignOutcome | { ok: true; sent: boolean; messa
  * Assign and send in one press (the Assign window's main button). The assignment is saved first, with every check `assignDriver` makes; then it is sent when nothing is missing. A load that
  * lacks something stays assigned and ready, and the window offers "Send anyway", which sends what was saved (sendInlineAction) and never assigns again.
  */
-export async function assignAndSendAction(input: { loadId: string; driverId: string; payKind: string; rate: string; reasons?: Reasons; expected?: { assignmentVersion: number | null; driverId: string | null } | null }): Promise<AssignSendOutcome> {
+export async function assignAndSendAction(input: { loadId: string; driverId: string; payKind: string; rate: string; reasons?: Reasons; expected?: { assignmentVersion: number | null; driverId: string | null; status?: string | null } | null }): Promise<AssignSendOutcome> {
   const me = await requireCan("dispatch");
   const out = await assignFromQueue(input, { usualPayOnly: !seesPay(me) });
   if (!out.ok) return out;
@@ -497,6 +522,7 @@ export async function respondInlineAction(loadId: string, response: string, note
   if (response === "declined" && why.length < 3) return { ok: false, error: "Say why the driver declined. It is kept with the answer." };
   return tryInline(async () => {
     await recordDriverResponse(loadId, response, new Date(), why || undefined);
+    pushSoon(loadId);
     return response === "accepted" ? "Recorded: the driver accepted." : "Recorded: the driver declined. Pick another driver.";
   });
 }
@@ -2217,14 +2243,14 @@ export async function sendMessageAction(input: { driverId: string; body: string;
 export async function pullAnswersNowAction(): Promise<LivePullResult> {
   await requireCan("dispatch");
   const t = linkTransport();
-  if (!t) return { pulled: false, changed: false };
+  if (!t) return { pulled: false, changed: false, answers: 0 };
   try {
     const out = await pullAnswersNow(t);
     if (out.changed) refreshLoads();
     return out;
   } catch {
     // The link being down never breaks the queue: the schedule keeps trying.
-    return { pulled: false, changed: false };
+    return { pulled: false, changed: false, answers: 0 };
   }
 }
 

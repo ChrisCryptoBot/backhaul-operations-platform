@@ -55,6 +55,8 @@ export type Suggestion = {
   hosNote?: string | null;
   /** A caution about the truck they bring (a box truck on a trailer load, oversize, hazmat). */
   truckNote?: string | null;
+  /** A caution that a stop of this load falls outside the driver's shift; never a blocker. */
+  shiftNote?: string | null;
 };
 
 type RankLoad = Prisma.LoadGetPayload<{ include: typeof loadInclude }>;
@@ -109,7 +111,8 @@ export async function rankDrivers(load: RankLoad, workspaceId: string, terminal:
     const truckStop = brings ? (bringsFit?.blocker ? `${truckName} cannot take it: ${bringsFit.blocker}` : bringsBusy !== undefined ? `${truckName} is on ${bringsBusy ?? "another load"}` : null) : null;
     const truckNote = truckStop ?? bodyNote ?? bringsFit?.warnings[0] ?? null;
     const thisLoad = thisLoadOf.get(d.id) ?? null;
-    options.push({ id: d.id, name: d.name, code: d.code, home: d.terminal, blocker, busy, shiftNote: flag ? flagWords(flag, tz) : null, payKind, payRate, hosNote: hos.note, hosState: hos.state, truckNote, thisLoad });
+    const shiftNote = flag ? flagWords(flag, tz) : null;
+    options.push({ id: d.id, name: d.name, code: d.code, home: d.terminal, blocker, busy, shiftNote, payKind, payRate, hosNote: hos.note, hosState: hos.state, truckNote, thisLoad });
     if (blocker || busy || truckStop || thisLoad || hos.state === "short") continue;
 
     const truck = load.vehicle ?? d.assignedVehicle;
@@ -120,7 +123,7 @@ export async function rankDrivers(load: RankLoad, workspaceId: string, terminal:
       const margin = e.result.verdictMarginPerMi;
       leftOver = margin == null ? null : margin * e.totalMiles;
     }
-    fits.push({ driverId: d.id, name: d.name, leftOver, payKind, payRate, truckName: truck?.name ?? null, onLoadsTruck: load.vehicleId != null && d.assignedVehicleId === load.vehicleId, hosNote: hos.note, truckNote });
+    fits.push({ driverId: d.id, name: d.name, leftOver, payKind, payRate, truckName: truck?.name ?? null, onLoadsTruck: load.vehicleId != null && d.assignedVehicleId === load.vehicleId, hosNote: hos.note, truckNote, shiftNote });
     hosRankOf.set(d.id, HOS_RANK[hos.state]);
   }
 

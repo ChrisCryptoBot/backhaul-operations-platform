@@ -21,7 +21,7 @@ import { readRadarParams } from "@/lib/radar-points";
 import { getRadarData } from "@/server/tl/radar";
 import { unitsNear } from "@/server/tl/radar-near";
 import { radarList, radarPoints } from "@/server/tl/radar-query";
-import { agingFor, countInvoices, listBoardRows, listInvoiceRows } from "@/server/tl/queries";
+import { agingFor, countInvoices, listBoardRows, listInvoiceRows, readBoardLoads } from "@/server/tl/queries";
 import { fitQuote } from "@/server/tl/quote";
 import { kpiChoices } from "@/server/tl/kpi-choices";
 import { previewLoadImport } from "@/server/tl/load-import";
@@ -130,7 +130,9 @@ describe.runIf(run)("the desk at the size of a big fleet", () => {
   test("Dispatch queue: everything the page reads, at once, as the page reads it", async () => {
     const page = async () => {
       const ws = currentWorkspaceId();
-      const [rows, , waiting] = await Promise.all([listBoardRows(ws, "open", null), getAlerts(new Date(), ws, "shell"), openHandoffs(ws, null), linkStall(ws)]);
+      // The open loads once, for the board and the alerts both (DQ review M6); the Receive lists are read only when Receive is pressed (M4). At 2,000 open loads: tests/perf/dispatch-queue.perf.test.ts.
+      const open = readBoardLoads(ws, "open", null);
+      const [rows, , waiting] = await Promise.all([listBoardRows(ws, "open", null, open), getAlerts(new Date(), ws, "shell", undefined, null, open), openHandoffs(ws, null), linkStall(ws)]);
       await recalledLoads(rows.map((r) => r.id), ws);
       return waiting;
     };

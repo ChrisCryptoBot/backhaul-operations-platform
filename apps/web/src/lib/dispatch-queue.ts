@@ -44,3 +44,14 @@ export function declineNoteOf(driverResponse: unknown): string | null {
   const r = driverResponse as { response?: unknown; note?: unknown };
   return r.response === "declined" && typeof r.note === "string" && r.note.trim() !== "" ? r.note.trim() : null;
 }
+
+/**
+ * The verdict signal on a row with no alert: how far the rate is from the truck's cost floor, a mile. The gap is margin, so only someone who may see it (billing_details) gets the figure;
+ * anyone else gets the same tone in words (Chris, 2026-12-05, DQ review m10). Null when the load covers its cost or nothing is known. Pure.
+ */
+export function floorSignal(i: { perMile: number | null; floorPerMile: number | null; verdict: string | null }, seesMargin: boolean): { level: "block" | "warn"; text: string } | null {
+  if (i.perMile == null || i.floorPerMile == null || !i.verdict || i.verdict === "accept") return null;
+  const gap = i.perMile - i.floorPerMile;
+  if (gap < 0) return { level: "block", text: seesMargin ? `$${Math.abs(gap).toFixed(2)}/mi below floor` : "Below floor" };
+  return { level: "warn", text: seesMargin ? `+$${gap.toFixed(2)}/mi vs floor` : "Close to floor" };
+}

@@ -102,9 +102,20 @@ describe.skipIf(!run)("recall and the holder trail", () => {
   test("the scheduled relay is a handoff, not a recall, and an unknown code is refused; nothing is taken off", async () => {
     const l = await makeLoad("RC-4");
     await sendIt(l.id);
-    await expect(unassignLoad(l.id, null, undefined, undefined, undefined, "SCHEDULED_RELAY")).rejects.toMatchObject({ code: "bad_reason" });
+    await expect(unassignLoad(l.id, null, undefined, undefined, undefined, "SCHEDULED_RELAY")).rejects.toMatchObject({ code: "bad_reason", message: expect.stringContaining("scheduled relay") });
     await expect(unassignLoad(l.id, null, undefined, undefined, undefined, "WHATEVER" as never)).rejects.toMatchObject({ code: "bad_reason" });
     expect(await prisma.assignment.count({ where: { loadId: l.id } })).toBe(1);
+  });
+
+  test("DRIVER_NO_SHOW is offered on a clean recall and keeps its code on the holder trail and audit", async () => {
+    const l = await makeLoad("RC-9");
+    await sendIt(l.id);
+    await unassignLoad(l.id, "never reached yard", undefined, undefined, undefined, "DRIVER_NO_SHOW");
+    const trail = await holderTrail(l.id);
+    expect(trail.map((e) => e.kind)).toEqual(["assigned", "sent", "recalled"]);
+    expect(trail[2]).toMatchObject({ reasonCode: "DRIVER_NO_SHOW", reasonNote: "never reached yard" });
+    const audit = (await listLoadAudit(l.id)).find((e) => e.action === "unassigned")!;
+    expect(audit.reason).toBe("Driver no-show / quit: never reached yard");
   });
 
   test("a load on the road is not recalled here, with or without a code", async () => {

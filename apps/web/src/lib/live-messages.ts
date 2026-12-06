@@ -9,7 +9,13 @@ export const LIVE_POLL_MS = 10_000;
 export const LIVE_PULL_MIN_MS = 8_000;
 export const LIVE_REFRESH_MS = 30_000;
 
-export type LivePullResult = { pulled: boolean; changed: boolean };
+export type LivePullResult = { pulled: boolean; changed: boolean; answers?: number };
+
+/** Polite live-region text for the Dispatch queue when a refresh brought in driver answers; null when none arrived. */
+export function answersNotice(count: number | undefined): string | null {
+  if (!count || count <= 0) return null;
+  return count === 1 ? "Updated: 1 answer came in" : `Updated: ${count} answers came in`;
+}
 
 /** Whether a fleet may be pulled now, given when it last was (null: never). */
 export function pullDue(lastAt: number | null, now: number, minMs = LIVE_PULL_MIN_MS): boolean {

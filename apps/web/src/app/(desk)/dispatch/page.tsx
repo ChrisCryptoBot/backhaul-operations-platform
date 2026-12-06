@@ -1,6 +1,6 @@
 import Link from "next/link";
 import React from "react";
-import { listBoardRows, type BoardRow } from "@/server/tl/queries";
+import { listBoardRows, readBoardLoads, type BoardRow } from "@/server/tl/queries";
 import { currentTerminal } from "@/server/tl/terminal";
 import { getAlerts } from "@/server/tl/alerts";
 import { currentWorkspaceId } from "@/server/tl/workspace";
@@ -11,24 +11,22 @@ import { AssignButton } from "@/components/desk/assign-modal";
 import { SendButton } from "@/components/desk/send-button";
 import { AnswerForDriver, RetryDelivery } from "@/components/desk/answer-for-driver";
 import { RecallForm } from "@/components/desk/recall-form";
-import { DiscrepancyForm, ReceiveForm } from "@/components/desk/relay-forms";
+import { DiscrepancyForm, ReceiveOnOpen } from "@/components/desk/relay-forms";
 import { EmptyState } from "@/components/desk/kit/states";
 import { dockTime, miles, shortDate, stopTime, usd } from "@/lib/desk-format";
 import { ageWords } from "@/lib/telematics";
 import { recalledLoads, type RecalledLoad } from "@/server/tl/assignment-events";
 import { RECALL_LABELS, recallDeliveryText } from "@/lib/recall-reasons";
-import { openHandoffs, receiveOptions, type OpenHandoff } from "@/server/tl/relay";
+import { openHandoffs, type OpenHandoff } from "@/server/tl/relay";
 import { HANDOFF_STATE_LABEL, OUTGOING_NEXT_LABEL, handoffLevel, waitWords, type HandoffState, type OutgoingNext } from "@/lib/relay";
-import { NEEDS_ORDER, QUEUE_CHIP, queueColumnOf, type QueueColumn } from "@/lib/dispatch-queue";
-import { recallAction, receiveRelayAction, discrepancyRelayAction } from "@/app/(desk)/actions";
-import { rateConTotal } from "@/lib/pay";
+import { NEEDS_ORDER, QUEUE_CHIP, floorSignal, queueColumnOf, type QueueColumn } from "@/lib/dispatch-queue";
+import { recallAction, receiveRelayAction, receiveOptionsAction, discrepancyRelayAction } from "@/app/(desk)/actions";
 import { LiveRefresh } from "@/components/desk/live-refresh";
 import { linkStall } from "@/server/bridge/health";
 import { LiveForm } from "@/components/desk/live-form";
 import { filterParams, isFiltered, passes, readQueueFilter } from "@/lib/dispatch-filter";
 import { workspaceTimezone } from "@/server/tl/zone";
 import { dateKeyOf } from "@/lib/shifts";
-import { num } from "@/server/tl/convert";
 
 export const metadata = { title: "Dispatch queue · TrueLane" };
 
@@ -36,20 +34,14 @@ export const metadata = { title: "Dispatch queue · TrueLane" };
  * One signal per load: the most serious thing the alert rules say about it, else the verdict when it is not a plain "covers your cost", else
  * nothing. A load that is fine does not need a word.
  */
-function Signal({ r, alerts }: { r: BoardRow; alerts: Alert[] | undefined }) {
+function Signal({ r, alerts, seesPay }: { r: BoardRow; alerts: Alert[] | undefined; seesPay: boolean }) {
   const level = topLevel(alerts);
   const worst = level && level !== "info" ? alerts!.find((a) => a.level === level) : null;
   if (worst) return <span className={`dq-sig ${worst.level}`}>{worst.message}</span>;
   if (r.verdict === "needs_fuel") return <span className="dq-sig warn">Needs fuel price</span>;
-  if (r.perMile != null && r.floorPerMile != null && r.verdict && r.verdict !== "accept") {
-    const gap = r.perMile - r.floorPerMile;
-    return (
-      <span className={`dq-sig ${gap < 0 ? "block" : "warn"}`}>
-        {gap < 0 ? `$${Math.abs(gap).toFixed(2)}/mi below floor` : `+$${gap.toFixed(2)}/mi vs floor`}
-      </span>
-    );
-  }
-  return null;
+  // The gap to the floor is margin: the figure only with billing_details (lib/dispatch-queue.ts floorSignal).
+  const floor = floorSignal(r, seesPay);
+  return floor ? <span className={`dq-sig ${floor.level}`}>{floor.text}</span> : null;
 }
 
 const minutesSince = (d: Date | null | undefined, now: number) => (d ? Math.max(0, (now - d.getTime()) / 60_000) : 0);
@@ -77,7 +69,7 @@ function What({ r }: { r: BoardRow }) {
 }
 
 /** One load in a column: which and for how much, where and when, what it is, the one thing to know, and the next step. The load number opens it; the buttons act without opening it. */
-function Row({ r, col, alerts, may, recall, now }: { r: BoardRow; col: QueueColumn; alerts: Alert[] | undefined; may: boolean; recall?: RecalledLoad; now: number }) {
+function Row({ r, col, alerts, may, seesPay, recall, now }: { r: BoardRow; col: QueueColumn; alerts: Alert[] | undefined; may: boolean; seesPay: boolean; recall?: RecalledLoad; now: number }) {
   const label = r.loadNumber ?? "This load";
   const onRoad = r.status === "in_progress";
   return (
@@ -110,7 +102,7 @@ function Row({ r, col, alerts, may, recall, now }: { r: BoardRow; col: QueueColu
       <div className="dq-foot">
         <span className="dq-who">
           <Chip col={col} r={r} now={now} />
-          <Signal r={r} alerts={alerts} />
+          <Signal r={r} alerts={alerts} seesPay={seesPay} />
         </span>
         {may ? <RowActions r={r} col={col} label={label} /> : <span className="row-go" aria-hidden="true">›</span>}
       </div>
@@ -148,9 +140,8 @@ function RowActions({ r, col, label }: { r: BoardRow; col: QueueColumn; label: s
 }
 
 /** A load a driver dropped at a relay point, waiting in the yard for its next driver: handed over from here, with the same form as on the load. */
-async function HandoffRow({ h, may, seesPay }: { h: OpenHandoff; may: boolean; seesPay: boolean }) {
+function HandoffRow({ h, may }: { h: OpenHandoff; may: boolean }) {
   const level = handoffLevel(h, new Date());
-  const options = may ? await receiveOptions(h.load.id, { seesPay }) : null;
   return (
     <li className="dq-row row-open">
       <div className="dq-top">
@@ -166,17 +157,15 @@ async function HandoffRow({ h, may, seesPay }: { h: OpenHandoff; may: boolean; s
         <span className="dq-who">
           {h.discrepancyFlagged && !h.ackAt ? <span className="dq-sig block">Something was reported wrong</span> : level ? <span className={`dq-sig ${level}`}>{HANDOFF_STATE_LABEL[h.state as HandoffState]}, getting long</span> : <span className="tl-sub">{HANDOFF_STATE_LABEL[h.state as HandoffState]}</span>}
         </span>
-        {options ? (
+        {may ? (
           <span className="dq-acts">
             {h.state === "dropped" ? <DiscrepancyForm action={discrepancyRelayAction} loadId={h.load.id} handoffId={h.id} location={h.locationName ?? "the handoff"} /> : null}
-            <ReceiveForm
+            {/* The drivers and trucks are read when Receive is pressed (DQ review M4), with pay decided on the server. */}
+            <ReceiveOnOpen
+              options={receiveOptionsAction}
               action={receiveRelayAction}
               loadId={h.load.id}
               handoff={{ id: h.id, type: h.type, locationName: h.locationName, tractorOutId: h.tractorOutId, tractorOutName: h.tractorOutName, sealNumber: h.sealNumber }}
-              drivers={options.drivers}
-              trucks={options.trucks}
-              rateConTotal={seesPay ? rateConTotal(num(h.load.quotedRevenue), num(h.load.fuelSurcharge)) : 0}
-              payHidden={!seesPay}
               blockedByDiscrepancy={h.state === "disputed"}
             />
           </span>
@@ -194,10 +183,12 @@ const byMoving = (a: BoardRow, b: BoardRow) => time(a.status === "in_progress" ?
 /** Loads shown in each column at a time; a big fleet has hundreds waiting. "Show more" adds this many (the soonest are first, so what matters is on top). */
 const COLUMN_STEP = 30;
 
-export default async function DispatchPage({ searchParams }: { searchParams?: { needs?: string; sent?: string; road?: string; q?: string; day?: string; state?: string; eq?: string } }) {
+export default async function DispatchPage({ searchParams }: { searchParams?: { needs?: string; sent?: string; road?: string; yard?: string; q?: string; day?: string; state?: string; eq?: string } }) {
   const ws = currentWorkspaceId();
   const terminal = await currentTerminal();
-  const [rows, { alerts, byLoad }, dispatchAccess, quoteAccess, waiting, stall] = await Promise.all([listBoardRows(ws, "open", terminal), getAlerts(new Date(), ws, "shell", undefined, terminal), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws)]);
+  // The open loads are read once for the board and the alerts both (DQ review M6: at 2,000 open loads each read was about a second).
+  const open = readBoardLoads(ws, "open", terminal);
+  const [rows, { alerts, byLoad }, dispatchAccess, quoteAccess, waiting, stall] = await Promise.all([listBoardRows(ws, "open", terminal, open), getAlerts(new Date(), ws, "shell", undefined, terminal, open), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws)]);
   const now = Date.now();
   // The filters live in the address, so they survive a refresh and a trip elsewhere and back. The day is the carrier's.
   const filter = readQueueFilter(searchParams);
@@ -208,8 +199,9 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   const tomorrow = keyOf(now + 86_400_000);
   // A viewer, a driver manager or the accounting office reads this page; the buttons that change a driver are only for someone the server would let do it.
   const mayAssign = dispatchAccess.ok;
-  // Driver pay only for someone who may see it: the handoff's Receive form gets no pay without billing, and the server saves the driver's usual pay.
-  const seesPay = mayAssign && (await checkAccess("billing_details")).ok;
+  // Margin only for someone who may see pay (billing_details), whether or not they may assign (the accounting office reads this page too): the rate against the floor is shown in words
+  // to everyone else. The Receive form asks the server itself.
+  const seesPay = (await checkAccess("billing_details")).ok;
   const inYard = new Set(waiting.map((h) => h.loadId));
   const equipments = [...new Set(rows.map((r) => r.equipment).filter((e): e is string => e != null))].sort();
   const placed = rows.filter((r) => passes(r, filter, now, keyOf, today, tomorrow)).map((r) => ({ r, col: queueColumnOf(r, inYard.has(r.id)) }));
@@ -231,16 +223,17 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   const clashes = blocks.filter((a) => a.code === "DOUBLE_BOOKED" || a.code === "TRUCK_DOUBLE_BOOKED").length;
   const other = blocks.length - unsent - clashes;
   const shownOf = (param: string | undefined) => Math.max(COLUMN_STEP, Math.min(Number.parseInt(param ?? "", 10) || COLUMN_STEP, 5_000));
-  const limits = { needs: shownOf(searchParams?.needs), sent: shownOf(searchParams?.sent), road: shownOf(searchParams?.road) };
+  const limits = { needs: shownOf(searchParams?.needs), sent: shownOf(searchParams?.sent), road: shownOf(searchParams?.road), yard: shownOf(searchParams?.yard) };
   const moreHref = (column: keyof typeof limits) => {
     const u = new URLSearchParams(filterParams(filter));
     for (const [k, v] of Object.entries({ ...limits, [column]: limits[column] + COLUMN_STEP })) if (v > COLUMN_STEP) u.set(k, String(v));
     return `/dispatch?${u.toString()}`;
   };
+  // The yard is in the order the loads were left there, so its first rows are the ones waiting longest.
   const More = ({ column, total }: { column: keyof typeof limits; total: number }) =>
     total > limits[column] ? (
       <p className="tl-note u-mt10">
-        The soonest {limits[column]} of {total}. <Link href={moreHref(column)} scroll={false}>Show {Math.min(COLUMN_STEP, total - limits[column])} more</Link>
+        The {column === "yard" ? "longest waiting" : "soonest"} {limits[column]} of {total}. <Link href={moreHref(column)} scroll={false}>Show {Math.min(COLUMN_STEP, total - limits[column])} more</Link>
       </p>
     ) : null;
   const counts = { declined: needs.filter((p) => p.col === "declined").length, ready: needs.filter((p) => p.col === "ready_to_send").length };
@@ -280,10 +273,11 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
       {waiting.length > 0 ? (
         <Card title={`Awaiting handoff · ${waiting.length}`} className="tl-card">
           <ul className="dq">
-            {waiting.map((h) => (
-              <HandoffRow key={h.id} h={h} may={mayAssign} seesPay={seesPay} />
+            {waiting.slice(0, limits.yard).map((h) => (
+              <HandoffRow key={h.id} h={h} may={mayAssign} />
             ))}
           </ul>
+          <More column="yard" total={waiting.length} />
         </Card>
       ) : null}
 
@@ -320,7 +314,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {needs.slice(0, limits.needs).map((p) => (
-                <Row key={p.r.id} r={p.r} col={p.col!} alerts={byLoad.get(p.r.id)} may={mayAssign} recall={recalls.get(p.r.id)} now={now} />
+                <Row key={p.r.id} r={p.r} col={p.col!} alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} recall={recalls.get(p.r.id)} now={now} />
               ))}
             </ul>
           )}
@@ -332,7 +326,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {sent.slice(0, limits.sent).map((p) => (
-                <Row key={p.r.id} r={p.r} col="sent" alerts={byLoad.get(p.r.id)} may={mayAssign} now={now} />
+                <Row key={p.r.id} r={p.r} col="sent" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} />
               ))}
             </ul>
           )}
@@ -344,7 +338,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {road.slice(0, limits.road).map((p) => (
-                <Row key={p.r.id} r={p.r} col="moving" alerts={byLoad.get(p.r.id)} may={mayAssign} now={now} />
+                <Row key={p.r.id} r={p.r} col="moving" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} />
               ))}
             </ul>
           )}

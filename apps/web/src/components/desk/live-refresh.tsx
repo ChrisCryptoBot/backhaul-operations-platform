@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import React from "react";
 import { pullAnswersNowAction } from "@/app/(desk)/actions";
+import { answersNotice } from "@/lib/live-messages";
 
 /** How often an open queue looks again. */
 export const LIVE_EVERY_MS = 30_000;
@@ -13,6 +14,7 @@ export const LIVE_EVERY_MS = 30_000;
  */
 export function LiveRefresh({ pull }: { pull: boolean }) {
   const router = useRouter();
+  const [notice, setNotice] = React.useState("");
   React.useEffect(() => {
     let stopped = false;
     const busy = () => document.querySelector("dialog[open], [role=dialog]") != null || (document.activeElement != null && document.activeElement.matches("input, textarea, select"));
@@ -21,7 +23,10 @@ export function LiveRefresh({ pull }: { pull: boolean }) {
       if (stopped || document.hidden || busy()) return;
       const out = pull ? await pullAnswersNowAction().catch(() => null) : null;
       if (first && !out?.changed) return;
-      if (!stopped && !busy()) router.refresh();
+      if (!stopped && !busy()) {
+        setNotice(answersNotice(out?.answers) ?? "");
+        router.refresh();
+      }
     };
     void tick(true);
     const timer = window.setInterval(() => void tick(), LIVE_EVERY_MS);
@@ -35,5 +40,9 @@ export function LiveRefresh({ pull }: { pull: boolean }) {
       document.removeEventListener("visibilitychange", back);
     };
   }, [pull, router]);
-  return null;
+  return (
+    <span className="db-sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {notice}
+    </span>
+  );
 }

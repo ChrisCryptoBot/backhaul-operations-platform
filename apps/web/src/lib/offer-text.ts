@@ -24,7 +24,7 @@ const when = (s: { window_earliest?: string; window_latest?: string }, tz?: stri
   return a && b && a !== b ? `${a} to ${b}` : (a ?? b);
 };
 
-/** `withPay` false: for someone who may not see driver pay (billing_details), the pay line says it is their usual pay without the figure. */
+/** `withPay` false: for someone who may not see driver pay (billing_details), the pay line has no figure; it does not say "usual" either, as billing may have set this load's own (DQ review m15). */
 export function offerText(o: OfferSummary, tz?: string, withPay = true): string {
   const lines: string[] = [];
   lines.push(`Load ${o.reference.load_number ?? ""}`.trim() + (o.dispatcher ? `, from ${o.dispatcher.name}` : ""));
@@ -41,7 +41,7 @@ export function offerText(o: OfferSummary, tz?: string, withPay = true): string 
   });
   const what = [o.equipment.trailer_type ? o.equipment.trailer_type.replace(/_/g, " ") : null, o.weight_lbs ? `${o.weight_lbs.toLocaleString("en-US")} lb` : null, o.miles ? `${o.miles.loaded.toLocaleString("en-US")} loaded mi` : null].filter(Boolean);
   if (what.length > 0) lines.push(what.join(" · "));
-  lines.push(withPay ? `Your pay: ${payLabel(o.driver_pay.kind, o.driver_pay.rate)}${o.driver_pay.kind === "flat" ? "" : `, about ${usd(o.driver_pay.estimate, 2)}`}` : "Your pay: your usual pay.");
+  lines.push(withPay ? `Your pay: ${payLabel(o.driver_pay.kind, o.driver_pay.rate)}${o.driver_pay.kind === "flat" ? "" : `, about ${usd(o.driver_pay.estimate, 2)}`}` : "Your pay: as agreed for this load.");
   lines.push("Reply yes to take it, or no and why.");
   return lines.join("\n");
 }

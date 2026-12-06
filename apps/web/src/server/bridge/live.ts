@@ -34,11 +34,12 @@ export async function pullAnswersNow(transport: BridgeTransport, opts: { workspa
   const workspaceId = opts.workspaceId ?? currentWorkspaceId();
   const now = opts.now ?? new Date();
   const last = lastAnswers.get(workspaceId) ?? null;
-  if (last != null && now.getTime() - last < ANSWERS_EVERY_MS) return { pulled: false, changed: false };
+  if (last != null && now.getTime() - last < ANSWERS_EVERY_MS) return { pulled: false, changed: false, answers: 0 };
   lastAnswers.set(workspaceId, now.getTime());
   const sent = await flushBridgeOutbox(transport, { workspaceId, now });
   const got = await pullBridgeResponses(transport, { workspaceId, now });
-  return { pulled: true, changed: sent.delivered + got.applied + got.flagged > 0 };
+  const answers = got.applied + got.flagged;
+  return { pulled: true, changed: sent.delivered + answers > 0, answers };
 }
 
 /** Test-only: forget the throttle. */
