@@ -6,6 +6,7 @@ import { recordAudit } from "./audit";
 import { lockWorkspace } from "./plan";
 import { allowedFor } from "./scope";
 import { inTerminal } from "./terminal-sql";
+import { findCustomerByName } from "./customers";
 import { findTwinLoad, duplicateMessage } from "./twins";
 import { currentWorkspaceId } from "./workspace";
 
@@ -25,15 +26,22 @@ export async function saveBillingDetails(loadId: string, values: BillingDetailsV
     await lockWorkspace(tx, workspaceId);
     const load = await tx.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, status: { not: "quote" }, ...inTerminal(scope) } });
     if (!load) return { ok: false, error: "That load does not exist." };
+    // The customer's record, when there is one: the load takes its spelling and its link. A load moved to another name never keeps the old
+    // customer's link (a later rename of that customer would carry the load with it).
+    // The same name with no link yet takes the link and keeps its spelling (an invoiced load's name stays as billed; the backfill respells).
+    const nameChanged = v.brokerName !== (load.brokerName ?? "");
+    const record = nameChanged || load.customerId == null ? await findCustomerByName(v.brokerName, workspaceId, tx) : null;
+    const name = nameChanged ? (record?.name ?? v.brokerName) : v.brokerName;
+    const customerId = nameChanged ? (record?.id ?? null) : (load.customerId ?? record?.id ?? null);
     if (load.paymentStatus) {
       const held: string[] = [];
-      if (v.brokerName !== (load.brokerName ?? "")) held.push("customer");
+      if (name !== (load.brokerName ?? "")) held.push("customer");
       if ((v.poNumber ?? null) !== (load.poNumber ?? null)) held.push("PO number");
       if ((v.payTermsDays ?? null) !== (load.payTermsDays ?? null)) held.push("pay terms");
       if (held.length > 0) return { ok: false, error: `This load has been invoiced, so its ${held.join(", ")} ${held.length === 1 ? "is" : "are"} what the invoice carries. Take the invoice back first to change ${held.length === 1 ? "it" : "them"}.` };
     }
-    if (v.brokerName !== (load.brokerName ?? "") && load.loadNumber) {
-      const twin = await findTwinLoad(workspaceId, load.loadNumber, v.brokerName, load.id, tx);
+    if (name !== (load.brokerName ?? "") && (load.loadNumber || load.rateConNumber)) {
+      const twin = await findTwinLoad(workspaceId, load.loadNumber, name, load.id, tx, customerId, load.rateConNumber);
       if (twin) return { ok: false, errors: { brokerName: `${duplicateMessage(twin)} Use another customer or number.` } };
     }
     const changes: Array<[string, string | null, string | null]> = [];
@@ -42,19 +50,20 @@ export async function saveBillingDetails(loadId: string, values: BillingDetailsV
       const b = next == null || next === "" ? null : String(next);
       if (a !== b) changes.push([label, a, b]);
     };
-    note("Customer", load.brokerName, v.brokerName);
+    note("Customer", load.brokerName, name);
     note("MC", load.brokerMcNumber, v.brokerMcNumber);
     note("Phone", load.brokerPhone, v.brokerPhone);
     note("Email", load.brokerEmail, v.brokerEmail);
     note("PO", load.poNumber, v.poNumber);
     note("Terms", load.payTermsDays == null ? null : termsLabel(load.payTermsDays), v.payTermsDays == null ? null : termsLabel(v.payTermsDays));
     note("Revenue note", load.revenueNote, v.revenueNote);
+    // Nothing the person changed: nothing is written (a load still missing its link gets it from the backfill or its next real change).
     if (changes.length === 0) return { ok: true, changed: false };
     const baseMs = now.getTime();
     const nextUpdatedAt = new Date(baseMs > load.updatedAt.getTime() ? baseMs : load.updatedAt.getTime() + 1);
     const out = await tx.load.updateMany({
       where: { id: load.id, workspaceId, deletedAt: null, updatedAt: load.updatedAt, paymentStatus: load.paymentStatus, ...inTerminal(scope) },
-      data: { brokerName: v.brokerName, brokerMcNumber: v.brokerMcNumber, brokerPhone: v.brokerPhone, brokerEmail: v.brokerEmail, poNumber: v.poNumber, payTermsDays: v.payTermsDays, revenueNote: v.revenueNote, updatedAt: nextUpdatedAt }
+      data: { brokerName: name, customerId, brokerMcNumber: v.brokerMcNumber, brokerPhone: v.brokerPhone, brokerEmail: v.brokerEmail, poNumber: v.poNumber, payTermsDays: v.payTermsDays, revenueNote: v.revenueNote, updatedAt: nextUpdatedAt }
     });
     if (out.count !== 1) return { ok: false, error: "This load was just changed by someone else. Reload it and try again." };
     if ((v.brokerEmail ?? null) !== (load.brokerEmail ?? null) || (v.brokerPhone ?? null) !== (load.brokerPhone ?? null)) {

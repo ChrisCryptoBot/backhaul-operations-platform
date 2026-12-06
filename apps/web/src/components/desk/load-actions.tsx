@@ -15,6 +15,7 @@ import { AddressInput } from "./address-input";
 import { PAID_METHODS } from "@/lib/pay-method";
 import { SHORT_CODES, SHORT_CODE_LABEL, type ShortCode } from "@/lib/invoice-records";
 import { AuthorityStatus, useAuthorityLookup } from "./customer-authority";
+import { CUSTOMER_KINDS, type CustomerKind } from "@/lib/customer";
 import { Modal } from "./kit/modal";
 import { FuelImport } from "./partner-actions";
 import { useToast } from "./kit/toast";
@@ -119,6 +120,9 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
   const [busy, setBusy] = React.useState(false);
   // After a stop change: the road route measured again, offered against the loaded miles on the load (never put in by itself). Kept here, so the refresh behind it does not lose it.
   const [offer, setOffer] = React.useState<{ measured: number; current: number; version: string } | null>(null);
+  // A customer typed that is not on the desk yet: asked what kind it is (or offered the close names) before the save makes it, as booking a quote asks.
+  const [newCustomer, setNewCustomer] = React.useState<{ name: string; near: string[] } | null>(null);
+  const [customerKind, setCustomerKind] = React.useState<CustomerKind | null>(null);
   // "Use" changed the miles on the server after this form was saved: the form takes the same figure, and once it holds it, that is the saved state (else a later
   // open would show the old miles, and saving would put them back).
   const usedMiles = React.useRef(false);
@@ -133,6 +137,8 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
       setErrors({});
       setMessage(null);
       setOffer(null);
+      setNewCustomer(null);
+      setCustomerKind(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -211,8 +217,14 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
       setMessage("Fix what is marked, then save.");
       return;
     }
+    // The kind is sent only for the name it was asked about: a customer changed since then is asked again.
+    const asked = newCustomer && newCustomer.name.trim().toLowerCase() === v.brokerName.trim().toLowerCase() ? newCustomer : null;
+    if (asked && !customerKind) {
+      setMessage(`Say what kind ${asked.name} is, or pick the one you meant.`);
+      return;
+    }
     setBusy(true);
-    const got = await tried(() => saveLoadDetailsAction(loadId, v));
+    const got = await tried(() => saveLoadDetailsAction(loadId, v, asked ? customerKind : null));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;
@@ -228,6 +240,10 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
     } else {
       setErrors(out.errors ?? {});
       setMessage(out.error ?? "Fix what is marked, then save.");
+      if (out.newCustomer) {
+        setNewCustomer(out.newCustomer);
+        setCustomerKind(null);
+      }
     }
   }
 
@@ -343,6 +359,31 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
               />
               <AuthorityStatus busy={authority.busy} result={authority.result} />
             </Fld>
+            {newCustomer && newCustomer.name.trim().toLowerCase() === v.brokerName.trim().toLowerCase() ? (
+              <fieldset className="qt-reasons qt-plain-set">
+                <legend className="tl-sub">{newCustomer.name} is not on your customers yet. Saving adds it. What kind is it?</legend>
+                {CUSTOMER_KINDS.map((k) => (
+                  <label key={k.key} className="dlg-check">
+                    <input type="radio" name={`load-edit-customer-kind-${loadId}`} checked={customerKind === k.key} onChange={() => setCustomerKind(k.key)} />
+                    {k.label}
+                  </label>
+                ))}
+                {newCustomer.near.length > 0 ? (
+                  <p className="tl-sub">
+                    Or did you mean{" "}
+                    {newCustomer.near.map((n, k) => (
+                      <React.Fragment key={n}>
+                        {k > 0 ? ", " : ""}
+                        <button type="button" className="tl-btn ghost sm" onClick={() => set({ brokerName: n })}>
+                          {n}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                    ?
+                  </p>
+                ) : null}
+              </fieldset>
+            ) : null}
             {text("loadNumber", "Load number")}
             {text("rateConNumber", "Rate con #")}
             {text("proNumber", "PRO #")}

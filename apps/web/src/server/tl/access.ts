@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
-import { canAny, cleanGrants, whoCan, type Capability, type Role } from "@/lib/roles";
+import { canAny, cleanGrants, whoCanAny, type Capability, type Role } from "@/lib/roles";
 import { authOn, demoIdentity, sessionIdentity, type Identity } from "./identity";
 import { currentWorkspaceId } from "./workspace";
 
@@ -38,7 +38,7 @@ export async function checkAccess(...capabilities: Capability[]): Promise<Access
 
 export class AccessError extends Error {
   constructor(public reason: "no_member" | "forbidden", needs: readonly Capability[] = []) {
-    super(reason === "forbidden" ? `Your role on this desk does not allow that.${needs.length > 0 ? ` ${whoCan(needs[0]!)} can.` : " Ask an admin."}` : "You are not on this desk.");
+    super(reason === "forbidden" ? `Your role on this desk does not allow that.${needs.length > 0 ? ` ${whoCanAny(needs)} can.` : " Ask an admin."}` : "You are not on this desk.");
     this.name = "AccessError";
   }
 }
@@ -65,7 +65,7 @@ export async function guardRoute(...capabilities: Capability[]): Promise<NextRes
   const a = await checkAccess(...capabilities);
   if (a.ok) return null;
   const signedOut = a.reason === "signed_out";
-  return NextResponse.json({ ok: false, error: signedOut ? "Sign in to use the desk." : a.reason === "forbidden" ? `Your role on this desk does not allow that.${capabilities.length > 0 ? ` ${whoCan(capabilities[0]!)} can.` : ""}` : "You are not on this desk." }, { status: signedOut ? 401 : 403 });
+  return NextResponse.json({ ok: false, error: signedOut ? "Sign in to use the desk." : a.reason === "forbidden" ? `Your role on this desk does not allow that.${capabilities.length > 0 ? ` ${whoCanAny(capabilities)} can.` : ""}` : "You are not on this desk." }, { status: signedOut ? 401 : 403 });
 }
 
 /**

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { IMPORT_MAX_ROWS, parseCsv, type ProblemRow } from "@/lib/import-csv";
 import { autoMap, checkLoadRows, cleanMap, importChannel, missingFields, paymentOf, STOP_TIME_FIELDS, type ColumnMap, type LoadCheck, type LoadFieldKey } from "@/lib/load-import";
 import { recordAudit } from "./audit";
+import { customersByName } from "./customers";
 import { lockWorkspace } from "./plan";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
@@ -135,6 +136,8 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
       // Everything in the file landed first through another click: nothing to write, and nothing to say it was written.
       if (rows.length === 0) return null;
       let withoutTruck = 0;
+      // The customers on the desk, read once for the whole file (never a question per row): a row whose customer has a record links to it and takes its spelling.
+      const known = await customersByName(workspaceId, tx);
       // Each load gets its id here, so the stops its file carried times for can be written against it in the same transaction.
       const stops: Array<{ loadId: string; stopSequence: number; addressString: string; stopType: string; stopRole: string; arrivedAt: Date | null; waitMinutes: number | null }> = [];
       const data = rows.map(({ item: d }) => {
@@ -149,7 +152,8 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
           workspaceId,
           loadNumber: d.loadNumber,
           status: "completed",
-          brokerName: d.customer,
+          brokerName: (d.customer ? known.get(d.customer.trim().toLowerCase())?.name : undefined) ?? d.customer,
+          customerId: (d.customer ? known.get(d.customer.trim().toLowerCase())?.id : undefined) ?? null,
           originAddress: d.origin,
           destinationAddress: d.destination,
           scheduledDate: d.pickupAt,

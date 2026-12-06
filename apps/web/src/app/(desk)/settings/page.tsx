@@ -12,6 +12,8 @@ import { listEscrowRates } from "@/server/tl/escrow-interest";
 import { Card, PageHead } from "@/components/desk/ui";
 import { SleepNowButton } from "@/components/desk/splash";
 import { ThresholdsForm } from "@/components/desk/thresholds-form";
+import { BackSolicitForm } from "@/components/desk/back-solicit-form";
+import { backSolicitMonths } from "@/server/tl/back-solicit";
 import { SignalSettingsForm } from "@/components/desk/signal-settings-form";
 import { getSignalSettings } from "@/server/tl/signals";
 import { channelWords, configuredChannels } from "@/server/notify";
@@ -446,6 +448,12 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
           The lines the dashboard, the alerts, the invoices and the verdict card judge by. They are shared by everyone using this desk, and each change is recorded in the audit log.
         </p>
         <ThresholdsForm stored={stored} fleetEmptyShare={kpi.current.emptyShare} />
+      </Card>
+      <Card title="Working direct with a shipper" className="tl-card">
+        <p className="tl-note" style={{ marginBottom: 14, maxWidth: "72ch" }}>
+          When the desk adds or books a shipper or direct customer, it says so if you hauled for that place through another customer within these months, so you check that agreement first. A reminder, never a block.
+        </p>
+        <BackSolicitForm stored={await backSolicitMonths(currentWorkspaceId())} />
       </Card>
       <Card title="Signals" className="tl-card">
         <p className="tl-note" style={{ marginBottom: 14, maxWidth: "72ch" }}>

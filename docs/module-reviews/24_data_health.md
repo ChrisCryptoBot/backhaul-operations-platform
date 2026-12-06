@@ -41,7 +41,6 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/pinned-header.test.ts
 Memory notes for this module (leads, re-check every claim): desk-r2-r3-b4-b6-status.md, money-plan-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
-  - C:\Users\14698\.claude\plans\pasted-content-id-c48a-you-are-sharded-snail.md
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
 Desk docs (dispatch-desk/docs): DATA_HEALTH.md, MONEY_PLAN.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Money.dc.html

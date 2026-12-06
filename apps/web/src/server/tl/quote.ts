@@ -1,4 +1,5 @@
 import { terminalFilter, inScope, scopeWords, type Terminals } from "@/lib/scope";
+import { backSolicitCaution } from "./back-solicit";
 import { summarizeCustomerPay, type CustomerSlowPay } from "@/lib/customer-pay";
 import type { OpenPickupCandidate } from "@/lib/backhaul-detect";
 import { Prisma, type Load } from "@prisma/client";
@@ -23,8 +24,9 @@ import { fuelSurchargePercentFromDollars, fuelSurchargePerMileFromDollars } from
 import { cityState } from "@/lib/city-state";
 import { CUSTOMER_KINDS, kindLabel, type CustomerKind } from "@/lib/customer";
 import { nearNames } from "@/lib/customer-match";
-import { noAuthority, normalizeMcNumber, type AuthorityResult, type AuthorityState } from "@/lib/fmcsa";
+import { AUTHORITY_LABEL, noAuthority, normalizeMcNumber, type AuthorityResult, type AuthorityState } from "@/lib/fmcsa";
 import { lookupMc } from "@/server/fmcsa/lookup";
+import { authorityAfterSave, storedAuthority, storedVersusLive } from "@/lib/stored-authority";
 import { overBudget } from "./budget";
 import { recordAudit } from "./audit";
 import { num, numOrNull } from "./convert";
@@ -680,7 +682,8 @@ export async function saveQuote(raw: QuoteValues, quoteId: string | null, vehicl
   const allowed = await allowedFor(workspaceId, opts.allowed);
   const truck = vehicleId ? await prisma.vehicle.findFirst({ where: { id: vehicleId, workspaceId, archivedAt: null } }) : null;
   if (truck && !inScope(allowed, truck.terminal)) return { ok: false, error: `${truck.name ?? "That truck"} is based outside the terminals you work. Pick a truck from them.` };
-  const data = { ...loadFields(input, truck?.id ?? null, input.offer), vehicleId: truck?.id ?? null };
+  // A saved quote is not a load: it carries the customer's name and no link to the record (booking makes the link).
+  const data = { ...loadFields(input, truck?.id ?? null, input.offer), vehicleId: truck?.id ?? null, customerId: null };
   if (quoteId) {
     const existing = await prisma.load.findFirst({ where: { id: quoteId, workspaceId, status: QUOTE_STATUS, deletedAt: null, ...inTerminal(allowed) }, include: { decisions: { orderBy: { decidedAt: "desc" }, take: 1 } } });
     if (!existing) return { ok: false, error: "That quote is gone." };
@@ -775,8 +778,9 @@ export async function brokerNames(workspaceId = currentWorkspaceId(), terminals:
     out.set(key, {
       name: c.name,
       mc: c.mcNumber,
-      phone: c.contactPhone,
-      email: c.contactEmail,
+      // The rate con contact; a record with none offers its accounts payable.
+      phone: c.contactPhone ?? c.apPhone,
+      email: c.contactEmail ?? c.apEmail,
       payTermsDays: c.defaultPayTermsDays,
       slowPay: payMap.get(key) ?? null
     });
@@ -1260,7 +1264,11 @@ export async function bookQuote(
     : authority.state === "unavailable"
       ? `Not checked (FMCSA did not answer)${opts.saferChecked ? "; checked on SAFER by hand" : ""}`
       : `${authority.label}${authority.name ? ` (${authority.name})` : ""}${ASK_ABOUT.includes(authority.state) ? `; booked anyway: ${authorityReason}` : ""}`;
-  const authorityNote = authority?.state === "carrier" ? `FMCSA: MC ${mcForAuthority} has carrier authority only, not broker authority. Check who this load is really from.` : null;
+  // The record's own last reading, told next to today's when they differ (Chris, Customers Q2: show both), for a record whose MC is the one booked.
+  const recordMc = normalizeMcNumber(record?.mcNumber ?? null);
+  const versus = record && (!recordMc || recordMc === mcForAuthority) ? storedVersusLive(storedAuthority(record, now), authority, await workspaceTimezone(workspaceId)) : null;
+  const authorityNote =
+    [authority?.state === "carrier" ? `FMCSA: MC ${mcForAuthority} has carrier authority only, not broker authority. Check who this load is really from.` : null, versus].filter(Boolean).join(" ") || null;
 
   const laneRecord = await laneBenchmark(input, workspaceId, now);
   const fit = fitFor(judgedBy(input, laneRecord), { ...truck, drivers: driver ? [driver] : [] } as TruckForFit, driver, null, NO_QUOTE_SHIFT, now)!;
@@ -1297,14 +1305,29 @@ export async function bookQuote(
         email: input.brokerEmail,
         payTermsDays: input.payTermsDays,
         kind: opts.customerKind ?? null
-      });
+      }, { now, via: "booking a quote" });
       // A customer made here is on the trail like one added on the Customers screen.
       if (cust?.created) {
-        await recordAudit({ entity: "customer", action: "customer_added", summary: `${cust.name} added as a ${kindLabel(opts.customerKind ?? "broker").toLowerCase()} while booking a quote`, before: null, after: { Name: cust.name, Kind: kindLabel(opts.customerKind ?? "broker"), MC: input.brokerMc ?? null }, at: now, workspaceId }, tx);
+        await recordAudit({ entity: "customer", entityId: cust.id, action: "customer_added", summary: `${cust.name} added as a ${kindLabel(opts.customerKind ?? "broker").toLowerCase()} while booking a quote`, before: null, after: { Name: cust.name, Kind: kindLabel(opts.customerKind ?? "broker"), MC: input.brokerMc ?? null }, at: now, workspaceId }, tx);
+      }
+      // The reading is kept on the customer's record for its own MC; a record with no MC takes the one booked (a typed MC on the record is never replaced: a different one was refused above).
+      if (cust && mcForAuthority && authority) {
+        const own = await tx.customer.findUnique({ where: { id: cust.id }, select: { mcNumber: true, authorityState: true, authorityName: true } });
+        const ownMc = normalizeMcNumber(own?.mcNumber ?? null);
+        if (own && (!ownMc || ownMc === mcForAuthority)) {
+          const reading = authorityAfterSave(mcForAuthority, mcForAuthority, authority, now);
+          if (!ownMc || reading) await tx.customer.update({ where: { id: cust.id }, data: { ...(!ownMc ? { mcNumber: mcForAuthority } : {}), ...(reading ?? {}) } });
+          if (reading) {
+            const words = (st: string | null, nm: string | null) => (st ? `${AUTHORITY_LABEL[st as AuthorityState] ?? st}${nm ? ` (${nm})` : ""}` : null);
+            await recordAudit({ entity: "customer", entityId: cust.id, action: "customer_authority_checked", summary: `${cust.name}: FMCSA read for MC ${mcForAuthority} while booking a quote`, before: { Authority: words(own.authorityState, own.authorityName), ...(!ownMc ? { "MC number": null } : {}) }, after: { Authority: words(reading.authorityState, reading.authorityName), ...(!ownMc ? { "MC number": mcForAuthority } : {}) }, at: now, workspaceId }, tx);
+          }
+        }
       }
       const resolvedData = {
         ...data,
-        ...(cust ? { customerId: cust.id, brokerName: cust.name } : {})
+        // The link always follows the customer booked: a quote booked with no customer drops any link it had.
+        customerId: cust?.id ?? null,
+        ...(cust ? { brokerName: cust.name } : {})
       };
       // The broker's load number is the same load as another on the desk with that number from that customer: refuse, rather than book it twice.
       const twin = await findTwinLoad(workspaceId, input.loadNumber, input.broker, quoteId ?? undefined, tx, cust?.id ?? record?.id ?? null, input.rateConNumber);
@@ -1382,17 +1405,21 @@ export async function bookQuote(
 
   // The driver comes last and can fail on its own (a lapsed card, another load at that time) without undoing the booking.
   let assigned = false;
-  let note: string | null = [mcNote, authorityNote].filter(Boolean).join(" ") || null;
+  // Booked direct with a shipper or other direct customer: told if the desk hauled for that place through a broker lately (Customers 3c; off until an admin sets the look-back).
+  const directKind = record?.kind ?? (opts.customerKind ?? null);
+  const direct = input.broker && (directKind === "shipper" || directKind === "other") ? await backSolicitCaution(input.broker, now, workspaceId) : null;
+  const authorityNoteAll = [authorityNote, direct].filter(Boolean).join(" ") || null;
+  let note: string | null = [mcNote, authorityNoteAll].filter(Boolean).join(" ") || null;
   if (driver) {
     if (driver.defaultPayKind && driver.defaultPayRate != null) {
       try {
         await assignDriver({ loadId: saved.loadId, driverId: driver.id, pay: { kind: driver.defaultPayKind as PayKind, rate: num(driver.defaultPayRate) }, reasons: hosReason ? { hos_short: hosReason } : undefined, allowed }, now, workspaceId);
         assigned = true;
       } catch (e) {
-        note = [mcNote, authorityNote, e instanceof DispatchError ? `Booked, but ${driver.name} could not be assigned: ${e.message}` : `Booked, but ${driver.name} could not be assigned.`].filter(Boolean).join(" ");
+        note = [mcNote, authorityNoteAll, e instanceof DispatchError ? `Booked, but ${driver.name} could not be assigned: ${e.message}` : `Booked, but ${driver.name} could not be assigned.`].filter(Boolean).join(" ");
       }
     } else {
-      note = [mcNote, authorityNote, `Booked. ${driver.name} has no usual pay yet, so assign them from the load.`].filter(Boolean).join(" ");
+      note = [mcNote, authorityNoteAll, `Booked. ${driver.name} has no usual pay yet, so assign them from the load.`].filter(Boolean).join(" ");
     }
   }
   return { ok: true, loadId: saved.loadId, loadNumber: saved.loadNumber, assigned, note };

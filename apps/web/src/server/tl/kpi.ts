@@ -27,6 +27,12 @@ import { batchOfChannel } from "@/lib/load-import";
 import type { MoveLoad } from "@/lib/moves";
 import { dieselAt, laneScore, leadDaysOf, mixLabel, mixOf, tenderStats, type KpiExtras, type LaneScore, type MixRow, type TenderStats } from "@/lib/kpi-extras";
 
+/** The bucket for finished loads that name no customer: a row of the scorecard, never a customer of its own. */
+export const NO_CUSTOMER = "No customer";
+
+/** A customer with a record and no finished loads in the period: a row of zeros beside the others. */
+export const emptyBrokerKpi = (name: string): BrokerKpi => ({ name, loads: 0, gross: 0, rpm: null, marketVariancePct: null, benchmarked: 0, paidLoads: 0, avgDaysToPay: null, avgWaitMinutes: null, waitStops: 0, lost: 0, onTimeArrivals: null, arrivalStops: 0, leadDays: null, rolled: 0 });
+
 /**
  * The KPI dashboard's numbers, computed from the TrueLane-shaped tables with TrueLane's own functions (analytics, load
  * economics, market variance, invoice aging). Finished loads are turned into one "fact" each, and every number on the page is a
@@ -564,10 +570,10 @@ export function buildDeskKpi(rows: KpiLoadRow[], opts: KpiOptions, thresholds: T
   const rolledNow = (extras.rolled ?? []).filter((e) => inWindow(e.at, window));
   const rolledPrev = previous ? (extras.rolled ?? []).filter((e) => inWindow(e.at, previous)) : null;
   for (const e of rolledNow) {
-    const who = loadById.get(e.loadId)?.brokerName ?? "No customer";
+    const who = loadById.get(e.loadId)?.brokerName ?? NO_CUSTOMER;
     rolledOf.set(who, (rolledOf.get(who) ?? 0) + 1);
   }
-  const brokerName = (b: string | null) => b ?? "No customer";
+  const brokerName = (b: string | null) => b ?? NO_CUSTOMER;
   const byBroker = new Map<string, Fact[]>();
   for (const f of scoped) byBroker.set(brokerName(f.broker), [...(byBroker.get(brokerName(f.broker)) ?? []), f]);
   for (const l of now0.cancelled) if (!byBroker.has(brokerName(l.brokerName))) byBroker.set(brokerName(l.brokerName), []);
@@ -658,7 +664,7 @@ export function buildDeskKpi(rows: KpiLoadRow[], opts: KpiOptions, thresholds: T
   const mix = {
     trailer: mixOf(scoped.map((f) => ({ key: f.trailerType, gross: f.gross })), mixLabel),
     loadType: mixOf(scoped.map((f) => ({ key: f.loadType, gross: f.gross })), mixLabel),
-    customers: mixOf(scoped.map((f) => ({ key: f.broker, gross: f.gross })), (k) => k, "No customer").slice(0, 8)
+    customers: mixOf(scoped.map((f) => ({ key: f.broker, gross: f.gross })), (k) => k, NO_CUSTOMER).slice(0, 8)
   };
 
   const reasonOf = new Map<string, number>();

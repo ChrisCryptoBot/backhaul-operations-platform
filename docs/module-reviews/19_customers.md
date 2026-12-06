@@ -52,6 +52,8 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
 Phone (TrueLane) touchpoints (paths from TRUELANE/):
   - supabase/functions/carrier-vet/index.ts
 Memory notes for this module (leads, re-check every claim): dispatch-desk-status.md, desk-uses-existing-keys.md, spend-guardrails-status.md
+Earlier review / plan files (re-check each item: fixed, open, or wrong):
+  - C:\Users\14698\.claude\plans\cheerful-dancing-ripple-of-af628a74-f443-4df8-bac4-57e24bff39ba.md
 Desk docs (dispatch-desk/docs): PARTNER_INTEGRATION_SPEC.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Market.dc.html
 

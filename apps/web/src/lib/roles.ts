@@ -67,3 +67,9 @@ export function whoCan(capability: Capability): string {
   const roles = ROLES.filter((r) => MATRIX[r].includes(capability)).map((r) => ROLE_LABEL[r]);
   return roles.length <= 1 ? (roles[0] ?? "An admin") : `${roles.slice(0, -1).join(", ")} or ${roles[roles.length - 1]}`;
 }
+
+/** The roles that can do any of these (an action two capabilities share, e.g. dispatch or billing details), in words, so a refusal names everyone who can. */
+export function whoCanAny(capabilities: readonly Capability[]): string {
+  const roles = ROLES.filter((r) => capabilities.some((c) => MATRIX[r].includes(c))).map((r) => ROLE_LABEL[r]);
+  return roles.length <= 1 ? (roles[0] ?? "An admin") : `${roles.slice(0, -1).join(", ")} or ${roles[roles.length - 1]}`;
+}

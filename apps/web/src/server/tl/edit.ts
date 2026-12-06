@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { backSolicitCaution } from "./back-solicit";
 import { loadStatusFor } from "@/lib/load-state";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -15,7 +16,10 @@ import { payEstimate, type PayKind } from "./projector";
 import { rateConTotal } from "@/lib/pay";
 import { freezeLoadSnapshot } from "./snapshot";
 import { num, numOrNull } from "./convert";
-import { resolveOrCreateCustomer } from "./customers";
+import { findCustomerByName, listCustomerRecordsInScope, resolveOrCreateCustomer } from "./customers";
+import { billToContact } from "./bill-to";
+import { CUSTOMER_KINDS, kindLabel, type CustomerKind } from "@/lib/customer";
+import { nearNames } from "@/lib/customer-match";
 import { findDriverClash, findTruckClash, windowText } from "./dispatch";
 import { truckFit } from "@/lib/load-fit";
 import { roleOfStop } from "@/lib/stop-role";
@@ -46,7 +50,8 @@ import { currentActor } from "./identity";
  * their own (a typed figure is the dispatcher's, Chris 2026-12-05): the dialog offers the measured figure, and "Use" is acceptMeasuredMiles with `version`.
  */
 export type MilesOffer = { measured: number; current: number; version: string };
-export type EditResult = { ok: true; changed: boolean; note: string | null; milesOffer?: MilesOffer } | { ok: false; errors?: Record<string, string>; error?: string };
+/** `newCustomer`: the customer typed is not on the desk yet. Nothing was saved: the dialog asks what kind it is (or offers the close names) and saves again with `customerKind`. */
+export type EditResult = { ok: true; changed: boolean; note: string | null; milesOffer?: MilesOffer } | { ok: false; errors?: Record<string, string>; error?: string; newCustomer?: { name: string; near: string[] } };
 
 const CLOSED = ["cancelled", "tonu"];
 const text = (v: unknown) => (v == null || v === "" ? null : String(v));
@@ -54,7 +59,7 @@ const yesNo = (v: boolean | null | undefined) => (v === true ? "Yes" : "No");
 const decText = (v: unknown) => (v == null ? null : new Prisma.Decimal(String(v)).toString());
 
 /** `keepHours`: the loaded miles change to the road route just measured (acceptMeasuredMiles), so the drive hours measured with it stay. */
-export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { keepHours?: boolean } = {}): Promise<EditResult> {
+export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { keepHours?: boolean; customerKind?: CustomerKind | null } = {}): Promise<EditResult> {
   const scope = await allowedFor(workspaceId, allowed);
   // The times typed for a stop are the dock's: read on the clock where each stop is, worked out here and not taken from the browser.
   const clocks = await stopClocksOf(loadId, workspaceId);
@@ -63,7 +68,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
   if (!check.ok) return { ok: false, errors: check.errors };
   const v = check.value;
   type TxOutcome =
-    | { ok: false; errors?: Record<string, string>; error?: string }
+    | { ok: false; errors?: Record<string, string>; error?: string; newCustomer?: { name: string; near: string[] } }
     | {
         ok: true;
         changed: boolean;
@@ -74,6 +79,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         canOfferMiles?: boolean;
         milesNow?: number;
       };
+  // A shipper or other direct customer made by this edit: told after the save if the desk hauled for that place through a broker lately (Customers 3c).
+  let madeDirect: string | null = null;
   const result: TxOutcome = await (async (): Promise<TxOutcome> => {
     try {
       return await prisma.$transaction(async (tx) => {
@@ -108,11 +115,25 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
             };
           }
         }
-        const resolvedCustomer = v.brokerName
-          ? v.brokerName !== load.brokerName || !load.customerId
-            ? await resolveOrCreateCustomer(tx, workspaceId, { name: v.brokerName, mcNumber: v.brokerMc, phone: v.brokerPhone, email: v.brokerEmail, payTermsDays: v.payTermsDays })
-            : { id: load.customerId, name: load.brokerName }
-          : null;
+        // The customer's record, when there is one: the load takes its spelling and its link. A name moved to with no record is a new customer, asked first
+        // (what kind, or one of the close names already on the desk), as booking a quote asks. The same name the load already had, with no record, stays as it is:
+        // an edit of the stops never makes a customer nobody asked for.
+        const nameChanged = (v.brokerName ?? null) !== (load.brokerName ?? null);
+        const record = v.brokerName && (nameChanged || !load.customerId) ? await findCustomerByName(v.brokerName, workspaceId, tx) : null;
+        const kindOk = !!opts.customerKind && (CUSTOMER_KINDS as readonly { key: string }[]).some((k) => k.key === opts.customerKind);
+        const makeCustomer = !!v.brokerName && nameChanged && !record;
+        if (makeCustomer && !kindOk) {
+          const names = await listCustomerRecordsInScope(scope, workspaceId);
+          return { ok: false, newCustomer: { name: v.brokerName!, near: nearNames(v.brokerName!, names.map((c) => c.name)) }, error: `${v.brokerName} is not on your customers yet. Say what kind it is, or pick the one you meant.` };
+        }
+        madeDirect = null;
+        let resolvedCustomer: { id: string | null; name: string | null } | null = !v.brokerName
+          ? null
+          : record
+            ? record
+            : nameChanged
+              ? { id: null, name: v.brokerName }
+              : { id: load.customerId, name: load.brokerName };
         // Another load on the desk with this load or rate-con number from this customer is the same load.
         const numberChanged = v.loadNumber != null && v.loadNumber !== load.loadNumber;
         const rateConChanged = v.rateConNumber != null && v.rateConNumber !== load.rateConNumber;
@@ -123,7 +144,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
             v.brokerName ?? load.brokerName,
             load.id,
             tx,
-            resolvedCustomer?.id ?? load.customerId,
+            // A load moved to another name is checked against that customer, never the one it had.
+            nameChanged ? (resolvedCustomer?.id ?? null) : load.customerId,
             rateConChanged ? v.rateConNumber : null
           );
           if (twin) {
@@ -299,7 +321,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
           if (ex) rows.push([`Stop ${ex.stopSequence} removed`, `${roleOfStop(ex)} · ${ex.addressString}`, null]);
         }
         const changed = rows.filter(([, a, b]) => (a ?? null) !== (b ?? null));
-        if (changed.length === 0 && !stopPlan.structureChanged && resolvedCustomer?.id === load.customerId) {
+        if (changed.length === 0 && !stopPlan.structureChanged && (resolvedCustomer?.id ?? null) === (load.customerId ?? null)) {
           return { ok: true, changed: false, note: null };
         }
 
@@ -321,6 +343,23 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         const baseMs = now.getTime();
         const nextUpdatedAt = new Date(baseMs > load.updatedAt.getTime() ? baseMs : load.updatedAt.getTime() + 1);
         const deliveryCount = v.stops.filter((s) => s.role === "delivery").length;
+        // The new customer is made only now, once nothing above refused the edit, and is on the trail like one added on the Customers screen.
+        if (makeCustomer && kindOk) {
+          const made = await resolveOrCreateCustomer(tx, workspaceId, { name: v.brokerName, mcNumber: v.brokerMc, phone: v.brokerPhone, email: v.brokerEmail, payTermsDays: v.payTermsDays, kind: opts.customerKind });
+          if (made) {
+            resolvedCustomer = { id: made.id, name: made.name };
+            if (made.created && (opts.customerKind === "shipper" || opts.customerKind === "other")) madeDirect = made.name;
+            if (made.created) {
+              const kind = kindLabel(opts.customerKind);
+              await recordAudit({ entity: "customer", action: "customer_added", entityId: made.id, summary: `${made.name} added as a ${kind.toLowerCase()} while editing ${load.loadNumber ?? "a load"}`, before: null, after: { Name: made.name, Kind: kind, MC: v.brokerMc ?? null }, at: now, workspaceId }, tx);
+            }
+          }
+        }
+        // The customer's record takes the load's contact where its own rate con contact is blank (typed wins), when the customer or the contact changed here.
+        const contactChanged = (v.brokerPhone ?? null) !== (load.brokerPhone ?? null) || (v.brokerEmail ?? null) !== (load.brokerEmail ?? null);
+        if (!makeCustomer && resolvedCustomer?.id && resolvedCustomer.name && (nameChanged || contactChanged)) {
+          await resolveOrCreateCustomer(tx, workspaceId, { name: resolvedCustomer.name, phone: v.brokerPhone, email: v.brokerEmail }, { now, via: `editing ${load.loadNumber ?? "a load"}` });
+        }
         const claimed = await tx.load.updateMany({
           where: { id: load.id, workspaceId, deletedAt: null, updatedAt: load.updatedAt, ...inTerminal(scope) },
           data: {
@@ -382,7 +421,11 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         if ((v.brokerEmail ?? null) !== (load.brokerEmail ?? null) || (v.brokerPhone ?? null) !== (load.brokerPhone ?? null)) {
           await tx.invoice.updateMany({
             where: { workspaceId, kind: "invoice", status: "open", paidTotal: 0, loads: { some: { loadId: load.id } } },
-            data: { billToEmail: v.brokerEmail, billToPhone: v.brokerPhone }
+            // The customer's accounts payable stays where it is set: the load's contact fills only what the record has none of (Customers Q1).
+            data: await (async () => {
+              const to = await billToContact(tx, workspaceId, { customerId: resolvedCustomer?.id ?? null, brokerName: resolvedCustomer?.name ?? v.brokerName, brokerEmail: v.brokerEmail, brokerPhone: v.brokerPhone });
+              return { billToEmail: to.email, billToPhone: to.phone };
+            })()
           });
         }
         if (stopPlan.removedIds.length > 0) {
@@ -505,7 +548,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
       // Soft fail: route re-measurement never rolls back a saved stop edit.
     }
   }
-  return { ok: true, changed: result.changed, note: result.note, ...(milesOffer ? { milesOffer } : {}) };
+  const direct = madeDirect ? await backSolicitCaution(madeDirect, now, workspaceId) : null;
+  return { ok: true, changed: result.changed, note: [result.note, direct].filter(Boolean).join(" ") || null, ...(milesOffer ? { milesOffer } : {}) };
 }
 
 /**

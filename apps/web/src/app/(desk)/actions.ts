@@ -1,5 +1,6 @@
 "use server";
 
+import { saveBackSolicitMonths, type BackSolicitSave } from "@/server/tl/back-solicit";
 import { asLimit } from "@/lib/quote-nearest";
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
@@ -43,8 +44,8 @@ import { saveLeakIntake, type IntakeSave } from "@/server/tl/leak-intake";
 import { acknowledgeSignal, saveSignalSettings } from "@/server/tl/signals";
 import type { SignalSettings } from "@/lib/signal-settings";
 import { saveCompany } from "@/server/tl/company";
-import { saveCustomer, type SaveCustomerResult } from "@/server/tl/customers";
-import type { CustomerValues } from "@/lib/customer";
+import { checkCustomerAuthority, customerMergeOptions, mergeCustomers, saveCustomer, type AuthorityCheckResult, type MergeResult, type SaveCustomerResult } from "@/server/tl/customers";
+import { CUSTOMER_KINDS, type CustomerKind, type CustomerValues } from "@/lib/customer";
 import type { CompanyValues } from "@/lib/company";
 import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-inputs";
 import { applySchedule, clearSchedule, removeTimeOff, saveSchedule, saveTimeOff, type ShiftResult, type TimeOffInput } from "@/server/tl/shifts";
@@ -1047,10 +1048,41 @@ export async function saveCompanyAction(values: CompanyValues): Promise<{ ok: tr
 }
 
 /** A customer's record. Its name is on loads, so everything that shows a load or a customer looks again. */
-export async function saveCustomerAction(values: CustomerValues, id: string | null): Promise<SaveCustomerResult> {
+export async function saveCustomerAction(values: CustomerValues, id: string | null, version?: string | null): Promise<SaveCustomerResult> {
   await requireCan("dispatch", "billing_details");
-  const out = await saveCustomer(values, id);
+  // Within the person's own terminals (saveCustomer reads them when none are passed); `version` is the record as the form read it.
+  const out = await saveCustomer(values, id, undefined, undefined, { version: version == null ? null : String(version) });
   if (out.ok && out.changed) refreshLoads();
+  return out;
+}
+
+/** "Check authority" on a customer's record: FMCSA read again on the server (within the day's allowance) and kept on the record. */
+export async function checkCustomerAuthorityAction(id: string): Promise<AuthorityCheckResult> {
+  await requireCan("dispatch", "billing_details");
+  const out = await checkCustomerAuthority(String(id));
+  if (out.ok) refreshLoads();
+  return out;
+}
+
+/** The records a customer may be merged into, read when the merge dialog opens. Admin only, like the merge. */
+export async function customerMergeOptionsAction(id: string): Promise<Array<{ id: string; name: string; mcNumber: string | null }>> {
+  await requireCan("admin");
+  return customerMergeOptions(String(id));
+}
+
+/** Merge one customer record into another (Chris, Customers Q3: Admin only: it moves loads across every terminal). */
+export async function mergeCustomerAction(sourceId: string, targetId: string, differentMcOk = false): Promise<MergeResult> {
+  await requireCan("admin");
+  const out = await mergeCustomers(String(sourceId), String(targetId), undefined, undefined, { differentMcOk: differentMcOk === true });
+  if (out.ok) refreshLoads();
+  return out;
+}
+
+/** How far back to look for a shipper first hauled for through a broker before working with it direct (Customers 3c). Admin only; blank is off. */
+export async function saveBackSolicitAction(months: string): Promise<BackSolicitSave> {
+  await requireCan("admin");
+  const out = await saveBackSolicitMonths(String(months ?? ""));
+  if (out.ok && out.changed) revalidatePath("/settings");
   return out;
 }
 
@@ -1181,9 +1213,11 @@ function refreshLoads() {
   refreshLoadPaths();
 }
 
-export async function saveLoadDetailsAction(loadId: string, values: LoadEditValues): Promise<EditResult> {
+export async function saveLoadDetailsAction(loadId: string, values: LoadEditValues, customerKind?: string | null): Promise<EditResult> {
   await requireCan("dispatch");
-  const out = await saveLoadDetails(loadId, values);
+  // Only a known kind is passed on; anything else is asked again.
+  const kind = (CUSTOMER_KINDS as readonly { key: string }[]).some((k) => k.key === customerKind) ? (customerKind as CustomerKind) : null;
+  const out = await saveLoadDetails(loadId, values, undefined, undefined, undefined, { customerKind: kind });
   if (out.ok && out.changed) refreshLoads();
   return out;
 }

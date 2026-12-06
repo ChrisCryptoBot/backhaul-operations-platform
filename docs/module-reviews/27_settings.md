@@ -143,7 +143,6 @@ Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\partitioned-noodling-aurora.md
   - C:\Users\14698\.claude\plans\propose-plan-and-if-quirky-hennessy-of-a11152d6-665e-439d-92e1-67faf4632a4f.md
   - C:\Users\14698\.claude\plans\recursive-exploring-sedgewick.md
-  - C:\Users\14698\.claude\plans\pasted-content-id-c48a-you-are-sharded-snail.md
 Desk docs (dispatch-desk/docs): AUTH.md, SCOPE.md, ENVIRONMENT.md, DESIGN_BRIEF.md, TERMINAL_MIGRATION.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Settings.dc.html, System.dc.html, Desk.dc.html, Public.dc.html, States.dc.html
 

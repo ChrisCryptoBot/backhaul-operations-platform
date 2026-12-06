@@ -102,6 +102,7 @@ for m in \
   20270123000000_settlement_scale \
   20270124000000_statement_questions \
   20270125000000_load_claim_dates \
-  20270125000100_document_kind_osd_photo; do
+  20270125000100_document_kind_osd_photo \
+  20270126000000_customer_authority_contacts; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

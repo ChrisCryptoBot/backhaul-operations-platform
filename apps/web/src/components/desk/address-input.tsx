@@ -14,7 +14,7 @@ type Suggestion = { label: string };
  * until there is enough to look up. With no key or no answer the box is a plain input.
  */
 import { uiZoom } from "@/lib/ui-zoom";
-export function AddressInput({ value, onChange, placeholder, label, invalid, disabled, autoFocus, onEnter }: { value: string; onChange: (text: string) => void; placeholder?: string; label: string; invalid?: boolean; disabled?: boolean; autoFocus?: boolean; onEnter?: () => void }) {
+export function AddressInput({ value, onChange, placeholder, label, invalid, disabled, autoFocus, onEnter, suggest = true }: { value: string; onChange: (text: string) => void; placeholder?: string; label: string; invalid?: boolean; disabled?: boolean; autoFocus?: boolean; onEnter?: () => void; /** False for a role /geo/suggest refuses: the box is a plain input and never asks (Customers m1). */ suggest?: boolean }) {
   const id = React.useId();
   const [places, setPlaces] = React.useState<Suggestion[]>([]);
   const [open, setOpen] = React.useState(false);
@@ -50,7 +50,7 @@ export function AddressInput({ value, onChange, placeholder, label, invalid, dis
   }, [open, places.length]);
 
   React.useEffect(() => {
-    if (quiet.current || !focused.current || disabled || !addressReady(value)) {
+    if (!suggest || quiet.current || !focused.current || disabled || !addressReady(value)) {
       setPlaces([]);
       setOpen(false);
       return;
@@ -76,7 +76,7 @@ export function AddressInput({ value, onChange, placeholder, label, invalid, dis
       window.clearTimeout(timer);
       ctl.abort();
     };
-  }, [value, disabled]);
+  }, [value, disabled, suggest]);
 
   const pick = (p: Suggestion) => {
     quiet.current = true;

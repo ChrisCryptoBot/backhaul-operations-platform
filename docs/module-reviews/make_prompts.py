@@ -869,7 +869,6 @@ mod(
     ],
     plans=[
         "module-under-review-quote-structured-hickey-of-8ca43a56-2a89-41c5-96ff-d6752b9d8eb0.md",
-        "pasted-content-id-c48a-you-are-sharded-snail.md",
         "wild-zooming-melody-of-1f0bb04e-5762-496c-ac7b-86b0db8779b5.md",
     ],
     docs=[
@@ -2110,6 +2109,7 @@ mod(
     ],
     phone=["supabase/functions/carrier-vet/index.ts"],
     memory=["dispatch-desk-status.md", "desk-uses-existing-keys.md", "spend-guardrails-status.md"],
+    plans=["cheerful-dancing-ripple-of-af628a74-f443-4df8-bac4-57e24bff39ba.md"],
     docs=["PARTNER_INTEGRATION_SPEC.md", "DESIGN_BRIEF.md"],
     handoff=["Market.dc.html"],
     workflows="vet a new broker/shipper/direct customer via MC/DOT & Highway (`vetCarrierAction`), set payment terms and credit expectations, track slow payers and fall-throughs, open `/customers/[id]` scorecard, export `/export/kpi-brokers`.",
@@ -2365,7 +2365,7 @@ mod(
         "tests/integration/data-health-money.integration.test.ts",
     ],
     memory=["desk-r2-r3-b4-b6-status.md", "money-plan-status.md"],
-    plans=["pasted-content-id-c48a-you-are-sharded-snail.md", "i-want-to-focus-federated-plum.md"],
+    plans=["i-want-to-focus-federated-plum.md"],
     docs=["DATA_HEALTH.md", "MONEY_PLAN.md", "DESIGN_BRIEF.md"],
     handoff=["Money.dc.html"],
     workflows="inspect completeness checks (`LOAD_CHECKS`, `STOP_CHECK`, `TRUCK_CHECKS`, driver/trailer checks) and all 11 `MoneyCheckKey` cross-source checks (`invoice_lines_total`, `payments_over_total`, `load_projection`, `settled_load_voided`, `fuel_deducted_twice`, `fuel_voided_after_deduction`, `qbo_mismatch`, `factor_mismatch`, `payroll_run_stuck`, `escrow_due_back`, `phone_pay_not_delivered`), click through to fix broken records, print `/data-health/report`, export CSVs.",
@@ -2741,7 +2741,6 @@ mod(
         "partitioned-noodling-aurora.md",
         "propose-plan-and-if-quirky-hennessy-of-a11152d6-665e-439d-92e1-67faf4632a4f.md",
         "recursive-exploring-sedgewick.md",
-        "pasted-content-id-c48a-you-are-sharded-snail.md",
     ],
     docs=["AUTH.md", "SCOPE.md", "ENVIRONMENT.md", "DESIGN_BRIEF.md", "TERMINAL_MIGRATION.md"],
     handoff=["Settings.dc.html", "System.dc.html", "Desk.dc.html", "Public.dc.html", "States.dc.html"],

@@ -29,7 +29,12 @@ import { listTrailersPage } from "./trailers";
 import { OWNERSHIPS } from "@/lib/trailer-forms";
 import { statusLabel } from "@/lib/trailer-clearance";
 import { trailerLabel } from "@/truelane/constants/trailerData";
-import { getDeskKpi } from "./kpi";
+import { emptyBrokerKpi, getDeskKpi } from "./kpi";
+import { customerList } from "@/lib/customer-list";
+import { listPage } from "@/lib/list-page";
+import { kindLabel } from "@/lib/customer";
+import { storedAuthority } from "@/lib/stored-authority";
+import { listCustomerRecordsInScope } from "./customers";
 import { listQuoteDecisions, reportScope } from "./quote-report";
 import { asKpiPeriod } from "@/lib/kpi-periods";
 import { listHistory } from "./history";
@@ -572,11 +577,18 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
       };
     }
     if (kind === "kpi-brokers") {
+      // The Customers list as it was on screen (lib/customer-list.ts): records with no loads in the period too, the same search and order, and the record beside the figures.
+      const { all, recordOf, sorters, text } = customerList(k.brokers, await listCustomerRecordsInScope(await currentTerminal()), emptyBrokerKpi);
+      const list = listPage(all, { q: first(query.q), sort: first(query.sort), page: 1, pageSize: Math.max(1, all.length), text, sorters });
       return {
         filename: `truelane-desk-kpi-customers-${tag}.csv`,
         csv: toCsv(
-          ["Customer", "Loads", "Gross", "Per revenue mile", "Against market (%)", "Loads with a market rate", "Paid invoices", "Days to pay", "Average wait at a stop (min)", "On time (%)", "Stops with an arrival and a window", "Books ahead (days)", "Rolled loads", "Cancelled or TONU"],
-          k.brokers.map((b): CsvCell[] => [b.name, b.loads, two(b.gross), two(b.rpm), pctOf(b.marketVariancePct), b.benchmarked, b.paidLoads, two(b.avgDaysToPay), two(b.avgWaitMinutes), pctOf(b.onTimeArrivals), b.arrivalStops, two(b.leadDays), b.rolled, b.lost])
+          ["Customer", "Kind", "MC", "Authority", "Authority checked", "Terms (days)", "Loads", "Gross", "Per revenue mile", "Against market (%)", "Loads with a market rate", "Paid invoices", "Days to pay", "Average wait at a stop (min)", "On time (%)", "Stops with an arrival and a window", "Books ahead (days)", "Rolled loads", "Cancelled or TONU"],
+          list.rows.slice(0, cap).map((b): CsvCell[] => {
+            const r = recordOf(b);
+            const a = r?.mcNumber ? storedAuthority(r, now) : null;
+            return [b.name, r ? kindLabel(r.kind) : "", r?.mcNumber ?? "", a ? a.label : r?.mcNumber ? "Not checked" : "", a ? ymd(a.checkedAt) : "", r?.defaultPayTermsDays ?? "", b.loads, two(b.gross), two(b.rpm), pctOf(b.marketVariancePct), b.benchmarked, b.paidLoads, two(b.avgDaysToPay), two(b.avgWaitMinutes), pctOf(b.onTimeArrivals), b.arrivalStops, two(b.leadDays), b.rolled, b.lost];
+          })
         )
       };
     }

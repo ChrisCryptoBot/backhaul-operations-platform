@@ -1449,8 +1449,9 @@ export function QuoteDesk({
                             onChange={(text) => setStop(i, { address: text, zone: null })}
                             onEnter={() => (last ? focusId("qt-offer") : focusAddress(i + 2))}
                             invalid={!!err(`stop${i}`)}
+                            suggest={canMeasure}
                           />
-                          {err(`stop${i}`) ? <span className="th-err">{err(`stop${i}`)}</span> : null}
+                          {err(`stop${i}`) ? <span className="th-err">{err(`stop${i}`)}</span> : first && !canMeasure ? <span className="th-hint">Place suggestions are for dispatch and billing. Type the city and state.</span> : null}
                         </label>
                         <label className="tl-field qt-when">
                           <span className="db-sr-only">Stop {i + 1} time, {clockName(zoneAt(i) ?? undefined)}</span>

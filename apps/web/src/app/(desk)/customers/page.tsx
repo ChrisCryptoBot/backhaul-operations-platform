@@ -1,8 +1,11 @@
+import { currentWorkspaceId } from "@/server/tl/workspace";
+import { checkAccess } from "@/server/tl/access";
 import { termList } from "@/lib/scope";
 import { currentTerminal } from "@/server/tl/terminal";
 import Link from "next/link";
 import React from "react";
-import { getDeskKpi, type BrokerKpi } from "@/server/tl/kpi";
+import { NO_CUSTOMER, emptyBrokerKpi, getDeskKpi } from "@/server/tl/kpi";
+import { customerList } from "@/lib/customer-list";
 import { listCustomerRecordsInScope } from "@/server/tl/customers";
 import { PageHead, Tabs } from "@/components/desk/ui";
 import { ChartFrame } from "@/components/desk/kpi/parts";
@@ -12,6 +15,9 @@ import { listPage } from "@/lib/list-page";
 import { asPage, nextSortParam } from "@/lib/paging";
 import { DataTableTools } from "@/components/desk/data-table-tools";
 import { kindLabel } from "@/lib/customer";
+import { storedAuthority } from "@/lib/stored-authority";
+import { StoredAuthorityChip } from "@/components/desk/stored-authority";
+import { workspaceTimezone } from "@/server/tl/zone";
 import { parseKpiParams } from "@/lib/kpi-params";
 import { KPI_PERIODS, windowLabel } from "@/lib/kpi-periods";
 import { pct, perMile, signedPct, usd } from "@/lib/desk-format";
@@ -24,6 +30,8 @@ const COLUMNS: Column[] = [
   { key: "broker", sortable: true, label: "Customer", sticky: true, width: 200, max: 200 },
   { key: "kind", sortable: true, label: "Kind", priority: 3 },
   { key: "mc", label: "MC", priority: 3 },
+  { key: "authority", label: "Authority", priority: 2 },
+  { key: "terms", sortable: true, label: "Terms", align: "num", priority: 3 },
   { key: "loads", sortable: true, label: "Loads", align: "num" },
   { key: "gross", sortable: true, label: "Gross", align: "num" },
   { key: "rpm", sortable: true, label: "Per mile", align: "num" },
@@ -36,37 +44,21 @@ const COLUMNS: Column[] = [
   { key: "lost", sortable: true, label: "Fell through", align: "num", priority: 2 }
 ];
 
-const empty = (name: string): BrokerKpi => ({ name, loads: 0, gross: 0, rpm: null, marketVariancePct: null, benchmarked: 0, paidLoads: 0, avgDaysToPay: null, avgWaitMinutes: null, waitStops: 0, lost: 0, onTimeArrivals: null, arrivalStops: 0, leadDays: null, rolled: 0 });
-
 /** Who the loads are for: what each customer pays, how fast, and how often a load falls through, with the record (kind, MC, terms) beside it. */
 export default async function CustomersPage({ searchParams }: { searchParams?: Record<string, string | string[] | undefined> }) {
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
   const params = parseKpiParams({ ...searchParams, period: searchParams?.period ?? "all" });
   const terminal = await currentTerminal();
   const [k, records] = await Promise.all([getDeskKpi({ period: params.period, compare: false, terminals: termList(terminal) }), listCustomerRecordsInScope(terminal)]);
-  const query = params.period === "all" ? "" : `?period=${params.period}`;
-  const byName = new Map(records.map((r) => [r.name.toLowerCase(), r]));
+  // The file is the list on screen: this period (named even when it is All, the export's own default being four weeks), this search and this order.
+  const exportQuery = new URLSearchParams({ period: params.period, ...(one(searchParams?.q)?.trim() ? { q: one(searchParams?.q)!.trim() } : {}), ...(one(searchParams?.sort) ? { sort: one(searchParams?.sort)! } : {}) }).toString();
+  const zone = await workspaceTimezone(currentWorkspaceId());
+  const canAdd = (await checkAccess("dispatch", "billing_details")).ok;
+  const now = new Date();
 
-  // Every customer with finished loads in the period, and every customer with a record even when it has none yet.
-  const known = new Set(k.brokers.map((b) => b.name.toLowerCase()));
-  const all = [...k.brokers, ...records.filter((r) => !known.has(r.name.toLowerCase())).map((r) => empty(r.name))];
-  // A big fleet has hundreds of customers: searched, sorted and paged on the server.
-  const kindOf = (b: BrokerKpi) => { const r = byName.get(b.name.toLowerCase()); return r ? kindLabel(r.kind) : null; };
-  const sorters: Record<string, (b: BrokerKpi) => number | string | null> = {
-    broker: (b) => b.name,
-    kind: kindOf,
-    loads: (b) => b.loads,
-    gross: (b) => b.gross,
-    rpm: (b) => b.rpm,
-    market: (b) => b.marketVariancePct,
-    pay: (b) => b.avgDaysToPay,
-    wait: (b) => b.avgWaitMinutes,
-    ontime: (b) => b.onTimeArrivals,
-    lead: (b) => b.leadDays,
-    rolled: (b) => b.rolled,
-    lost: (b) => b.lost
-  };
-  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-  const list = listPage(all, { q: one(searchParams?.q), sort: one(searchParams?.sort), page: asPage(one(searchParams?.page)), text: (b) => [b.name, byName.get(b.name.toLowerCase())?.mcNumber, kindOf(b)].filter(Boolean).join(" "), sorters });
+  // Every customer with finished loads in the period, and every customer with a record even when it has none yet. A big fleet has hundreds: searched, sorted and paged on the server.
+  const { all, recordOf, sorters, text } = customerList(k.brokers, records, emptyBrokerKpi);
+  const list = listPage(all, { q: one(searchParams?.q), sort: one(searchParams?.sort), page: asPage(one(searchParams?.page)), text, sorters });
   const href = (over: { sort?: string | null; page?: number }) => {
     const u = new URLSearchParams();
     if (params.period !== "all") u.set("period", params.period);
@@ -80,21 +72,29 @@ export default async function CustomersPage({ searchParams }: { searchParams?: R
   const sortHref: SortHref = (key) => ({ href: href({ sort: nextSortParam(list.sort, key) }), dir: list.sort?.key === key ? list.sort.dir : "none" });
 
   const rows: Row[] = list.rows.map((b) => {
-    const rec = byName.get(b.name.toLowerCase());
+    const rec = recordOf(b);
+    // The KPI's bucket for loads with no customer named is not a customer: nothing to open or add.
+    const none = !rec && b.name === NO_CUSTOMER;
+    const to = rec ? `/customers/${rec.id}` : none ? undefined : `/customers/new?name=${encodeURIComponent(b.name)}`;
     return {
       id: b.name,
-      href: rec ? `/customers/${rec.id}` : `/customers/new?name=${encodeURIComponent(b.name)}`,
+      href: to,
       search: [b.name, rec?.mcNumber, rec ? kindLabel(rec.kind) : null].filter(Boolean).join(" "),
       cells: {
-        broker: (
-          <Link className="cut" href={rec ? `/customers/${rec.id}` : `/customers/new?name=${encodeURIComponent(b.name)}`} title={[b.name, rec?.mcNumber ? `MC ${rec.mcNumber}` : null].filter(Boolean).join(" · ")}>
+        broker: to ? (
+          <Link className="cut" href={to} title={[b.name, rec?.mcNumber ? `MC ${rec.mcNumber}` : null].filter(Boolean).join(" · ")}>
             {b.name}
           </Link>
+        ) : (
+          <span className="cut dim" title="Loads with no customer named">{b.name}</span>
         ),
-        kind: rec ? kindLabel(rec.kind) : <span className="dim">no details yet</span>,
-        mc: rec?.mcNumber ?? <span className="dim">Not on file</span>,
+        kind: rec ? kindLabel(rec.kind) : <span className="dim">{none ? "—" : "no details yet"}</span>,
+        mc: rec?.mcNumber ?? <span className="dim">{none ? "—" : "Not on file"}</span>,
+        // Only a record with an MC has an authority to show; a shipper has none.
+        authority: rec?.mcNumber ? <StoredAuthorityChip a={storedAuthority(rec, now)} zone={zone} short /> : <span className="dim">—</span>,
+        terms: rec?.defaultPayTermsDays != null ? `Net ${rec.defaultPayTermsDays}` : <span className="dim">—</span>,
         // The count is the way to their loads.
-        loads: b.loads > 0 ? <Link href={`/loads?view=history&q=${encodeURIComponent(b.name)}`} title={`${b.name}'s loads`}>{b.loads}</Link> : <span className="dim">0</span>,
+        loads: b.loads > 0 && !none ? <Link href={`/loads?view=history&q=${encodeURIComponent(b.name)}`} title={`${b.name}'s loads`}>{b.loads}</Link> : <span className="dim">0</span>,
         gross: usd(b.gross),
         rpm: perMile(b.rpm),
         market: b.marketVariancePct == null ? <span className="dim">no market rate</span> : <span className={b.marketVariancePct < 0 ? "tone-neg" : "tone-pos"}>{signedPct(b.marketVariancePct)}</span>,
@@ -112,8 +112,9 @@ export default async function CustomersPage({ searchParams }: { searchParams?: R
   return (
     <>
       <PageHead title="Customers" sub="Who the loads are for: what each pays, how fast, and how often a load falls through. Open one for its record and its history.">
-        <a className="tl-btn" href={`/export/kpi-brokers${query}`}>Export CSV</a>
-        <Link href="/customers/new" className="tl-btn primary">Add a customer</Link>
+        <a className="tl-btn" href={`/export/kpi-brokers?${exportQuery}`}>Export CSV</a>
+        {/* Adding a record is dispatch's and billing's: a Viewer or a Driver manager would open a form they cannot save. */}
+        {canAdd ? <Link href="/customers/new" className="tl-btn primary">Add a customer</Link> : null}
       </PageHead>
       <Tabs active={params.period} hrefFor={(key) => (key === "all" ? "/customers" : `/customers?period=${key}`)} items={KPI_PERIODS} />
       <p className="t-period">{windowLabel(k.window)}</p>

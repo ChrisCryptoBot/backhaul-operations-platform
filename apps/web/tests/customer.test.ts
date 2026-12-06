@@ -8,7 +8,7 @@ describe("a customer record", () => {
   it("tidies a good form: the name's spaces, the MC as digits, blanks as none", () => {
     const out = validateCustomer(good);
     if (!out.ok) throw new Error(JSON.stringify(out.errors));
-    expect(out.value).toEqual({ name: "Acme Freight", kind: "broker", mcNumber: "123456", contactName: null, contactEmail: "ap@acme.example", contactPhone: "555-0142", defaultPayTermsDays: 30, notes: "pays slow in December" });
+    expect(out.value).toEqual({ name: "Acme Freight", kind: "broker", mcNumber: "123456", contactName: null, contactEmail: "ap@acme.example", contactPhone: "555-0142", apName: null, apEmail: null, apPhone: null, defaultPayTermsDays: 30, notes: "pays slow in December" });
   });
 
   it("needs only a name and a kind: a shipper or direct customer has no MC and that is never a problem", () => {
@@ -17,11 +17,14 @@ describe("a customer record", () => {
   });
 
   it("names each wrong field", () => {
-    const out = validateCustomer({ name: "x", kind: "friend", mcNumber: "12", contactName: "n".repeat(61), contactEmail: "nope", contactPhone: "abc", defaultPayTermsDays: "30.5", notes: "z".repeat(1001) });
+    const out = validateCustomer({ name: "x", kind: "friend", mcNumber: "12", contactName: "n".repeat(61), contactEmail: "nope", contactPhone: "abc", apName: "a".repeat(61), apEmail: "ap@", apPhone: "12", defaultPayTermsDays: "30.5", notes: "z".repeat(1001) });
     if (out.ok) throw new Error("expected errors");
-    expect(Object.keys(out.errors).sort()).toEqual(["contactEmail", "contactName", "contactPhone", "defaultPayTermsDays", "kind", "mcNumber", "name", "notes"]);
+    expect(Object.keys(out.errors).sort()).toEqual(["apEmail", "apName", "apPhone", "contactEmail", "contactName", "contactPhone", "defaultPayTermsDays", "kind", "mcNumber", "name", "notes"]);
     expect(validateCustomer({ ...good, defaultPayTermsDays: "121" }).ok).toBe(false);
     expect(validateCustomer({ ...good, defaultPayTermsDays: "0" })).toMatchObject({ ok: true, value: { defaultPayTermsDays: 0 } }); // pays on receipt
+    // Digits only: Number() read these as 16, 100 and 30.
+    for (const odd of ["0x10", "1e2", "+30", "30 days"]) expect(validateCustomer({ ...good, defaultPayTermsDays: odd })).toMatchObject({ ok: false, errors: { defaultPayTermsDays: "Whole days, 0 to 120." } });
+    expect(validateCustomer({ ...good, defaultPayTermsDays: " 45 " })).toMatchObject({ ok: true, value: { defaultPayTermsDays: 45 } });
   });
 
   it("has three kinds, one of them the shipper or direct customer, and shows a stored record as the form's text", () => {

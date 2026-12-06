@@ -36,6 +36,8 @@ model Workspace {
   emptyRedPct           Decimal? @map("empty_red_pct") @db.Decimal(5, 2)
   defaultPayTermsDays   Int?     @map("default_pay_terms_days")
   detentionGraceMinutes Int?     @map("detention_grace_minutes")
+  /// Months to look back for a shipper first hauled for through a broker, before working with it direct (a caution). Blank is off (Chris, Customers Q5).
+  backSolicitMonths     Int?     @map("back_solicit_months")
   alertPickupHours      Int?     @map("alert_pickup_hours")
   alertSentHours        Int?     @map("alert_sent_hours")
   alertClearanceDays    Int?     @map("alert_clearance_days")
@@ -164,6 +166,15 @@ model Customer {
   contactName         String?  @map("contact_name")
   contactEmail        String?  @map("contact_email")
   contactPhone        String?  @map("contact_phone")
+  /// Accounts payable: who an invoice goes to. Typed only (a rate con never fills it); an invoice bills these when set, else the load's own contact.
+  apName              String?  @map("ap_name")
+  apEmail             String?  @map("ap_email")
+  apPhone             String?  @map("ap_phone")
+  /// The latest FMCSA reading for this record's MC: broker, carrier, inactive or not_found (never "unavailable"), the legal name it gave, and when.
+  /// Cleared when the MC changes. Shown with its date; older than 30 days reads as old (Chris, Customers Q2).
+  authorityState      String?  @map("authority_state")
+  authorityName       String?  @map("authority_name")
+  authorityCheckedAt  DateTime? @map("authority_checked_at")
   /// Used for an invoice to this customer when the load names no terms of its own.
   defaultPayTermsDays Int?     @map("default_pay_terms_days")
   notes               String?

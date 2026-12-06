@@ -1,8 +1,9 @@
 import { normalizeMcNumber } from "./fmcsa";
+import { readWhole } from "./numbers";
 
 /**
- * A customer as a record: what kind it is, its MC if it is a broker or carrier, who to write to about an invoice, the terms it usually pays on,
- * and a note. A load keeps its customer's name as text; this is the profile attached to that name. Checked here and again on the server. Pure.
+ * A customer as a record: what kind it is, its MC if it is a broker or carrier, two contacts (Chris, Customers Q1): the rate con contact (the person on the rate
+ * confirmation, filled from one when blank) and accounts payable (typed only; an invoice goes there when it is set), the terms it usually pays on, and a note. A load keeps its customer's name as text; this is the profile attached to that name. Checked here and again on the server. Pure.
  */
 export const CUSTOMER_KINDS = [
   { key: "broker", label: "Broker" },
@@ -21,6 +22,9 @@ export type CustomerValues = {
   contactName: string;
   contactEmail: string;
   contactPhone: string;
+  apName: string;
+  apEmail: string;
+  apPhone: string;
   /** Whole days, blank for none. */
   defaultPayTermsDays: string;
   notes: string;
@@ -33,16 +37,24 @@ export type CustomerInput = {
   contactName: string | null;
   contactEmail: string | null;
   contactPhone: string | null;
+  apName: string | null;
+  apEmail: string | null;
+  apPhone: string | null;
   defaultPayTermsDays: number | null;
   notes: string | null;
 };
 
-export const BLANK_CUSTOMER: CustomerValues = { name: "", kind: "broker", mcNumber: "", contactName: "", contactEmail: "", contactPhone: "", defaultPayTermsDays: "", notes: "" };
+export const BLANK_CUSTOMER: CustomerValues = { name: "", kind: "broker", mcNumber: "", contactName: "", contactEmail: "", contactPhone: "", apName: "", apEmail: "", apPhone: "", defaultPayTermsDays: "", notes: "" };
 
 export type CustomerCheck = { ok: true; value: CustomerInput } | { ok: false; errors: Partial<Record<keyof CustomerValues, string>> };
 
 const t = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const orNull = (s: string) => (s === "" ? null : s);
+const badEmail = (s: string) => s !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+const badPhone = (s: string) => {
+  const digits = s.replace(/\D/g, "");
+  return s !== "" && (digits.length < 7 || digits.length > 15 || /[^\d\s()+.\-x]/i.test(s));
+};
 
 export function validateCustomer(v: CustomerValues): CustomerCheck {
   const errors: Partial<Record<keyof CustomerValues, string>> = {};
@@ -56,23 +68,27 @@ export function validateCustomer(v: CustomerValues): CustomerCheck {
   const mc = raw === "" ? null : normalizeMcNumber(raw);
   if (raw !== "" && (mc == null || !/^\d{3,8}$/.test(mc))) errors.mcNumber = "Digits only, for example 123456.";
   const email = t(v.contactEmail);
-  if (email !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.contactEmail = "An email address, for example ap@example.com.";
+  if (badEmail(email)) errors.contactEmail = "An email address, for example dispatch@example.com.";
   const phone = t(v.contactPhone);
-  const digits = phone.replace(/\D/g, "");
-  if (phone !== "" && (digits.length < 7 || digits.length > 15 || /[^\d\s()+.\-x]/i.test(phone))) errors.contactPhone = "A phone number, for example 555-0142.";
+  if (badPhone(phone)) errors.contactPhone = "A phone number, for example 555-0142.";
   if (t(v.contactName).length > 60) errors.contactName = "Too long (60 characters at most).";
-  const termsRaw = t(v.defaultPayTermsDays);
+  const apEmail = t(v.apEmail);
+  if (badEmail(apEmail)) errors.apEmail = "An email address, for example ap@example.com.";
+  const apPhone = t(v.apPhone);
+  if (badPhone(apPhone)) errors.apPhone = "A phone number, for example 555-0142.";
+  if (t(v.apName).length > 60) errors.apName = "Too long (60 characters at most).";
+  // Digits only: Number() would read "0x10" as 16 and "1e2" as 100 (Customers m2).
+  const n = readWhole(v.defaultPayTermsDays);
   let terms: number | null = null;
-  if (termsRaw !== "") {
-    const n = Number(termsRaw);
+  if (n != null) {
     if (!Number.isInteger(n) || n < 0 || n > 120) errors.defaultPayTermsDays = "Whole days, 0 to 120.";
     else terms = n;
   }
   if (t(v.notes).length > 1000) errors.notes = "Too long (1,000 characters at most).";
   if (Object.keys(errors).length > 0) return { ok: false, errors };
-  return { ok: true, value: { name, kind: kind!.key, mcNumber: mc, contactName: orNull(t(v.contactName)), contactEmail: orNull(email), contactPhone: orNull(phone), defaultPayTermsDays: terms, notes: orNull(t(v.notes)) } };
+  return { ok: true, value: { name, kind: kind!.key, mcNumber: mc, contactName: orNull(t(v.contactName)), contactEmail: orNull(email), contactPhone: orNull(phone), apName: orNull(t(v.apName)), apEmail: orNull(apEmail), apPhone: orNull(apPhone), defaultPayTermsDays: terms, notes: orNull(t(v.notes)) } };
 }
 
-export function toCustomerValues(c: { name: string; kind: string; mcNumber: string | null; contactName: string | null; contactEmail: string | null; contactPhone: string | null; defaultPayTermsDays: number | null; notes: string | null }): CustomerValues {
-  return { name: c.name, kind: c.kind, mcNumber: c.mcNumber ?? "", contactName: c.contactName ?? "", contactEmail: c.contactEmail ?? "", contactPhone: c.contactPhone ?? "", defaultPayTermsDays: c.defaultPayTermsDays == null ? "" : String(c.defaultPayTermsDays), notes: c.notes ?? "" };
+export function toCustomerValues(c: { name: string; kind: string; mcNumber: string | null; contactName: string | null; contactEmail: string | null; contactPhone: string | null; apName?: string | null; apEmail?: string | null; apPhone?: string | null; defaultPayTermsDays: number | null; notes: string | null }): CustomerValues {
+  return { name: c.name, kind: c.kind, mcNumber: c.mcNumber ?? "", contactName: c.contactName ?? "", contactEmail: c.contactEmail ?? "", contactPhone: c.contactPhone ?? "", apName: c.apName ?? "", apEmail: c.apEmail ?? "", apPhone: c.apPhone ?? "", defaultPayTermsDays: c.defaultPayTermsDays == null ? "" : String(c.defaultPayTermsDays), notes: c.notes ?? "" };
 }

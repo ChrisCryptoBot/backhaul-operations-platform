@@ -1,4 +1,5 @@
 import type { Terminals } from "@/lib/scope";
+import { billToContact } from "./bill-to";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { billedOf } from "@/lib/billed";
@@ -177,7 +178,8 @@ export async function invoiceLoad(loadId: string, opts: { includeDetention?: boo
         number,
         issuedAt: issued.at,
         termsDays: terms,
-        billTo: { name: load.brokerName, mc: load.brokerMcNumber, email: load.brokerEmail, phone: load.brokerPhone },
+        // The customer's accounts payable when its record has it, else the load's own contact (Customers Q1).
+        billTo: { name: load.brokerName, mc: load.brokerMcNumber, ...(await billToContact(tx, workspaceId, load)) },
         lines: lines.map((l) => ({ loadId, label: l.label, amount: l.amount })),
         loadIds: [loadId]
       });
@@ -1007,7 +1009,7 @@ export async function invoiceLoads(loadIds: string[], form: { number?: string; t
         number,
         issuedAt: issued.at,
         termsDays: terms,
-        billTo: { name: first.brokerName, mc: first.brokerMcNumber, email: first.brokerEmail, phone: first.brokerPhone },
+        billTo: { name: first.brokerName, mc: first.brokerMcNumber, ...(await billToContact(tx, workspaceId, first)) },
         lines: perLoad.flatMap((p) => p.lines),
         loadIds: ids
       });

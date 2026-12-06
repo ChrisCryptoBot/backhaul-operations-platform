@@ -115,6 +115,26 @@ export async function listEntityAudit(entityId: string, limit = 25, workspaceId 
   return rows.map(toRow);
 }
 
+/**
+ * A customer record's history, newest first (Customers m4): found by its id, so a rename keeps its events and "Sample Freight" never shows "Sample Freight Co"'s. Events written
+ * before customer events carried an id are matched by the name they began with ("<name> added", "<name>: changed").
+ */
+export async function listCustomerAudit(id: string, name: string, limit = 8, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
+  const actions = AUDIT_GROUPS.find((g) => g.key === "customers")!.actions;
+  const rows = await prisma.auditEvent.findMany({
+    where: {
+      workspaceId,
+      OR: [
+        { entityId: id },
+        { entityId: null, action: { in: actions }, OR: [{ summary: { startsWith: `${name}:`, mode: "insensitive" } }, { summary: { startsWith: `${name} added`, mode: "insensitive" } }] }
+      ]
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: limit
+  });
+  return rows.map(toRow);
+}
+
 /** The activity feed on a load. */
 /** `seesPay` false: the pay is taken out of the events that name it, and their before/after are left off (lib/audit-diff.ts summaryWithoutPay). */
 export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId(), opts: { seesPay?: boolean } = {}): Promise<AuditRow[]> {

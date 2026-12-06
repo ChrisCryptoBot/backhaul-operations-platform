@@ -136,7 +136,6 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): quote-module-readiness.md, verdict-card.md, desk-r2-r3-b4-b6-status.md, math-audit-status.md, math-audit-gate.md, spend-guardrails-status.md, desk-uses-existing-keys.md, rate-con-paid-import.md, rate-con-ml-flywheel-later.md, rate-con-bucket.md, seal-and-rate-con-plan.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\module-under-review-quote-structured-hickey-of-8ca43a56-2a89-41c5-96ff-d6752b9d8eb0.md
-  - C:\Users\14698\.claude\plans\pasted-content-id-c48a-you-are-sharded-snail.md
   - C:\Users\14698\.claude\plans\wild-zooming-melody-of-1f0bb04e-5762-496c-ac7b-86b0db8779b5.md
 Desk docs (dispatch-desk/docs): VERDICT_CARD.md, DESIGN_BRIEF.md, LOAD_IMPORT.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Quote.dc.html, VerdictCard.dc.html, RateCons.dc.html

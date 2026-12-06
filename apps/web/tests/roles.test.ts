@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAPABILITIES, GRANTS, ROLES, ROLE_LABEL, can, canAny, cleanGrants, whoCan, type Capability, type Role } from "../src/lib/roles";
+import { CAPABILITIES, GRANTS, ROLES, ROLE_LABEL, can, canAny, cleanGrants, whoCan, whoCanAny, type Capability, type Role } from "../src/lib/roles";
 
 /**
  * Who may do what, as one table. The desk has five roles that are not in a line (accounting is not "above" a dispatcher), so each role is a list of named capabilities; an admin can
@@ -87,5 +87,10 @@ describe("saying who can", () => {
     expect(whoCan("bill")).toBe("Accounting or Admin");
     expect(whoCan("dispatch")).toBe("Dispatcher or Admin");
     expect(whoCan("figures")).toBe("Dispatcher, Accounting or Admin");
+  });
+  it("an action two capabilities share names every role that can (the /geo/suggest refusal named only Dispatcher)", () => {
+    expect(whoCanAny(["dispatch", "billing_details"])).toBe("Dispatcher, Accounting or Admin");
+    expect(whoCanAny(["dispatch"])).toBe(whoCan("dispatch"));
+    expect(whoCanAny([])).toBe("An admin");
   });
 });
