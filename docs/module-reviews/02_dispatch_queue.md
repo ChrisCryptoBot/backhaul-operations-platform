@@ -44,7 +44,7 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/lib/driver-status.ts
   - src/lib/relay.ts
   - src/lib/pay.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): assignAction, assignOptionsAction, assignFromQueueAction, unassignAction, recallAction, sendAction, sendInlineAction, assignAndSendAction, retryBridgeAction, retryInlineAction, respondAction, respondInlineAction, offerTextAction, pullAnswersNowAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): assignAction, assignOptionsAction, receiveOptionsAction, assignFromQueueAction, unassignAction, recallAction, sendAction, sendInlineAction, assignAndSendAction, retryBridgeAction, retryInlineAction, respondAction, respondInlineAction, offerTextAction, pullAnswersNowAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): Assignment, AssignmentEvent, BridgeOutbox
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/dispatch-queue.test.ts
@@ -101,6 +101,7 @@ Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\i-want-you-to-synthetic-canyon-of-0883a2c4-5eb3-4f72-8b98-4272323ba175.md
   - C:\Users\14698\.claude\plans\review-prev-finalziation-plan-async-shamir-of-5ca0472d-2830-4a10-91e0-8679e19e3269.md
   - C:\Users\14698\.claude\plans\im-a-bit-worried-jiggly-cherny.md
+  - C:\Users\14698\.claude\plans\bubbly-sparking-feigenbaum-of-5bb9d39e-8a1c-4113-85ae-7389492b214d.md
 Desk docs (dispatch-desk/docs): DRIVER_LINK_DESIGN.md, DRIVER_SHIFTS.md, RELAY_DESIGN.md, BATON_CONTRACT_V3.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Dispatch.dc.html
 

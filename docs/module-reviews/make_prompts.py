@@ -272,7 +272,7 @@ PHASE 3: THE PLAN
 End with ExitPlanMode.
 """
 
-# ------------------------------------------------------------------ the 27 modules
+# ------------------------------------------------------------------ the 26 modules (Rate confirmations is inside Quote since 2026-12-05)
 M = []
 
 
@@ -617,6 +617,7 @@ mod(
     actions=[
         "assignAction",
         "assignOptionsAction",
+        "receiveOptionsAction",
         "assignFromQueueAction",
         "unassignAction",
         "recallAction",
@@ -683,6 +684,7 @@ mod(
         "i-want-you-to-synthetic-canyon-of-0883a2c4-5eb3-4f72-8b98-4272323ba175.md",
         "review-prev-finalziation-plan-async-shamir-of-5ca0472d-2830-4a10-91e0-8679e19e3269.md",
         "im-a-bit-worried-jiggly-cherny.md",
+        "bubbly-sparking-feigenbaum-of-5bb9d39e-8a1c-4113-85ae-7389492b214d.md",
     ],
     docs=[
         "DRIVER_LINK_DESIGN.md",
@@ -703,82 +705,9 @@ mod(
 )
 
 mod(
-    3,
-    "Rate confirmations",
-    "RC (inside Quote)",
-    ["/rate-cons (redirects to /quote since aa80c75)", "/quote rate-con intake"],
-    "quote",
-    [
-        "src/app/(desk)/rate-cons",
-        "src/components/desk/rate-con-intake.tsx",
-        "src/server/ratecon/reader.ts",
-        "src/server/ratecon/save.ts",
-        "src/server/ratecon/map.ts",
-        "src/server/ratecon/meter.ts",
-        "src/server/ratecon/recent.ts",
-        "src/server/ratecon/fixtures.ts",
-        "src/server/tl/usage.ts",
-        "src/server/tl/twins.ts",
-        "src/lib/rate-con-checks.ts",
-        "src/lib/rate-con-miles.ts",
-        "src/lib/rate-con-to-quote.ts",
-        "src/lib/quote-file-store.ts",
-        "src/lib/pdf-pages.ts",
-        "src/truelane/rate-con/core.ts",
-        "src/truelane/lib/rateCon/equipment.ts",
-        "src/truelane/lib/rateCon/stopTime.ts",
-        "src/truelane/lib/rateCon/types.ts",
-    ],
-    actions=["readSampleRateConAction", "readUploadedRateConAction", "saveRateConAction"],
-    models=["ServiceUsage"],
-    tests=[
-        "tests/rate-con-checks.test.ts",
-        "tests/rate-con-miles.test.ts",
-        "tests/rate-con-to-quote.test.ts",
-        "tests/ratecon-reader.test.ts",
-        "tests/stop-zones.test.ts",
-        "tests/integration/tl-ratecon.integration.test.ts",
-        "tests/integration/quote-ratecon-unified.integration.test.ts",
-        "tests/integration/tl-wave5.integration.test.ts",
-        "tests/integration/tl-waveB2.integration.test.ts",
-        "tests/integration/tl-waveC0.integration.test.ts",
-        "tests/integration/usage.integration.test.ts",
-    ],
-    phone=[
-        "supabase/functions/rate-con-extract/core.ts",
-        "supabase/functions/rate-con-extract/index.ts",
-        "supabase/functions/_shared/spend.ts",
-        "lib/rateCon/checks.ts",
-        "lib/rateCon/equipment.ts",
-        "lib/rateCon/stopTime.ts",
-        "lib/rateCon/types.ts",
-        "supabase/migrations/20261031000000_spend_guardrails.sql",
-    ],
-    memory=[
-        "rate-con-paid-import.md",
-        "rate-con-ml-flywheel-later.md",
-        "rate-con-bucket.md",
-        "spend-guardrails-status.md",
-        "seal-and-rate-con-plan.md",
-        "desk-uses-existing-keys.md",
-    ],
-    plans=["module-under-review-quote-structured-hickey-of-8ca43a56-2a89-41c5-96ff-d6752b9d8eb0.md"],
-    docs=["LOAD_IMPORT.md", "DESIGN_BRIEF.md"],
-    handoff=["RateCons.dc.html"],
-    workflows="broker emails a rate con PDF; dispatcher drops it into Quote intake, inspects extracted stops/miles/rates/MC, fixes any misread fields, routes straight to Quote verdict or saves directly as a load; handling a revised rate con for an already-booked load; bookmark redirect from `/rate-cons` to `/quote`.",
-    chaos="scanned/rotated/photographed or password-protected PDF; two loads on one document; revised rate con with a new rate or stop change; rate con for a load already on the desk (twin warning vs override); broker name differing from existing customer record; missing stops or ambiguous stop times; Anthropic service down, timed out, or over monthly spend ceiling; prompt injection inside a broker PDF.",
-    edges="amounts with currency symbols, commas, cents, or hex; dates without a year; stop time zones vs workspace zone; PDF exceeding size (10 MB) or page limit (`pdf-pages.ts`); non-PDF/spoofed MIME uploads; misread MC number; double-click saving duplicate loads; parity drift between vendored `src/truelane/rate-con/core.ts` and `TRUELANE/supabase/functions/rate-con-extract/core.ts`.",
-    partners="Anthropic API for extraction (model, `max_tokens`, cost per doc, `DESK_SERVICES_OFF` & `ServiceUsage` / `ops_service_switches` ceilings); FMCSA lookups for broker MC (`server/fmcsa`); Mapbox miles (`rate-con-miles.ts`); future ML ingestion flywheel (`rate-con-ml-flywheel-later`).",
-    compliance="49 CFR 371.3 (broker transaction records); 49 CFR Part 379 Appendix A (retention of rate confirmations with freight bills); PII/signature/bank-detail handling in uploaded PDFs and extraction telemetry.",
-    infra="cost per extraction and per-plan monthly caps (`Starter 10 / Growth 25 / Pro 50` in `spend-guardrails-status.md`); what the UI shows when ceiling blocks extraction (clean manual fallback?); PDF/image file storage cleanup if upload is abandoned; extraction latency and server action body limits.",
-    roles="who may upload, read (`readSample`/`readUploaded`), and save (`saveRateConAction`); whether `accounting`, `driver_manager`, or `viewer` can trigger paid extraction directly or read pre-booking rate-con drafts; terminal fence when assigning truck/driver on save.",
-    ux="drop zone & keyboard upload accessibility; IndexedDB/sessionStorage file & draft survival (`quote-file-store.ts`, `rate-con-intake.tsx`) across page navigation/refresh so a paid read is never lost; typed fields win over re-extraction; review hierarchy at 1024/1440 (`RateCons.dc.html`); honest errors (never silent fail).",
-)
-
-mod(
     4,
-    "Quote a load",
-    "QT",
+    "Quote",
+    "QT (with rate confirmations)",
     [
         "/quote",
         "/kpi/quotes (Quote decisions report)",
@@ -787,6 +716,8 @@ mod(
         "GET /fmcsa/lookup",
         "GET /fuel/eia",
         "/export/quote-decisions",
+        "/rate-cons (redirects to /quote since aa80c75)",
+        "/quote rate-con intake",
     ],
     "quote,kpi/quotes",
     [
@@ -831,6 +762,24 @@ mod(
         "src/truelane/lib/domain/loadEconomics.ts",
         "src/truelane/lib/calculate/acceptGate.ts",
         "src/truelane/lib/fuelSurcharge.ts",
+        "src/app/(desk)/rate-cons",
+        "src/components/desk/rate-con-intake.tsx",
+        "src/server/ratecon/reader.ts",
+        "src/server/ratecon/save.ts",
+        "src/server/ratecon/map.ts",
+        "src/server/ratecon/meter.ts",
+        "src/server/ratecon/recent.ts",
+        "src/server/ratecon/fixtures.ts",
+        "src/server/tl/usage.ts",
+        "src/server/tl/twins.ts",
+        "src/lib/rate-con-checks.ts",
+        "src/lib/rate-con-miles.ts",
+        "src/lib/rate-con-to-quote.ts",
+        "src/lib/pdf-pages.ts",
+        "src/truelane/rate-con/core.ts",
+        "src/truelane/lib/rateCon/equipment.ts",
+        "src/truelane/lib/rateCon/stopTime.ts",
+        "src/truelane/lib/rateCon/types.ts",
     ],
     actions=[
         "priceQuoteAction",
@@ -839,9 +788,17 @@ mod(
         "bookQuoteAction",
         "passQuoteAction",
         "discardQuoteAction",
+        "readSampleRateConAction",
+        "readUploadedRateConAction",
+        "saveRateConAction",
     ],
-    models=["LoadDecision"],
-    exports=["quote-decisions"],
+    models=[
+        "LoadDecision",
+        "ServiceUsage",
+    ],
+    exports=[
+        "quote-decisions",
+    ],
     tests=[
         "tests/quote.test.ts",
         "tests/quote-bar.test.ts",
@@ -874,6 +831,16 @@ mod(
         "tests/integration/tl-waveC1.integration.test.ts",
         "tests/perf/quote-context.perf.test.ts",
         "tests/perf/scale.perf.test.ts",
+        "tests/rate-con-checks.test.ts",
+        "tests/rate-con-miles.test.ts",
+        "tests/rate-con-to-quote.test.ts",
+        "tests/ratecon-reader.test.ts",
+        "tests/stop-zones.test.ts",
+        "tests/integration/tl-ratecon.integration.test.ts",
+        "tests/integration/tl-wave5.integration.test.ts",
+        "tests/integration/tl-waveB2.integration.test.ts",
+        "tests/integration/tl-waveC0.integration.test.ts",
+        "tests/integration/usage.integration.test.ts",
     ],
     phone=[
         "lib/domain/evaluateLoad.ts",
@@ -882,6 +849,14 @@ mod(
         "lib/domain/marketVariance.ts",
         "lib/calculate/acceptGate.ts",
         "lib/fuelSurcharge.ts",
+        "supabase/functions/rate-con-extract/core.ts",
+        "supabase/functions/rate-con-extract/index.ts",
+        "supabase/functions/_shared/spend.ts",
+        "lib/rateCon/checks.ts",
+        "lib/rateCon/equipment.ts",
+        "lib/rateCon/stopTime.ts",
+        "lib/rateCon/types.ts",
+        "supabase/migrations/20261031000000_spend_guardrails.sql",
     ],
     memory=[
         "quote-module-readiness.md",
@@ -891,21 +866,33 @@ mod(
         "math-audit-gate.md",
         "spend-guardrails-status.md",
         "desk-uses-existing-keys.md",
+        "rate-con-paid-import.md",
+        "rate-con-ml-flywheel-later.md",
+        "rate-con-bucket.md",
+        "seal-and-rate-con-plan.md",
     ],
     plans=[
         "module-under-review-quote-structured-hickey-of-8ca43a56-2a89-41c5-96ff-d6752b9d8eb0.md",
         "pasted-content-id-c48a-you-are-sharded-snail.md",
     ],
-    docs=["VERDICT_CARD.md", "DESIGN_BRIEF.md"],
-    handoff=["Quote.dc.html", "VerdictCard.dc.html"],
-    workflows="broker calls with a lane and rate: enter or paste brief (`quote-parser.ts`), measure road route, price against truck/nearest-25 floor, inspect verdict, counter, book (freezing snapshot) or pass/discard; reopening yesterday's quote; reviewing Quote decisions (`/kpi/quotes` & `/export/quote-decisions`); checking every Q1–Q5 item in the earlier Quote review plan.",
-    chaos="broker's authority revoked or carrier-only; quote booked twice (double-click or stale tab); fuel price moved since quote; quote reopened after load was booked; hazmat or oversize load; multi-stop quote; Mapbox `/geo/measure` fails (must refuse straight-line fallback, never fabricate miles).",
-    edges="per-mile vs flat surcharge units; deadhead unknown; truck with no cost profile; floor parity with the vendored phone math (`truelane-domain.test.ts`, `parity-drift.test.ts`); quote typed in one timezone for stops in other zones; firstOffer vs final offer tracking on `LoadDecision`; freezing floor/benchmark/fuel on `bookQuoteAction`.",
-    partners="FMCSA QCMobile / SAFER (`/fmcsa/lookup`, key, rate limits, outages, caching); market rate sources (DAT, Truckstop, Greenscreens licensing — `[SOURCED]` only); EIA diesel prices (`server/fuel/eia.ts`, `/fuel/eia`); Mapbox (`/geo/suggest` temporary vs `/geo/measure` permanent TOS & spend caps).",
-    compliance="49 CFR Part 365 / 371 (operating authority: who may broker vs carry); 49 CFR 387.307 (broker bond/trust as counterparty signal); hazmat registration (49 CFR Part 107 Subpart G) when freight is hazmat; Mapbox API terms on storing coordinates/routes.",
-    infra="FMCSA, EIA, and Mapbox call counts, `ServiceUsage` spend ceilings (`server/tl/budget.ts`), and caching (`answer-cache.ts`); quote context query perf at 500 trucks (`quote-context.perf.test.ts`); `/kpi/quotes` pagination and CSV export size.",
-    roles="`accounting`, `driver_manager`, and `viewer` reaching quote actions or `/geo/*`/`/fmcsa/lookup`/`/fuel/eia` directly; `/kpi/quotes` & `/export/quote-decisions` role scope (admin sees all vs dispatcher sees own); who sees break-even floor and margin vs rate; terminal fence on trucks/quotes.",
-    ux="`VerdictCard` ticket glow, ladder, and zero left-edge strips (`VERDICT_CARD.md`); `useDraft` persistence on every quote field and modal (`quote-desk.tsx`); `AddressInput` keyboard selection; typed-wins protection when lookups return; `quote-terminal.css` cascade & ratchets; 1024/1440 layout at Night & Day.",
+    docs=[
+        "VERDICT_CARD.md",
+        "DESIGN_BRIEF.md",
+        "LOAD_IMPORT.md",
+    ],
+    handoff=[
+        "Quote.dc.html",
+        "VerdictCard.dc.html",
+        "RateCons.dc.html",
+    ],
+    workflows="broker calls with a lane and rate: enter or paste brief (`quote-parser.ts`), measure road route, price against truck/nearest-25 floor, inspect verdict, counter, book (freezing snapshot) or pass/discard; reopening yesterday's quote; reviewing Quote decisions (`/kpi/quotes` & `/export/quote-decisions`); checking every Q1–Q5 item in the earlier Quote review plan. Rate confirmations (folded into Quote; was its own module until 2026-12-05): broker emails a rate con PDF; dispatcher drops it into Quote intake, inspects extracted stops/miles/rates/MC, fixes any misread fields, routes straight to Quote verdict or saves directly as a load; handling a revised rate con for an already-booked load; bookmark redirect from `/rate-cons` to `/quote`.",
+    chaos="broker's authority revoked or carrier-only; quote booked twice (double-click or stale tab); fuel price moved since quote; quote reopened after load was booked; hazmat or oversize load; multi-stop quote; Mapbox `/geo/measure` fails (must refuse straight-line fallback, never fabricate miles). Rate confirmations (folded into Quote; was its own module until 2026-12-05): scanned/rotated/photographed or password-protected PDF; two loads on one document; revised rate con with a new rate or stop change; rate con for a load already on the desk (twin warning vs override); broker name differing from existing customer record; missing stops or ambiguous stop times; Anthropic service down, timed out, or over monthly spend ceiling; prompt injection inside a broker PDF.",
+    edges="per-mile vs flat surcharge units; deadhead unknown; truck with no cost profile; floor parity with the vendored phone math (`truelane-domain.test.ts`, `parity-drift.test.ts`); quote typed in one timezone for stops in other zones; firstOffer vs final offer tracking on `LoadDecision`; freezing floor/benchmark/fuel on `bookQuoteAction`. Rate confirmations (folded into Quote; was its own module until 2026-12-05): amounts with currency symbols, commas, cents, or hex; dates without a year; stop time zones vs workspace zone; PDF exceeding size (10 MB) or page limit (`pdf-pages.ts`); non-PDF/spoofed MIME uploads; misread MC number; double-click saving duplicate loads; parity drift between vendored `src/truelane/rate-con/core.ts` and `TRUELANE/supabase/functions/rate-con-extract/core.ts`.",
+    partners="FMCSA QCMobile / SAFER (`/fmcsa/lookup`, key, rate limits, outages, caching); market rate sources (DAT, Truckstop, Greenscreens licensing — `[SOURCED]` only); EIA diesel prices (`server/fuel/eia.ts`, `/fuel/eia`); Mapbox (`/geo/suggest` temporary vs `/geo/measure` permanent TOS & spend caps). Rate confirmations (folded into Quote; was its own module until 2026-12-05): Anthropic API for extraction (model, `max_tokens`, cost per doc, `DESK_SERVICES_OFF` & `ServiceUsage` / `ops_service_switches` ceilings); FMCSA lookups for broker MC (`server/fmcsa`); Mapbox miles (`rate-con-miles.ts`); future ML ingestion flywheel (`rate-con-ml-flywheel-later`).",
+    compliance="49 CFR Part 365 / 371 (operating authority: who may broker vs carry); 49 CFR 387.307 (broker bond/trust as counterparty signal); hazmat registration (49 CFR Part 107 Subpart G) when freight is hazmat; Mapbox API terms on storing coordinates/routes. Rate confirmations (folded into Quote; was its own module until 2026-12-05): 49 CFR 371.3 (broker transaction records); 49 CFR Part 379 Appendix A (retention of rate confirmations with freight bills); PII/signature/bank-detail handling in uploaded PDFs and extraction telemetry.",
+    infra="FMCSA, EIA, and Mapbox call counts, `ServiceUsage` spend ceilings (`server/tl/budget.ts`), and caching (`answer-cache.ts`); quote context query perf at 500 trucks (`quote-context.perf.test.ts`); `/kpi/quotes` pagination and CSV export size. Rate confirmations (folded into Quote; was its own module until 2026-12-05): cost per extraction and per-plan monthly caps (`Starter 10 / Growth 25 / Pro 50` in `spend-guardrails-status.md`); what the UI shows when ceiling blocks extraction (clean manual fallback?); PDF/image file storage cleanup if upload is abandoned; extraction latency and server action body limits.",
+    roles="`accounting`, `driver_manager`, and `viewer` reaching quote actions or `/geo/*`/`/fmcsa/lookup`/`/fuel/eia` directly; `/kpi/quotes` & `/export/quote-decisions` role scope (admin sees all vs dispatcher sees own); who sees break-even floor and margin vs rate; terminal fence on trucks/quotes. Rate confirmations (folded into Quote; was its own module until 2026-12-05): who may upload, read (`readSample`/`readUploaded`), and save (`saveRateConAction`); whether `accounting`, `driver_manager`, or `viewer` can trigger paid extraction directly or read pre-booking rate-con drafts; terminal fence when assigning truck/driver on save.",
+    ux="`VerdictCard` ticket glow, ladder, and zero left-edge strips (`VERDICT_CARD.md`); `useDraft` persistence on every quote field and modal (`quote-desk.tsx`); `AddressInput` keyboard selection; typed-wins protection when lookups return; `quote-terminal.css` cascade & ratchets; 1024/1440 layout at Night & Day. Rate confirmations (folded into Quote; was its own module until 2026-12-05): drop zone & keyboard upload accessibility; IndexedDB/sessionStorage file & draft survival (`quote-file-store.ts`, `rate-con-intake.tsx`) across page navigation/refresh so a paid read is never lost; typed fields win over re-extraction; review hierarchy at 1024/1440 (`RateCons.dc.html`); honest errors (never silent fail).",
 )
 
 mod(
@@ -2772,7 +2759,8 @@ mod(
 )
 
 # ------------------------------------------------------------------ validate & write
-assert len(M) == 27, f"Expected 27 modules, got {len(M)}"
+# Rate confirmations was folded into Quote on 2026-12-05 (number 3 is left unused so the other prompt files keep their names).
+assert len(M) == 26, f"Expected 26 modules, got {len(M)}"
 
 # Deduplicate check & lens check
 REQ_LENSES = ("workflows", "chaos", "edges", "partners", "compliance", "infra", "roles", "ux")

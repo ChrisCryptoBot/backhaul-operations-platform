@@ -8,8 +8,7 @@ One file per sidebar module (`01_loads.md` through `27_settings.md`). Each file 
 |---|---|---|---|
 | 01 | Loads | LD | yes (final plan, relay design, detention evidence B7, phone-desk sync) |
 | 02 | Dispatch queue | DQ | yes (P0–P4 plan, relay design, phone-desk sync) |
-| 03 | Rate confirmations (now inside Quote) | RC | yes (unified Quote review; `/rate-cons` redirects to `/quote` since `aa80c75`) |
-| 04 | Quote a load | QT | yes (two reviews merged + R2/R3/B4/B6 hardening) |
+| 04 | Quote (with rate confirmations) | QT | yes (two reviews merged + R2/R3/B4/B6 hardening) |
 | 05 | Invoices | IV | yes (full review + money plan; phases A & B built; C & D wait on answers) |
 | 06 | Settlements | ST | yes (two reviews; plan complete 2026-11-29 + money plan + phone-desk sync) |
 | 07 | Payroll | PY | yes (plan complete + money plan) |
@@ -63,9 +62,9 @@ Every sub-route, API endpoint, cron, export, and cross-cutting boundary in `disp
 |---|---|
 | `/loads/import`, `/loads/import/weekly`, `/documents/*`, `/detention/[loadId]`, `/search`, `/export/loads`, `GET /api/v1/loads` | `01_loads.md` (weekly history also in `21_leak_ledger.md`) |
 | `POST /(public)/bridge/cron` (dispatch/answers, docs, stops, messages, pay, receipts, questions, invites) | `02_dispatch_queue.md`, plus touchpoints in `01_loads.md`, `06_settlements.md`, `10_drivers.md`, `15_messages.md` |
-| `/rate-cons` (redirect since `aa80c75`) & Quote rate-con intake | `03_rate_confirmations.md` |
-| `/kpi/quotes`, `/export/quote-decisions`, `/geo/measure`, `/geo/suggest`, `/fuel/eia` | `04_quote_a_load.md` (`/fuel/eia` also `08_fuel.md`) |
-| `/fmcsa/lookup` | `04_quote_a_load.md`, `19_customers.md` |
+| `/rate-cons` (redirect since `aa80c75`) & Quote rate-con intake | `04_quote.md` (folded into Quote 2026-12-05) |
+| `/kpi/quotes`, `/export/quote-decisions`, `/geo/measure`, `/geo/suggest`, `/fuel/eia` | `04_quote.md` (`/fuel/eia` also `08_fuel.md`) |
+| `/fmcsa/lookup` | `04_quote.md`, `19_customers.md` |
 | `/invoices/[id]`, `/invoices/[id]/pdf`, `/invoices/[id]/packet`, `/invoices/factoring`, `/invoices/journal`, `/invoices/schedule`, `/export/invoices`, `GET /api/v1/invoices`, `GET /api/v1/payments` | `05_invoices.md` |
 | `/settlements/[id]`, `/settlements/[id]/pdf`, `/receipts/[id]`, `/export/settlements`, `/export/settlement-lines`, `GET /api/v1/settlements` | `06_settlements.md` |
 | `/payroll/1099`, `/export/payroll-import`, `/export/contractor-1099` | `07_payroll.md` |
