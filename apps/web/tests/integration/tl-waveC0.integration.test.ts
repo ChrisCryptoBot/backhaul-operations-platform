@@ -10,7 +10,6 @@ import { getInvoice, invoiceLoad, markLoadPaid, undoPaid } from "@/server/tl/inv
 import { getLoadDetail, listBoardRows } from "@/server/tl/queries";
 import { deleteLoad, restoreLoad } from "@/server/tl/remove";
 import { finalizeSettlement, startSettlement } from "@/server/tl/settlement";
-import { DuplicateLoadError, saveReviewedDraft, type ReviewedDraft } from "@/server/ratecon/save";
 import { num } from "@/server/tl/convert";
 
 /**
@@ -219,43 +218,6 @@ describe.skipIf(!run)("core load integrity on the demo database", () => {
     const billed = await mkLoad("DELBILLED", { status: "completed", completedAt: at("2027-04-06T10:00"), paymentStatus: "invoiced", invoiceNumber: "WC0-INV-DEL", invoicedAmount: 1100, invoicedAt: new Date() });
     expect(await deleteLoad({ loadId: billed.id, reason: "mistake" })).toMatchObject({ ok: false, error: expect.stringContaining("invoiced") });
     expect((await prisma.load.findUniqueOrThrow({ where: { id: billed.id } })).deletedAt).toBeNull();
-  });
-
-  describe("a rate confirmation saved as a load", () => {
-    const draft = (over: Partial<ReviewedDraft["load"]> = {}): ReviewedDraft => ({
-      load: { brokerName: "WC0 Broker", brokerMcNumber: "123456", loadNumber: "WC0-RC-1", poNumber: null, originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", trailerType: "dry_van", quotedRevenue: 1300, loadedMiles: 452.6, payTermsDays: 30, paymentTerms: "Net 30", stopsCount: 2, pickupNumbers: [], deliveryNumbers: [], channel: "rate_con", status: "draft", ...over },
-      stops: [
-        { stopSequence: 1, stopType: "pickup", stopRole: "pickup", addressString: "Dallas, TX", facilityName: null, timeWindowEarliest: at("2027-05-03T08:00"), timeWindowLatest: at("2027-05-03T09:00"), referenceNumbers: [], contactPhone: null, stopNotes: null },
-        { stopSequence: 2, stopType: "delivery", stopRole: "delivery", addressString: "Tulsa, OK", facilityName: null, timeWindowEarliest: at("2027-05-03T16:00"), timeWindowLatest: at("2027-05-03T17:00"), referenceNumbers: [], contactPhone: null, stopNotes: null }
-      ],
-      printed: { commodity: "Paper", weightLbs: 41000, fuelSurchargeIncluded: null, dockTerms: "Two hours free, then $50 an hour", detentionFreeMinutes: 120, detentionHourlyRate: 50, notes: "Call ahead", accessorials: [], tonuOnly: false },
-      warnings: [],
-      confirmed: true,
-      fileName: "rate-con-wc0.pdf"
-    });
-
-    test("keeps the weight, the notes and dock terms, the file name, decimal miles and the document's detention terms, and refuses a second load with the same number", async () => {
-      const saved = await saveReviewedDraft(draft());
-      const row = await prisma.load.findUniqueOrThrow({ where: { id: saved.id } });
-      expect(row).toMatchObject({ weightLbs: 41000, rateConPath: "rate-con-wc0.pdf", snapshotFreeGraceMinutes: 120 });
-      expect(num(row.loadedMiles)).toBe(452.6);
-      expect(num(row.snapshotDetentionRate)).toBe(50);
-      expect(row.notes).toBe("Call ahead\nDock terms: Two hours free, then $50 an hour");
-
-      const twice = await saveReviewedDraft(draft()).catch((e) => e);
-      expect(twice).toBeInstanceOf(DuplicateLoadError);
-      expect((twice as DuplicateLoadError).loadId).toBe(saved.id);
-      // The same number from another named broker is another load; the same broker saves when asked to.
-      expect(await saveReviewedDraft(draft({ brokerName: "WC0 Other Broker" })).then((l) => l.id)).not.toBe(saved.id);
-      const again = await saveReviewedDraft({ ...draft(), allowDuplicate: true });
-      expect(again.id).not.toBe(saved.id);
-    });
-
-    test("a deleted load's number is free to use again", async () => {
-      const first = await saveReviewedDraft(draft({ loadNumber: "WC0-RC-2" }));
-      expect(await deleteLoad({ loadId: first.id, reason: "mistake" })).toEqual({ ok: true });
-      await expect(saveReviewedDraft(draft({ loadNumber: "WC0-RC-2" }))).resolves.toMatchObject({ id: expect.any(String) });
-    });
   });
 
   describe("the company, invoice numbers and payments", () => {

@@ -13,20 +13,29 @@ const CHICAGO = "America/Chicago";
 const base = (over: Partial<QuoteValues> = {}): QuoteValues => ({ ...BLANK_QUOTE, offer: "1500", loadedMiles: "780", ...over });
 
 describe("a stop's time is read on its own dock's clock", () => {
-  test("the server works the clock out from where the stop is, whatever the browser sent", () => {
+  test("the server works the clock out from the stop's address, whatever the browser sent", () => {
     const v = zonedValues(
       base({
         stops: [
           { role: "pickup", address: "Dallas, TX", appointment: "", zone: "Pacific/Honolulu" },
           { role: "delivery", address: "Atlanta, GA", appointment: "" },
-          { role: "delivery", address: "El Paso, TX", appointment: "", lat: 31.7619, lng: -106.485 }
+          { role: "delivery", address: "El Paso, TX", appointment: "" }
         ]
       }),
-      CHICAGO
+      "America/New_York"
     );
-    // Texas spans two zones: with no point, the carrier's clock; El Paso's point says Mountain. Georgia is one zone.
+    // Texas spans two zones: the gazetteer places Dallas in Central and El Paso in Mountain with no lookup; Georgia is one zone. The carrier's clock is not used for any of them.
     expect(v.stops.map((s) => s.zone)).toEqual([CHICAGO, "America/New_York", "America/Denver"]);
-    expect(zonedValues(base({ stops: [{ role: "pickup", address: "Dallas, TX", appointment: "" }, { role: "delivery", address: "Tulsa, OK", appointment: "" }] }), "America/New_York").stops[0]!.zone).toBe("America/New_York");
+    // A place nobody can name is read on the carrier's clock.
+    expect(zonedValues(base({ stops: [{ role: "pickup", address: "Nowhere Junction, TX", appointment: "" }, { role: "delivery", address: "Tulsa, OK", appointment: "" }] }), "America/New_York").stops[0]!.zone).toBe("America/New_York");
+  });
+
+  test("a point the browser sends is dropped, never trusted or kept (Mapbox's temporary results may not be stored)", () => {
+    const sent = { role: "delivery" as const, address: "Atlanta, GA", appointment: "", lat: 31.7619, lng: -106.485 };
+    const v = zonedValues(base({ stops: [{ role: "pickup", address: "Dallas, TX", appointment: "" }, sent as never] }), CHICAGO);
+    expect(v.stops[1]!.zone).toBe("America/New_York");
+    expect(v.stops[1]).not.toHaveProperty("lat");
+    expect(readQuote(v)!.stops[1]).not.toHaveProperty("lat");
   });
 
   test("08:00 at an Atlanta dock is 13:00 UTC in January, wherever the carrier is", () => {
@@ -37,7 +46,7 @@ describe("a stop's time is read on its own dock's clock", () => {
   });
 
   test("the order of the stops is checked on the instants, so a later-looking Eastern time can still be before a Central one", () => {
-    const v = zonedValues(base({ stops: [{ role: "pickup", address: "Memphis, TN", appointment: "2027-01-12T08:00", lat: 35.1495, lng: -90.049 }, { role: "delivery", address: "Atlanta, GA", appointment: "2027-01-12T08:30" }] }), CHICAGO);
+    const v = zonedValues(base({ stops: [{ role: "pickup", address: "Memphis, TN", appointment: "2027-01-12T08:00" }, { role: "delivery", address: "Atlanta, GA", appointment: "2027-01-12T08:30" }] }), CHICAGO);
     // 08:30 Eastern is 07:30 Central: before the 08:00 Central pickup.
     expect(validateQuote(v)).toMatchObject({ ok: false, errors: { stop1Time: expect.stringMatching(/before the stop ahead/) } });
   });

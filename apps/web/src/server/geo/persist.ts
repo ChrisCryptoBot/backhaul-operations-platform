@@ -15,8 +15,9 @@ export async function saveStopCoordinates(loadId: string, workspaceId = currentW
     for (const s of stops) {
       const place = await geocodePermanent(s.addressString);
       if (!place) continue;
-      await prisma.stop.update({ where: { id: s.id }, data: { lat: new Prisma.Decimal(place.lat).toDecimalPlaces(6), lng: new Prisma.Decimal(place.lng).toDecimalPlaces(6) } });
-      saved += 1;
+      // Only while the stop still has that address and no point: an address changed meanwhile is not given the answer for the old one.
+      const done = await prisma.stop.updateMany({ where: { id: s.id, addressString: s.addressString, lat: null, lng: null }, data: { lat: new Prisma.Decimal(place.lat).toDecimalPlaces(6), lng: new Prisma.Decimal(place.lng).toDecimalPlaces(6) } });
+      saved += done.count;
     }
     return saved;
   } catch {

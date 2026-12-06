@@ -14,8 +14,9 @@ const nextConfig = {
   // "@prisma/client did not initialize yet" at runtime. sharp (factoring packet pictures) loads native .node bindings, which webpack cannot bundle either.
   experimental: {
     serverComponentsExternalPackages: ["@prisma/client", "sharp"],
-    // A rate confirmation chosen on the Rate confirmations page travels as a server-action upload; the default cap is 1 MB.
-    serverActions: { bodySizeLimit: "10mb" }
+    // A rate confirmation chosen on the Quote page travels as a server-action upload; the default cap is 1 MB. The desk takes files up to 4 MB (lib/attachments.ts UPLOAD_MAX_BYTES,
+    // under the platform's 4.5 MB request limit), and this leaves room for the form around one.
+    serverActions: { bodySizeLimit: "5mb" }
   }
 };
 

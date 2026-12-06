@@ -1,5 +1,5 @@
 import { loadedLegHours, nearestHomes, roundMiles, splitRouteMiles, METERS_TO_MILES, type Place, type StopRole } from "@/lib/geo";
-import { drive, geocode, mapboxConfigured, takeRefusal } from "./mapbox";
+import { drive, lookUp, mapboxConfigured } from "./mapbox";
 
 /**
  * Measuring a quote: the loaded miles and drive hours of its route, the empty miles in the middle of it, and for every truck with a base the
@@ -22,8 +22,6 @@ export type Measured =
       /** Drive time for the loaded miles alone, at the route's own average speed. */
       loadedHours: number;
       perTruck: Record<string, TruckMiles>;
-      /** Where each stop was found, in stop order: the server reads a stop's clock from it (a state like Texas spans two zones). */
-      stopPoints?: Array<{ lat: number; lng: number }>;
     }
   | { ok: false; error: string };
 
@@ -39,11 +37,18 @@ async function legMiles(from: Place | null, to: Place | null): Promise<number | 
 export async function measureQuote(input: MeasureInput): Promise<Measured> {
   if (!mapboxConfigured()) return { ok: false, error: "Live lookup is off: no Mapbox key is set. Type the miles." };
   if (input.stops.length < 2) return { ok: false, error: "Add a pickup and a delivery to measure it." };
-  takeRefusal();
-  const found = await Promise.all(input.stops.map((s) => geocode(s.address)));
+  // One lookup per place for this measure: the answers live as long as this request and are not kept (Mapbox's temporary results may not be cached).
+  const asked = new Map<string, ReturnType<typeof lookUp>>();
+  const find = (address: string) => {
+    const key = address.trim().toLowerCase();
+    if (!asked.has(key)) asked.set(key, lookUp(address));
+    return asked.get(key)!;
+  };
+  const answers = await Promise.all(input.stops.map((s) => find(s.address)));
+  const found = answers.map((a) => a.place);
   const missing = found.map((p, i) => (p ? null : input.stops[i]!.address.trim())).filter((x): x is string => x != null);
   // A lookup the desk did not make (over its allowance, switched off) is not a place that could not be found.
-  const refused = takeRefusal();
+  const refused = answers.find((a) => a.refusal)?.refusal ?? null;
   if (missing.length > 0 && refused) return { ok: false, error: refused };
   if (missing.length > 0) return { ok: false, error: `Could not find ${missing.join(" or ")}. Pick it from the list, or type the miles.` };
   const points = found as Place[];
@@ -61,7 +66,7 @@ export async function measureQuote(input: MeasureInput): Promise<Measured> {
     await Promise.all(
       chosen.slice(i, i + MEASURE_AT_ONCE).map(async (h) => {
         if (h.address.trim() === "") return;
-        const base = h.point ?? (await geocode(h.address));
+        const base = h.point ?? (await find(h.address)).place;
         const [toPickup, home] = await Promise.all([legMiles(base, first), legMiles(last, base)]);
         perTruck[h.id] = { toPickup, home };
       })
@@ -73,8 +78,7 @@ export async function measureQuote(input: MeasureInput): Promise<Measured> {
     loadedMiles: roundMiles(split.loadedMiles),
     emptyMidMiles: roundMiles(split.emptyMidMiles),
     loadedHours: loadedLegHours(route.seconds, split.routeMiles, split.loadedMiles),
-    perTruck,
-    stopPoints: points.map((p) => ({ lat: p.lat, lng: p.lng }))
+    perTruck
   };
 }
 

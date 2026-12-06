@@ -103,13 +103,15 @@ describe.skipIf(!run)("Quote Q1 on the demo database", () => {
     const away = { allowed: "Q1-West" };
     expect(await saveQuote(quote("2031-03-03", { offer: "1700" }), s.id, east, WS, new Date(), away)).toMatchObject({ ok: false });
     expect(await saveQuote(quote("2031-03-03", { offer: "1700" }), s.id, west, WS, new Date(), away)).toMatchObject({ ok: false, error: "That quote is gone." });
-    expect(await discardQuote(s.id, WS, new Date(), "Q1-West")).toBe(false);
+    expect(await discardQuote(s.id, WS, new Date(), "Q1-West")).toMatchObject({ ok: false });
     expect(await bookQuote(quote("2031-03-03"), { vehicleId: west, driverId: null }, null, s.id, WS, new Date(), away)).toMatchObject({ ok: false });
     expect(Number((await prisma.load.findUniqueOrThrow({ where: { id: s.id } })).quotedRevenue)).toBe(1500);
     expect(await saveQuote(quote("2031-03-04"), null, east, WS, new Date(), away)).toMatchObject({ ok: false, error: expect.stringMatching(/outside the terminals/) });
+    // Booking a new quote checks the truck against the person's own limit, not only the header's view.
+    expect(await bookQuote(quote("2031-03-04"), { vehicleId: east, driverId: null }, null, null, WS, new Date(), away)).toMatchObject({ ok: false, error: expect.stringMatching(/outside the terminals you work/) });
     // Inside the limit, all is as before.
     expect(await saveQuote(quote("2031-03-03", { offer: "1600" }), s.id, east, WS, new Date(), { allowed: "Q1-East" })).toMatchObject({ ok: true });
-    expect(await discardQuote(s.id, WS, new Date(), "Q1-East")).toBe(true);
+    expect(await discardQuote(s.id, WS, new Date(), "Q1-East")).toEqual({ ok: true });
   });
 
   test("a quote passed on cannot be booked, and one booked cannot be passed on", async () => {
@@ -118,6 +120,12 @@ describe.skipIf(!run)("Quote Q1 on the demo database", () => {
     expect(await passQuote(a.id, "Rate too low", "", WS, new Date(), null)).toEqual({ ok: true });
     expect(await bookQuote(quote("2031-03-05"), { vehicleId: east, driverId: null }, null, a.id)).toMatchObject({ ok: false, error: expect.stringMatching(/passed on/) });
     expect(await prisma.loadDecision.count({ where: { loadId: a.id } })).toBe(1);
+    // A passed quote is the decision on the record: it is not thrown away, and the quote report still counts it.
+    expect(await discardQuote(a.id, WS)).toMatchObject({ ok: false, error: expect.stringMatching(/decided on/) });
+    expect((await prisma.load.findUniqueOrThrow({ where: { id: a.id } })).deletedAt).toBeNull();
+    const { listQuoteDecisions } = await import("@/server/tl/quote-report");
+    const passed = await prisma.loadDecision.findFirstOrThrow({ where: { loadId: a.id } });
+    expect((await listQuoteDecisions({ period: "all" }, new Date(), WS)).rows.some((r) => r.id === passed.id && r.kind === "passed")).toBe(true);
 
     const b = await saveQuote(quote("2031-03-06"), null, east);
     if (!b.ok) throw new Error("save");

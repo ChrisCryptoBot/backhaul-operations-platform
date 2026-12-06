@@ -181,7 +181,9 @@ describe("the card's skeleton (docs/VERDICT_CARD.md)", () => {
   const panel = desk.slice(desk.indexOf("function VerdictPanel("));
 
   test("keeps its order: the word and why, the figure, the ruler, the working, what it rests on", () => {
-    const at = ["<VerdictHead", 'className="t-hero"', "<VerdictRuler", "<VerdictLadder", "<VerdictRests"].map((s) => panel.indexOf(s));
+    // The card with the desk's figures (the branch after the figure-less one a viewer gets).
+    const full = panel.slice(panel.indexOf("const notes: string[] = [];"));
+    const at = ["<VerdictHead", 'className="t-hero"', "<VerdictRuler", "<VerdictLadder", "<VerdictRests"].map((s) => full.indexOf(s));
     expect(at.every((n) => n >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });

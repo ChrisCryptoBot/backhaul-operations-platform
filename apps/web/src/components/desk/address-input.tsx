@@ -2,7 +2,10 @@
 
 import React from "react";
 import { createPortal } from "react-dom";
-import { addressReady, type Place } from "@/lib/geo";
+import { addressReady } from "@/lib/geo";
+
+/** A suggestion as /geo/suggest gives it: the label alone (Mapbox's temporary results are not kept, points included). */
+type Suggestion = { label: string };
 
 /**
  * An address or city box that suggests places as you type ("dal" offers Dallas, TX). Picking one writes its label into the box; typing
@@ -13,7 +16,7 @@ import { addressReady, type Place } from "@/lib/geo";
 import { uiZoom } from "@/lib/ui-zoom";
 export function AddressInput({ value, onChange, placeholder, label, invalid, disabled, autoFocus, onEnter }: { value: string; onChange: (text: string) => void; placeholder?: string; label: string; invalid?: boolean; disabled?: boolean; autoFocus?: boolean; onEnter?: () => void }) {
   const id = React.useId();
-  const [places, setPlaces] = React.useState<Place[]>([]);
+  const [places, setPlaces] = React.useState<Suggestion[]>([]);
   const [open, setOpen] = React.useState(false);
   const [active, setActive] = React.useState(-1);
   // After a pick (or Escape) the box stays quiet until the next keystroke, so the list does not reopen over what was just chosen.
@@ -58,7 +61,7 @@ export function AddressInput({ value, onChange, placeholder, label, invalid, dis
         // Lower case: the lookup does not care, so "dallas" and "Dallas" are one request, one cached answer and one count against the allowance.
         const res = await fetch(`/geo/suggest?q=${encodeURIComponent(value.trim().toLowerCase())}`, { signal: ctl.signal });
         if (!res.ok) return;
-        const body = (await res.json()) as { places?: Place[] };
+        const body = (await res.json()) as { places?: Suggestion[] };
         // The answer can land after the box was left, or after Escape. A list opened then has nothing to close it: it sits over the next field and takes its clicks, and changes the address.
         if (!focused.current || quiet.current) return;
         const next = (body.places ?? []).filter((p) => p.label.toLowerCase() !== value.trim().toLowerCase());
@@ -75,7 +78,7 @@ export function AddressInput({ value, onChange, placeholder, label, invalid, dis
     };
   }, [value, disabled]);
 
-  const pick = (p: Place) => {
+  const pick = (p: Suggestion) => {
     quiet.current = true;
     onChange(p.label);
     setOpen(false);

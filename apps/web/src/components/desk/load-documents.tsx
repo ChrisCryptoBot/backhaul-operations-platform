@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import React from "react";
 import { removeDocumentAction, setDocumentToDriverAction } from "@/app/(desk)/actions";
-import { ATTACHMENT_MAX_BYTES, ACCEPT, sizeLabel } from "@/lib/attachments";
+import { ACCEPT, UPLOAD_MAX_BYTES, UPLOAD_MAX_TEXT, sizeLabel } from "@/lib/attachments";
 import { CHOSEN_TO_DRIVER, DOC_KINDS, DOC_LABEL, goesToDriver, isKeptPaper, type DocKind } from "@/lib/documents";
 import { useToast } from "./kit/toast";
 
@@ -53,6 +53,11 @@ export function LoadDocuments({
     const file = input.current?.files?.[0];
     if (!file) {
       toast({ text: "Choose a file first.", tone: "bad" });
+      return;
+    }
+    // Said here, before sending: a file over the limit would be refused by the platform with its own error before the desk could explain.
+    if (file.size > UPLOAD_MAX_BYTES) {
+      toast({ text: `${file.name} is over ${UPLOAD_MAX_TEXT}. A scan at 150 dpi, or a photo of each page, fits.`, tone: "bad" });
       return;
     }
     setBusy(true);
@@ -226,7 +231,7 @@ export function LoadDocuments({
           <button type="button" className="tl-btn" disabled={busy} onClick={() => void upload()}>
             {busy ? "Keeping…" : "Keep it"}
           </button>
-          <span className="tl-sub">Up to {ATTACHMENT_MAX_BYTES / (1024 * 1024)} MB; a PDF, a photo or a scan.{goesToDriver({ kind, toDriver }) ? " Goes to the driver's phone when they are connected." : ""}</span>
+          <span className="tl-sub">Up to {UPLOAD_MAX_TEXT}; a PDF, a photo or a scan.{goesToDriver({ kind, toDriver }) ? " Goes to the driver's phone when they are connected." : ""}</span>
         </div>
       )}
     </div>

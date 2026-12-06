@@ -86,7 +86,8 @@ export function buildQuoteReport(rows: readonly DecisionRow[], weeksShown = 12):
     const k = r.reason ?? "No reason kept";
     const cur = reasons.get(k) ?? { count: 0, leftOver: 0 };
     cur.count += 1;
-    cur.leftOver += r.leftOver ?? 0;
+    // The column says "on the losing ones": only an override that lost money counts, as in moneyLeftOnOverrides below.
+    cur.leftOver += r.leftOver != null && r.leftOver < 0 ? r.leftOver : 0;
     reasons.set(k, cur);
   }
   const moneyLeftOnOverrides = overridden.reduce((s, r) => s + (r.leftOver != null && r.leftOver < 0 ? r.leftOver : 0), 0);

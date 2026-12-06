@@ -6,6 +6,8 @@ export type RateConInputDraft = {
   load: {
     brokerName?: string | null;
     brokerMcNumber?: string | null;
+    brokerPhone?: string | null;
+    brokerEmail?: string | null;
     loadNumber?: string | null;
     rateConNumber?: string | null;
     proNumber?: string | null;
@@ -37,12 +39,14 @@ export type RateConInputDraft = {
     timeWindowEarliest?: string | Date | null;
     timeWindowLatest?: string | Date | null;
     referenceNumbers?: string[] | null;
+    contactName?: string | null;
     contactPhone?: string | null;
     stopNotes?: string | null;
     zone?: string;
   }>;
   printed?: {
     weightLbs?: number | null;
+    dimensions?: { lengthFt?: number | null; widthFt?: number | null; heightIn?: number | null } | null;
     commodity?: string | null;
     dockTerms?: string | null;
     detentionFreeMinutes?: number | null;
@@ -55,7 +59,12 @@ export type RateConToQuoteResult = {
   values: QuoteValues;
   filledCount: number;
   filledFields: string[];
+  /** What the document wrote over (a value that was typed, now different) or took away, in words: "Offer $2,300 → $2,400", "Fuel surcharge cleared". Said to the person, who can Undo. */
+  changed: string[];
 };
+
+/** The empty miles and the drive hours that belong to a route: a new route makes them the old lane's. */
+const isRouteKey = (k: string) => k === "emptyToPickup" || k === "emptyHome" || k === "loadedHours" || k.startsWith("empty:");
 
 const localIso = (v: string | Date | null | undefined, zone?: string): string => {
   if (!v) return "";
@@ -78,15 +87,29 @@ export function rateConDraftToQuote(draft: DraftDto | RateConInputDraft, current
     manual: [...current.manual]
   };
   const filledFields: string[] = [];
+  const changed: string[] = [];
+  const shown = (key: keyof QuoteValues, v: string) => (key === "offer" ? `$${Number(v).toLocaleString("en-US")}` : v);
+  /** Fields that hold a code, not words ("other:Cargo van", "flatbed"): the toast names the field and leaves the value to the form. */
+  const coded = (key: keyof QuoteValues) => key === "trailer" || key === "reeferMode";
 
   const setField = <K extends keyof QuoteValues>(key: K, val: QuoteValues[K], label: string) => {
     if (val !== undefined && val !== "" && val !== current[key]) {
+      const was = current[key];
+      // Typed wins until the person says otherwise: a value written over is named, so the toast can say what changed and Undo can put it back.
+      if (typeof was === "string" && was.trim() !== "" && typeof val === "string") changed.push(coded(key) ? `${label} changed` : `${label} ${shown(key, was)} → ${shown(key, val)}`);
       next[key] = val;
       filledFields.push(label);
     }
   };
 
-  if (load.quotedRevenue != null && load.quotedRevenue > 0) setField("offer", String(load.quotedRevenue), "Offer");
+  if (load.quotedRevenue != null && load.quotedRevenue > 0) {
+    setField("offer", String(load.quotedRevenue), "Offer");
+    // A rate confirmation's total is all-in: any fuel surcharge is inside it. A surcharge typed for the old offer would be counted a second time on top, so it goes, and the person is told.
+    if ((current.fsc ?? "").trim() !== "") {
+      next.fsc = "";
+      changed.push("Fuel surcharge cleared (the document's total includes it)");
+    }
+  }
   // Miles the document printed are the contract's: marked as typed, so the road measure that follows fills only the empty miles and never writes over them. With none printed, the
   // map measures them (a mark left from an earlier figure is taken off).
   if (load.loadedMiles != null && load.loadedMiles > 0) {
@@ -97,6 +120,8 @@ export function rateConDraftToQuote(draft: DraftDto | RateConInputDraft, current
   }
   if (load.brokerName) setField("broker", load.brokerName, "Customer");
   if (load.brokerMcNumber) setField("brokerMc", load.brokerMcNumber, "Customer MC");
+  if (load.brokerPhone) setField("brokerPhone", load.brokerPhone, "Customer phone");
+  if (load.brokerEmail) setField("brokerEmail", load.brokerEmail, "Customer email");
   if (load.loadNumber) setField("loadNumber", load.loadNumber, "Load #");
   const rcNumber = load.rateConNumber ?? load.loadNumber;
   if (rcNumber) setField("rateConNumber", rcNumber, "Rate con #");
@@ -109,6 +134,11 @@ export function rateConDraftToQuote(draft: DraftDto | RateConInputDraft, current
   if (load.pieceCount != null && load.pieceCount > 0) setField("pieceCount", String(load.pieceCount), "Pieces");
   if (load.palletCount != null && load.palletCount > 0) setField("palletCount", String(load.palletCount), "Pallets");
   if (printed?.weightLbs != null && printed.weightLbs > 0) setField("weightLbs", String(printed.weightLbs), "Weight");
+  // The freight's size, so the truck fit sees an oversize or overheight load (lib/load-fit.ts).
+  const dims = printed?.dimensions;
+  if (dims?.lengthFt != null && dims.lengthFt > 0) setField("lengthFt", String(dims.lengthFt), "Length");
+  if (dims?.widthFt != null && dims.widthFt > 0) setField("widthFt", String(dims.widthFt), "Width");
+  if (dims?.heightIn != null && dims.heightIn > 0) setField("heightIn", String(dims.heightIn), "Height");
   if (load.reeferSetTempF != null && Number.isFinite(load.reeferSetTempF)) setField("reeferSetTempF", String(load.reeferSetTempF), "Reefer set temp");
   if (load.reeferMinF != null && Number.isFinite(load.reeferMinF)) setField("reeferMinF", String(load.reeferMinF), "Reefer min");
   if (load.reeferMaxF != null && Number.isFinite(load.reeferMaxF)) setField("reeferMaxF", String(load.reeferMaxF), "Reefer max");
@@ -143,11 +173,26 @@ export function rateConDraftToQuote(draft: DraftDto | RateConInputDraft, current
       };
       if (appointmentEnd && appointmentEnd !== appointment) stop.appointmentEnd = appointmentEnd;
       if (s.facilityName) stop.facility = s.facilityName;
+      if (s.contactName) stop.contactName = s.contactName;
       if (s.contactPhone) stop.contactPhone = s.contactPhone;
       if (s.stopNotes) stop.notes = s.stopNotes;
       if (Array.isArray(s.referenceNumbers) && s.referenceNumbers.length > 0) stop.refs = s.referenceNumbers.join(", ");
       return stop;
     });
+    const hadRoute = current.stops.some((st) => st.address.trim() !== "");
+    const sameRoute = stops.length === current.stops.length && stops.every((st, k) => st.address.trim().toLowerCase() === (current.stops[k]?.address ?? "").trim().toLowerCase());
+    if (hadRoute && !sameRoute) {
+      // Another route: the empty miles and drive hours on the form were the old lane's. They are cleared (typed ones too, and said so), and the map measures the new route.
+      // With no stops on the form yet, what was typed was not for any lane, and stays.
+      const hadTyped = current.manual.some(isRouteKey) && [current.emptyToPickup, current.emptyHome, current.loadedHours].some((v) => (v ?? "").trim() !== "");
+      next.emptyToPickup = "";
+      next.emptyHome = "";
+      next.emptyByTruck = {};
+      next.emptyHomeByTruck = {};
+      next.loadedHours = "";
+      next.manual = next.manual.filter((k) => !isRouteKey(k));
+      changed.push(hadTyped ? "Stops replaced; the empty miles and hours you typed were for the old route" : "Stops replaced");
+    }
     next.stops = stops;
     filledFields.push(`${stops.length} stops`);
   }
@@ -155,6 +200,7 @@ export function rateConDraftToQuote(draft: DraftDto | RateConInputDraft, current
   return {
     values: next,
     filledCount: filledFields.length,
-    filledFields
+    filledFields,
+    changed
   };
 }

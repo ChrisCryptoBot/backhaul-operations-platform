@@ -23,7 +23,8 @@ export function useAuthorityLookup() {
     setState({ busy: true, result: null });
     try {
       const res = await fetch(`/fmcsa/lookup?mc=${encodeURIComponent(digits)}`);
-      const out = (await res.json()) as AuthorityResult;
+      // A refusal (not allowed, too many lookups, the service down) is "could not check", never an empty answer.
+      const out = res.ok ? ((await res.json()) as AuthorityResult) : noAuthority("unavailable");
       if (mine !== seq.current) return;
       setState({ busy: false, result: out });
       const name = nameToFill(currentName, out);

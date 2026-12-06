@@ -36,8 +36,6 @@ function drawsTypedControl(src: string): boolean {
 
 /** Files that draw a typed control and are right not to keep it, each with why. Keep this short: the answer is nearly always to keep the fields. */
 const EXEMPT: Record<string, string> = {
-  // Keeps its own, because a read cost a paid call and the file cannot go into a draft.
-  "components/desk/rate-con-intake.tsx": "keeps its own review: in memory, sessionStorage and IndexedDB (the file itself)",
   // A file cannot be stored in a draft.
   "components/desk/load-documents.tsx": "a file chooser: the file cannot be kept, and its kind is picked with it",
   // Parts a form is built from: the value belongs to the form around them, which keeps it.

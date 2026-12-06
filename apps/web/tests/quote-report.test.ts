@@ -39,7 +39,7 @@ describe("the Quote decisions report", () => {
       row({ kind: "overridden", reason: "Cash flow", marginPerMile: -0.1, leftOver: -60 })
     ]);
     expect(r.overrides.reasons).toEqual([
-      { reason: "Relationship", count: 2, leftOver: -50 },
+      { reason: "Relationship", count: 2, leftOver: -100 }, // the $50 winner is not "left over on the losing ones"
       { reason: "Cash flow", count: 1, leftOver: -60 }
     ]);
     expect(r.overrides.moneyLeftOnOverrides).toBe(-160);

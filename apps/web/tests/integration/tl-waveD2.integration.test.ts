@@ -144,7 +144,7 @@ describe.skipIf(!run)("the rest of Part D", () => {
 
   test("an uploaded file named like a sample is read as the file it is, never answered with the sample's canned reading", async () => {
     const { readRateCon } = await import("@/server/ratecon/reader");
-    const sample = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf" }, { ANTHROPIC_API_KEY: undefined });
+    const sample = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf", sample: true }, { ANTHROPIC_API_KEY: undefined });
     expect(sample).toMatchObject({ ok: true, source: "demo" }); // the sample's own button
     const upload = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf", mime: "application/pdf", bytes: new Uint8Array([37, 80, 68, 70]) }, { ANTHROPIC_API_KEY: undefined });
     expect(upload).toEqual({ ok: false, reason: "no_key" }); // a real file with no key cannot be read: it is not the sample

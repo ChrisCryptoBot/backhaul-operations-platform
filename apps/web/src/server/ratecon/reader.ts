@@ -8,14 +8,16 @@ import { extractionToLoadDraft, type RateConLoadDraft } from "./map";
 
 /**
  * Reads a rate confirmation into a load draft. Two paths:
- *  - a demo file name (RC-AFB-482913...) returns the canned reading: no key, no network, same normalizer;
- *  - anything else calls the model with TrueLane's schema and prompt, only when ANTHROPIC_API_KEY is set.
- * The draft is never saved here. A person reviews it first (see ./save.ts).
+ *  - a sample (`sample: true`, the demo's own buttons, no bytes) returns the canned reading for its name: no key, no network, same normalizer. Only the demo
+ *    desk asks for one (readSampleRateConAction checks it), so a live desk never fills a quote with an invented customer;
+ *  - a file (its bytes) calls the model with TrueLane's schema and prompt, only when ANTHROPIC_API_KEY is set, whatever the file is called.
+ * The draft is never saved here: it fills the Quote form, and a person books it from there with every booking check.
  *
  * The live path mirrors TrueLane's supabase/functions/rate-con-extract/index.ts (same params, same SDK call) but has not
  * been run from this app: it needs a key. Until it has been, treat it as unverified.
  */
-export type ReadInput = { fileName: string; mime?: string; bytes?: Uint8Array };
+/** `zone`: the desk's own clock, for a stop whose place cannot be told (server/tl/zone.ts workspaceTimezone). */
+export type ReadInput = { fileName: string; mime?: string; bytes?: Uint8Array; sample?: boolean; zone?: string };
 
 /** One read has this long (under a request's own wall clock) and this many output tokens: the bounds on what a single call can cost. */
 export const READ_TIMEOUT_MS = 55_000;
@@ -26,10 +28,15 @@ export type ReadOutcome =
   | { ok: false; reason: "no_key" | "unsupported_file" | "unreadable" | "refused" | "upstream_error" };
 
 /** The draft, with each stop's time read in the stop's own zone (looked up from where the stop is). */
-async function draftWithZones(extraction: unknown): Promise<RateConLoadDraft | null> {
+async function draftWithZones(extraction: unknown, carrierZone: string): Promise<RateConLoadDraft | null> {
   const parsed = parseRateConExtraction(extraction);
-  const zones = parsed ? await resolveStopZones(parsed.stops.map((s) => s.address), activeTz()) : undefined;
+  const zones = parsed ? await resolveStopZones(parsed.stops.map((s) => s.address), carrierZone) : undefined;
   return extractionToLoadDraft(extraction, zones);
+}
+
+/** Whether a reading found a load at all: a stop with an address, or a rate. A page that is not a rate confirmation (a menu, a blank scan) reads as nothing, and the person is told so. Pure. */
+export function readsAsALoad(draft: RateConLoadDraft): boolean {
+  return draft.stops.some((s) => (s.addressString ?? "").trim() !== "") || (draft.load.quotedRevenue ?? 0) > 0;
 }
 
 export function demoKeyOf(fileName: string): string | null {
@@ -38,11 +45,12 @@ export function demoKeyOf(fileName: string): string | null {
 }
 
 export async function readRateCon(input: ReadInput, env: { ANTHROPIC_API_KEY?: string | undefined } = { ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY }): Promise<ReadOutcome> {
-  // The two samples are read by their buttons (no bytes). A file that is uploaded is always read as the file it is, whatever it is called: one that happens to be named like a
+  const carrierZone = input.zone ?? activeTz();
+  // The two samples are read by their buttons (asked for as samples, no bytes). A file is always read as the file it is, whatever it is called: one that happens to be named like a
   // sample must not come back with the sample's canned answer.
-  const demo = input.bytes ? null : demoKeyOf(input.fileName);
+  const demo = input.sample && !input.bytes ? demoKeyOf(input.fileName) : null;
   if (demo) {
-    const draft = await draftWithZones(normalizeExtraction(DEMO_RATE_CON_READINGS[demo]!));
+    const draft = await draftWithZones(normalizeExtraction(DEMO_RATE_CON_READINGS[demo]!), carrierZone);
     return draft ? { ok: true, source: "demo", draft } : { ok: false, reason: "unreadable" };
   }
   if (!env.ANTHROPIC_API_KEY) return { ok: false, reason: "no_key" };
@@ -56,8 +64,8 @@ export async function readRateCon(input: ReadInput, env: { ANTHROPIC_API_KEY?: s
     const res = await (client.beta.messages as unknown as { create: (p: unknown) => Promise<unknown> }).create(params);
     const read = readExtraction(res as Parameters<typeof readExtraction>[0]);
     if (!read.ok) return { ok: false, reason: read.reason === "refusal" ? "refused" : "unreadable" };
-    const draft = await draftWithZones(normalizeExtraction(read.extraction));
-    return draft ? { ok: true, source: "live", draft } : { ok: false, reason: "unreadable" };
+    const draft = await draftWithZones(normalizeExtraction(read.extraction), carrierZone);
+    return draft && readsAsALoad(draft) ? { ok: true, source: "live", draft } : { ok: false, reason: "unreadable" };
   } catch {
     return { ok: false, reason: "upstream_error" };
   }

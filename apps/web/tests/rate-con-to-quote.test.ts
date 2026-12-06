@@ -5,7 +5,7 @@ import { rateConDraftToQuote } from "@/lib/rate-con-to-quote";
 
 describe("rateConDraftToQuote", () => {
   it("maps simple two-stop rate confirmation to QuoteValues", async () => {
-    const out = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf" }, {});
+    const out = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf", sample: true }, {});
     expect(out.ok).toBe(true);
     if (!out.ok) return;
 
@@ -36,7 +36,7 @@ describe("rateConDraftToQuote", () => {
   });
 
   it("maps multi-stop rate confirmation preserving stop order and appointments", async () => {
-    const out = await readRateCon({ fileName: "RC-RDL-77315_fort-worth-waco-austin_box-truck.pdf" }, {});
+    const out = await readRateCon({ fileName: "RC-RDL-77315_fort-worth-waco-austin_box-truck.pdf", sample: true }, {});
     expect(out.ok).toBe(true);
     if (!out.ok) return;
 

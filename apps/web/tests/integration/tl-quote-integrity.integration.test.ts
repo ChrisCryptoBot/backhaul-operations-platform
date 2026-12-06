@@ -375,7 +375,7 @@ describe.skipIf(!run)("quoting on the demo database: integrity", () => {
       expect(await saveQuote(quote({ offer: "9" }, "2027-09-12"), theirs.id, null)).toMatchObject({ ok: false });
       expect(await bookQuote(quote({}, "2027-09-12"), { vehicleId: truckId, driverId: null }, null, theirs.id)).toMatchObject({ ok: false });
       expect(await passQuote(theirs.id, "Rate too low", "")).toMatchObject({ ok: false });
-      expect(await discardQuote(theirs.id)).toBe(false);
+      expect(await discardQuote(theirs.id)).toMatchObject({ ok: false });
       // Nothing of theirs moved: still a quote, still theirs, no decision.
       const row = await prisma.load.findUniqueOrThrow({ where: { id: theirs.id } });
       expect(row).toMatchObject({ status: "quote", workspaceId: OTHER, deletedAt: null });

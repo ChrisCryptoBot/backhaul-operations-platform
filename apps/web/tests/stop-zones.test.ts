@@ -123,12 +123,15 @@ describe("working out the zones of a document's stops", () => {
     else process.env.MAPBOX_ACCESS_TOKEN = original;
   });
 
-  it("geocodes each stop on the temporary endpoint, reads the zone from the point, and falls back per stop when a place is not found", async () => {
-    const out = await resolveStopZones(["ZoneTestElPaso 1 Dock Rd, El Paso, TX", "ZoneTestNowhere, GA"]);
+  it("reads a one-zone state and a place the gazetteer knows with no request, and geocodes only what neither can place", async () => {
+    const out = await resolveStopZones(["ZoneTestElPaso 1 Dock Rd, Zzyzxville, TX", "1 Civic Center Plaza, El Paso, TX", "ZoneTestNowhere, GA", "Zzyzxville, TX"]);
     expect(out).toEqual([
       { zone: "America/Denver", source: "coordinates" },
-      { zone: "America/New_York", source: "state" }
+      { zone: "America/Denver", source: "coordinates" },
+      { zone: "America/New_York", source: "state" },
+      { zone: "America/Chicago", source: "assumed" }
     ]);
+    // Two lookups: the two Texas places the gazetteer cannot name (one found, one not). El Paso and Georgia cost nothing.
     expect(urls).toHaveLength(2);
     expect(urls[0]).toContain("/geocoding/v5/mapbox.places/");
     expect(urls[0]).not.toContain("permanent"); // nothing is stored, so the temporary endpoint is the licensed one

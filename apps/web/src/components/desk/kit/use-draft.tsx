@@ -30,6 +30,8 @@ const store = new DraftStore(
 const DraftScopeContext = React.createContext("desk");
 /** Whose drafts these are: the desk's shell sets it to the workspace and the person signed in, so two people on one browser do not see each other's. */
 export const DraftScope = DraftScopeContext.Provider;
+/** The desk and person drafts are kept under ("Demo fleet:Dispatcher"), for anything else this browser keeps per person (lib/quote-file-store.ts). */
+export const useDraftScope = () => React.useContext(DraftScopeContext);
 
 const useIsoLayoutEffect = typeof window === "undefined" ? React.useEffect : React.useLayoutEffect;
 

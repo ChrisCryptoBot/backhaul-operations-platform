@@ -55,7 +55,7 @@ import type { DriverTaxValues, DriverValues, ProfileKey, TruckValues } from "@/l
 import type { Thresholds } from "@/lib/thresholds";
 import type { PayKind } from "@/server/tl/projector";
 import { quoteWarnings, readQuote, type QuoteValues } from "@/lib/quote";
-import { bookQuote, discardQuote, fitQuote, listQuotes, passQuote, quoteContext, saveQuote, zonedValues, type BookResult, type FitResult, type Override, type QuoteContext, type QuoteListRow, type QuoteSave } from "@/server/tl/quote";
+import { bookQuote, discardQuote, fitQuote, listQuotes, passQuote, quoteContext, saveQuote, withoutFigures, zonedValues, type BookResult, type FitResult, type PricedFit, type Override, type QuoteContext, type QuoteListRow, type QuoteSave } from "@/server/tl/quote";
 import type { LoadEditValues } from "@/lib/load-edit";
 import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
@@ -66,6 +66,8 @@ import type { Identity } from "@/server/tl/identity";
 
 /** Whether this person may see and set driver pay: the billing office's capability (a dispatcher has it only with the "Can also bill" grant). */
 const seesPay = (me: Identity) => canAny(me.role, me.grants, ["billing_details"]);
+/** Whether the desk's figures on a priced quote (floor, margin, left over, cost a mile, fees) are sent: to someone who quotes or who bills. */
+const seesFigures = (me: Identity) => canAny(me.role, me.grants, ["quote", "bill"]);
 
 /**
  * Put what a desk change queued for a driver's phone on the phone now, after the change committed, instead of at the next minute's schedule (which stays the safety net). Best effort and
@@ -135,12 +137,13 @@ import type { TermsForm } from "@/lib/factoring-terms";
 import { confirmStopEvidence, dismissStopEvidence, type ConfirmValues, type DecisionResult } from "@/server/tl/detention-evidence";
 import { answerQuestion, type AnswerResult } from "@/server/tl/statement-questions";
 import { allowWithoutPod, discardSettlement, finalizeSettlement, markPaidBatch, markSettlementPaid, recordLegMiles, type BatchPaidResult, saveDraft, startSettlement, startSettlementsFor, type StartAllResult, voidSettlement, type Confirmed, type Draft, type SettleResult } from "@/server/tl/settlement";
-import { checkAttachment } from "@/lib/attachments";
+import { checkAttachment, UPLOAD_MAX_BYTES } from "@/lib/attachments";
+import { demoLoginOn } from "@/lib/demo-session";
+import { isSupportedMime } from "@/truelane/rate-con/core";
 import { readRateCon } from "@/server/ratecon/reader";
 import { claimRead, noteRead, readMeter } from "@/server/ratecon/meter";
 import { releaseUsage } from "@/server/tl/usage";
 import { MAX_RATE_CON_PAGES, pdfPageCount } from "@/lib/pdf-pages";
-import { DuplicateLoadError, saveReviewedDraft, type ReviewedDraft } from "@/server/ratecon/save";
 import { loadSendGaps } from "@/server/tl/readiness";
 import { gapsPhrase } from "@/lib/send-readiness";
 import type { RateConLoadDraft } from "@/server/ratecon/map";
@@ -609,61 +612,37 @@ function toDto(d: RateConLoadDraft): DraftDto {
 
 export type ReadResult = { ok: true; source: "demo" | "live"; fileName: string; draft: DraftDto } | { ok: false; reason: string };
 
+/** A sample reading, for the demo desk's two sample buttons only: a live desk never fills a quote with an invented customer. Needs the Quote capability, as filling the form does. */
 export async function readSampleRateConAction(fileName: string): Promise<ReadResult> {
-  await requireCan("read");
-  const out = await readRateCon({ fileName });
+  await requireCan("quote");
+  if (!demoLoginOn(process.env)) return { ok: false, reason: "no_samples" };
+  const out = await readRateCon({ fileName, sample: true, zone: await workspaceTimezone(currentWorkspaceId()) });
   return out.ok ? { ok: true, source: out.source, fileName, draft: toDto(out.draft) } : { ok: false, reason: out.reason };
 }
 
-/** The most a rate confirmation file can be: a phone photo of two pages is a few megabytes. Matches `serverActions.bodySizeLimit`. */
-const MAX_RATE_CON_BYTES = 10 * 1024 * 1024;
-
-/** A file chosen or dropped on the page. A sample's name still reads without a key; anything else needs one. */
+/** A file chosen or dropped on the Quote page, read by the service from its own bytes (whatever it is called). */
 export async function readUploadedRateConAction(formData: FormData): Promise<ReadResult> {
   await requireCan("dispatch");
   const file = formData.get("file");
-  if (!(file instanceof File) || file.size === 0) return { ok: false, reason: "unreadable" };
-  if (file.size > MAX_RATE_CON_BYTES) return { ok: false, reason: "too_big" };
-  // An uploaded file is a paid read (the samples have their own buttons, readSampleRateConAction), so it is held to the daily meter and its type is taken from the file's own bytes,
-  // not from what the browser said it was.
+  if (!(file instanceof File) || file.size === 0) return { ok: false, reason: "empty" };
+  if (file.size > UPLOAD_MAX_BYTES) return { ok: false, reason: "too_big" };
+  // An uploaded file is a paid read, so its type is taken from the file's own bytes (not from what the browser said it was) and checked before anything is counted or spent.
   const checked = checkAttachment(file.name, file.type, new Uint8Array(await file.arrayBuffer()));
   if (!checked.ok) return { ok: false, reason: checked.code === "too_big" ? "too_big" : "unsupported_file" };
+  if (!isSupportedMime(checked.type.mime)) return { ok: false, reason: "unsupported_file" };
   // A PDF with more pages than a rate confirmation has is refused before anything is spent on it.
   if (checked.type.mime === "application/pdf" && pdfPageCount(checked.data) > MAX_RATE_CON_PAGES) return { ok: false, reason: "too_many_pages" };
+  if (!process.env.ANTHROPIC_API_KEY) return { ok: false, reason: "no_key" };
   const meter = await readMeter();
   if (!meter.ok) return { ok: false, reason: meter.reason };
   // The claim on paid spend comes before the call and is checked in one step, so a burst of reads cannot all pass; a read that never reaches the service gives it back.
   const claim = await claimRead();
   if (!claim.ok) return { ok: false, reason: claim.reason };
-  const out = await readRateCon({ fileName: file.name, mime: checked.type.mime, bytes: checked.data });
+  const out = await readRateCon({ fileName: file.name, mime: checked.type.mime, bytes: checked.data, zone: await workspaceTimezone(currentWorkspaceId()) });
   // A file that never reached the service (no key here, a type it cannot read) cost nothing and is not counted.
   if (out.ok || out.reason === "unreadable" || out.reason === "refused" || out.reason === "upstream_error") await noteRead(out.ok, file.name);
   else await releaseUsage(claim.claim);
   return out.ok ? { ok: true, source: out.source, fileName: file.name, draft: toDto(out.draft) } : { ok: false, reason: out.reason };
-}
-
-export async function saveRateConAction(dto: DraftDto, confirmed: boolean, vehicleId: string | null = null, fileName: string | null = null, allowDuplicate = false): Promise<{ ok: true; loadId: string } | { ok: false; error: string; duplicateOf?: string }> {
-  await requireCan("dispatch");
-  try {
-    const draft: ReviewedDraft = {
-      ...dto,
-      confirmed,
-      vehicleId,
-      fileName,
-      allowDuplicate,
-      stops: dto.stops.map((s) => ({ ...s, timeWindowEarliest: s.timeWindowEarliest ? new Date(s.timeWindowEarliest) : null, timeWindowLatest: s.timeWindowLatest ? new Date(s.timeWindowLatest) : null }))
-    };
-    const load = await saveReviewedDraft(draft);
-    revalidatePath("/loads");
-    revalidatePath("/dispatch");
-    revalidatePath("/rate-cons");
-    revalidatePath("/audit");
-    revalidatePath("/planner");
-    return { ok: true, loadId: load.id };
-  } catch (e) {
-    if (e instanceof DuplicateLoadError) return { ok: false, error: e.message, duplicateOf: e.loadId };
-    return { ok: false, error: e instanceof Error ? e.message : "Could not save." };
-  }
 }
 
 // ── Drivers and trucks ─────────────────────────────────────────────────────────────────────────
@@ -1126,7 +1105,8 @@ export async function setAppearanceAction(formData: FormData) {
 // ── Quote ──────────────────────────────────────────────────────────────────────────────────────
 
 /** `stopZones`: the clock at each stop, in order, as the server works it out (the form shows each time on it). */
-export type PricedQuote = { ok: true; fit: FitResult; context: QuoteContext; warnings: string[]; stopZones: string[] } | { ok: false; stopZones?: string[] };
+/** `figures`: whether the floor, margin, left-over and the working came with it (dispatch and billing see them; a viewer or a driver manager gets the verdict in words). */
+export type PricedQuote = { ok: true; fit: PricedFit; figures: boolean; context: QuoteContext; warnings: string[]; stopZones: string[] } | { ok: false; stopZones?: string[] };
 
 /** The offer priced as you type: the nearest trucks in the terminals in view (`limit` of them, 25 to start, 25 more at a time), each with the driver who runs it, plus what the desk already knows about the lane and the broker. Writes nothing. */
 export async function priceQuoteAction(values: QuoteValues, limit?: number, keepTruckId?: string | null): Promise<PricedQuote> {
@@ -1139,7 +1119,9 @@ export async function priceQuoteAction(values: QuoteValues, limit?: number, keep
   const terminal = await currentTerminal();
   // Driver pay stays with the people who may see it (the bill capability), as on the Dispatch queue: everyone else gets the same verdict with no pay figure in the answer.
   const [fit, context] = await Promise.all([fitQuote(input, undefined, undefined, terminal, asLimit(limit), keepTruckId ? [String(keepTruckId)] : [], { seesPay: seesPay(me) }), quoteContext(input, undefined, terminal)]);
-  return { ok: true, fit, context, warnings: quoteWarnings(input), stopZones };
+  // The floor, the margin and the working behind them stay on the server for someone who neither quotes nor bills (Chris, 2026-12-05): not only hidden on the page.
+  const figures = seesFigures(me);
+  return { ok: true, fit: figures ? fit : withoutFigures(fit), figures, context, warnings: quoteWarnings(input), stopZones };
 }
 
 /** Saved quotes, a page at a time, for the list's search and filter. */
@@ -1177,15 +1159,19 @@ export async function passQuoteAction(id: string, reason: string, notes: string)
   if (out.ok) {
     revalidatePath("/quote");
     revalidatePath("/audit");
+    revalidatePath("/kpi/quotes");
   }
   return out;
 }
 
-export async function discardQuoteAction(id: string): Promise<{ ok: boolean }> {
+export async function discardQuoteAction(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
   await requireCan("quote");
-  const ok = await discardQuote(id);
-  if (ok) revalidatePath("/quote");
-  return { ok };
+  const out = await discardQuote(id);
+  if (out.ok) {
+    revalidatePath("/quote");
+    revalidatePath("/audit");
+  }
+  return out;
 }
 
 // ── Editing a load, entering a trip, billing ───────────────────────────────────────────────────

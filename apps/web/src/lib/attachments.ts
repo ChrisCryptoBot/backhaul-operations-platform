@@ -7,6 +7,12 @@
  * whoever receives it.
  */
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/**
+ * The most one file sent to the desk on its own can be: a rate confirmation to read, a document kept on a load. The platform refuses a request body over 4.5 MB before the desk
+ * sees it (vercel.com/docs/functions/limitations, "Request body size"), so the desk holds files to 4 MB and says so before sending, rather than fail with the platform's error.
+ */
+export const UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+export const UPLOAD_MAX_TEXT = "4 MB";
 export const ATTACHMENTS_PER_MESSAGE = 4;
 export const FILE_NAME_MAX = 120;
 

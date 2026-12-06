@@ -15,6 +15,9 @@ export type RateConLoadDraft = {
   load: {
     brokerName: string | null;
     brokerMcNumber: string | null;
+    /** The customer's own phone and email as printed (never a stop's). */
+    brokerPhone?: string | null;
+    brokerEmail?: string | null;
     loadNumber: string | null;
     rateConNumber?: string | null;
     proNumber?: string | null;
@@ -54,6 +57,8 @@ export type RateConLoadDraft = {
     timeWindowEarliest: Date | null;
     timeWindowLatest: Date | null;
     referenceNumbers: string[];
+    /** The stop's own contact person, as printed. */
+    contactName?: string | null;
     contactPhone: string | null;
     stopNotes: string | null;
     /** The time zone the printed times are in (an IANA name) and where it came from. Optional: a draft built by hand has neither. */
@@ -66,6 +71,8 @@ export type RateConLoadDraft = {
   printed: {
     commodity: string | null;
     weightLbs: number | null;
+    /** The freight's size as printed (feet, feet, inches), so the truck fit sees an oversize or overheight load. */
+    dimensions?: { lengthFt: number | null; widthFt: number | null; heightIn: number | null };
     /**
      * The flat fuel surcharge inside the all-in rate, if one was printed. It is not saved on the load: the load's own surcharge field
      * is a per-mile or percent rate, and saving a flat amount there would count it twice.
@@ -114,6 +121,8 @@ export function extractionToLoadDraft(raw: unknown, zones?: Array<StopZone | und
     load: {
       brokerName: x.broker.name,
       brokerMcNumber: x.broker.mcNumber,
+      brokerPhone: x.broker.phone,
+      brokerEmail: x.broker.email,
       loadNumber: x.loadNumber,
       rateConNumber: x.loadNumber,
       proNumber: null,
@@ -156,6 +165,7 @@ export function extractionToLoadDraft(raw: unknown, zones?: Array<StopZone | und
         timeWindowEarliest: start,
         timeWindowLatest: end ?? start,
         referenceNumbers: s.referenceNumbers,
+        contactName: s.contactName,
         contactPhone: s.contactPhone,
         stopNotes: s.instructions,
         zone: where.zone,
@@ -166,6 +176,7 @@ export function extractionToLoadDraft(raw: unknown, zones?: Array<StopZone | und
     printed: {
       commodity: x.commodity,
       weightLbs: x.weightLbs,
+      dimensions: { lengthFt: x.dimensions.lengthFt, widthFt: x.dimensions.widthFt, heightIn: x.dimensions.heightIn },
       fuelSurchargeIncluded: x.rate.fuelSurcharge,
       dockTerms: x.detentionTerms,
       detentionFreeMinutes: x.detention.freeMinutes,

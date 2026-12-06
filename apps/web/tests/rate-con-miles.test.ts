@@ -1,26 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { shouldMeasureMiles, sourceAfterTyping } from "../src/lib/rate-con-miles";
 import { POST } from "@/app/(desk)/geo/measure/route";
-
-describe("miles on a rate confirmation's review", () => {
-  it("reads blank as handing the box back to the map, and anything else as typed", () => {
-    expect(sourceAfterTyping("")).toBe("none");
-    expect(sourceAfterTyping("   ")).toBe("none");
-    expect(sourceAfterTyping("452")).toBe("typed");
-  });
-
-  it("measures only an empty box or an earlier measurement, once the stops can be looked up and the route is new", () => {
-    expect(shouldMeasureMiles({ source: "none", ready: true, routeChanged: true })).toBe(true);
-    expect(shouldMeasureMiles({ source: "measured", ready: true, routeChanged: true })).toBe(true); // a stop changed after a measurement
-    expect(shouldMeasureMiles({ source: "none", ready: true, routeChanged: false })).toBe(false); // already measured this route
-    expect(shouldMeasureMiles({ source: "none", ready: false, routeChanged: true })).toBe(false); // an address is not typed yet
-  });
-
-  it("never replaces miles the document printed or a person typed", () => {
-    expect(shouldMeasureMiles({ source: "document", ready: true, routeChanged: true })).toBe(false);
-    expect(shouldMeasureMiles({ source: "typed", ready: true, routeChanged: true })).toBe(false);
-  });
-});
 
 describe("the measure route, for a screen with no trucks", () => {
   const original = process.env.MAPBOX_ACCESS_TOKEN;

@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { SignIn } from "@clerk/nextjs";
 import { ContactCard } from "@/components/desk/public/contact-card";
 import { DemoSignIn } from "@/components/desk/public/demo-sign-in";
+import { ForgetKeptFiles } from "@/components/desk/public/forget-kept-files";
 import { demoLoginOn } from "@/lib/demo-session";
 import { authOn } from "@/server/tl/identity";
 
@@ -17,6 +18,7 @@ export default function SignInPage() {
   if (authOn()) {
     return (
       <div className="pub-split">
+        <ForgetKeptFiles />
         <section className="pub-card" aria-labelledby="si-h">
           <h1 id="si-h">Sign in</h1>
           <SignIn path="/sign-in" routing="path" fallbackRedirectUrl="/auth/enter" forceRedirectUrl="/auth/enter" signUpUrl="/sign-up" />
@@ -31,6 +33,7 @@ export default function SignInPage() {
   if (demoLoginOn(process.env)) {
     return (
       <div className="pub-split">
+        <ForgetKeptFiles />
         <section className="pub-card" aria-labelledby="si-h">
           <h1 id="si-h">Sign in</h1>
           <p>This is the demo desk. There are no accounts yet: one button fills in the demo credentials and signs you in. Every name, load and number in it is invented.</p>

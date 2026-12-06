@@ -40,7 +40,8 @@ export type VerdictFacts = {
   gate: AcceptGate;
   /** All in, over every mile driven. */
   allInPerMile: number | null;
-  floorPerMile: number;
+  /** Null when the figures were not sent (a viewer, a driver manager): no ruler is drawn. */
+  floorPerMile: number | null;
   /** Over the floor (negative: short of it). */
   marginPerMile: number | null;
   /** The margin over every mile, in dollars. */
@@ -155,14 +156,14 @@ export function marketPerMile(f: Pick<VerdictFacts, "gross" | "marketDollars" | 
 
 export function readVerdict(f: VerdictFacts): Verdict {
   const state = verdictState(f);
-  const drawable = state !== "unjudged" && f.allInPerMile != null;
+  const drawable = state !== "unjudged" && f.allInPerMile != null && f.floorPerMile != null;
   const market = f.marketSuspect ? null : marketPerMile(f);
   return {
     state,
     word: VERDICT_WORD[state],
     tone: VERDICT_TONE[state],
     sentence: sentenceOf(state, f),
-    ruler: drawable ? rulerOf({ floor: f.floorPerMile, offer: f.allInPerMile!, market, benchmark: f.benchmark }) : null,
+    ruler: drawable ? rulerOf({ floor: f.floorPerMile!, offer: f.allInPerMile!, market, benchmark: f.benchmark }) : null,
     marketSuspect: f.marketSuspect
   };
 }

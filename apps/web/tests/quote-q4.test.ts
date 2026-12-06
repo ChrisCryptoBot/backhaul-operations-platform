@@ -31,7 +31,6 @@ describe("what the live price depends on", () => {
       { ...base, fuelPrice: "3.50" },
       { ...base, stops: [base.stops[0]!, { ...base.stops[1]!, address: "Macon, GA" }] },
       { ...base, stops: [base.stops[0]!, { ...base.stops[1]!, appointment: "2027-01-12T09:00" }] },
-      { ...base, stops: [base.stops[0]!, { ...base.stops[1]!, lat: 33.75, lng: -84.39 }] },
       { ...base, emptyByTruck: { t1: "40" } }
     ]) {
       expect(pricingKeyOf(changed)).not.toBe(k);

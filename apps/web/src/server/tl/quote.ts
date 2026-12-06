@@ -61,11 +61,17 @@ import { workspaceTimezone } from "./zone";
  */
 
 /**
- * The form's values with each stop's clock worked out here, from where the stop is (its measured point, else its state, else the carrier's clock): a stop's time is the dock's time, as
- * everywhere else on the desk (src/lib/tz.ts). Whatever zone the browser sent is replaced, never trusted.
+ * The form's values with each stop's clock worked out here, from its address (its state, or the gazetteer for a state that spans two zones, else the carrier's clock): a stop's time is
+ * the dock's time, as everywhere else on the desk (src/lib/tz.ts). Whatever zone or point the browser sent is replaced, never trusted.
  */
 export function zonedValues(values: QuoteValues, carrier: string): QuoteValues {
-  return { ...values, stops: values.stops.map((s) => ({ ...s, zone: stopZoneOf({ lat: typeof s.lat === "number" ? s.lat : null, lng: typeof s.lng === "number" ? s.lng : null, addressString: s.address }, carrier) })) };
+  return { ...values, stops: values.stops.map((s) => ({ ...withoutPoint(s), zone: stopZoneOf({ addressString: s.address }, carrier) })) };
+}
+
+/** A stop as the form keeps it, without a point: older drafts carried the road measure's point (Mapbox's temporary result), which is never read or kept now. */
+function withoutPoint<T extends object>(s: T): T {
+  const { lat: _lat, lng: _lng, ...rest } = s as T & { lat?: unknown; lng?: unknown };
+  return rest as T;
 }
 
 export type FitDetail = {
@@ -122,6 +128,8 @@ export type FitRow = {
   /** When the driver works, and a caution when the typed appointments fall outside it. Beside the hours-left note; nothing in the verdict, the ranking or booking reads it. */
   shift?: QuoteShift;
   detail: FitDetail;
+  /** The trip's hours on the clock (also in `detail`), kept apart for the hours-left caution, which everyone who prices sees. */
+  tripHours: number;
   /** For the chips above the table: where the truck is based, its terminal, and whether it suits this load. `trailerFits` is null when it cannot be told (a tractor with no trailer hooked); `onShift` is null when the driver has no schedule. */
   homeBase: string | null;
   terminal: string | null;
@@ -137,6 +145,35 @@ export type FitRow = {
  */
 /** `trailersAvailable`: trailers of the kind the offer needs (any kind when none is stated) that are in service, available, with no date lapsed and not on an open load; null when the desk keeps no trailers. */
 /** `lane`: the desk's own record, when it stood in for a market rate nobody typed. */
+/**
+ * A priced row as the Quote page gets it. The desk's figures (the floor, the margin, what is left over, and the working behind them: cost a mile, fees, profit an hour, pay needed) go only to
+ * someone who sees them; a viewer or a driver manager gets the verdict in words, the truck and driver, what blocks it and the cautions (Chris, 2026-12-05). `verdictOnly` carries the few
+ * yes/no facts the words are made from when the figures are not sent.
+ */
+export type PricedRow = Omit<FitRow, "floorPerMile" | "marginPerMile" | "leftOver" | "detail"> & {
+  floorPerMile: number | null;
+  marginPerMile: number | null;
+  leftOver: number | null;
+  detail: FitDetail | null;
+  verdictOnly?: { thinMargin: boolean; timeTrap: boolean; marketPct: number | null };
+};
+export type PricedFit = Omit<FitResult, "rows"> & { rows: PricedRow[] };
+
+/** The fit with the desk's figures taken out, for someone who does not see them. Pure. */
+export function withoutFigures(fit: FitResult): PricedFit {
+  return {
+    ...fit,
+    rows: fit.rows.map((r) => ({
+      ...r,
+      floorPerMile: null,
+      marginPerMile: null,
+      leftOver: null,
+      detail: null,
+      verdictOnly: { thinMargin: r.detail.thinMargin, timeTrap: r.detail.timeTrap, marketPct: r.detail.marketVariancePct }
+    }))
+  };
+}
+
 export type FitScope = { inScope: number; available: number; priced: number; limit: number; ranked: "distance" | "name"; measured: number };
 export type FitResult = { rows: FitRow[]; total: number; scope: FitScope; skipped: Array<{ truck: string; why: string }>; /** How many trucks have no cost profile (the list above shows only a few). */ skippedTotal: number; trailersAvailable: number | null; lane: LaneBenchmark | null };
 /** How many trucks without a cost profile are named in the answer (the rest are counted). */
@@ -287,6 +324,7 @@ function fitFor(input: QuoteInput, truck: TruckForFit, driver: TruckForFit["driv
     gate: acceptGateFor({ marketGate: e.marketVerdict.acceptGate, decision: e.finalDecision }),
     allInPerMile: e.result.allInRpm,
     floorPerMile: e.verdictFloorRpm,
+    tripHours: e.tripHours,
     marginPerMile: margin,
     leftOver: margin == null ? null : margin * e.totalMiles,
     blocked: blocked ?? forLoad.blocker,
@@ -530,10 +568,13 @@ export async function quoteContext(input: QuoteInput, workspaceId = currentWorks
 
 // ── Saving, listing and reopening quotes ──────────────────────────────────────────────────────
 
-function stopRows(input: QuoteInput) {
+/**
+ * A quote's stops as rows. No point is written: the form's only source of one was the road measure, which uses Mapbox's temporary geocoding, whose results may not be stored. A booked
+ * load's stops get their points from the permanent geocoder after the booking commits (server/geo/persist.ts); a quote's clock comes from its address (`zonedValues`).
+ */
+export function stopRows(input: QuoteInput) {
   return input.stops.map((s, i) => ({
     stopSequence: i + 1,
-    ...(s.lat != null && s.lng != null ? { lat: new Prisma.Decimal(s.lat).toDecimalPlaces(6), lng: new Prisma.Decimal(s.lng).toDecimalPlaces(6) } : {}),
     stopType: s.role,
     stopRole: s.role,
     addressString: s.address,
@@ -654,12 +695,13 @@ export async function saveQuote(raw: QuoteValues, quoteId: string | null, vehicl
     const saved = await prisma.$transaction(async (tx): Promise<"ok" | "gone" | "stale" | "passed"> => {
       // One write to a quote at a time per desk, so the checks below and the write are not interleaved with a booking, a pass or another save.
       await lockWorkspace(tx, workspaceId);
-      const fresh = await tx.load.findFirst({ where: { id: quoteId, workspaceId, status: QUOTE_STATUS, deletedAt: null }, select: { updatedAt: true, decisions: { where: { decisionType: PASSED }, select: { id: true }, take: 1 } } });
+      // Within the person's terminals here too: a quote moved to a truck outside them since it was read is not theirs to write.
+      const fresh = await tx.load.findFirst({ where: { id: quoteId, workspaceId, status: QUOTE_STATUS, deletedAt: null, ...inTerminal(allowed) }, select: { updatedAt: true, decisions: { where: { decisionType: PASSED }, select: { id: true }, take: 1 } } });
       if (!fresh) return "gone";
       if (fresh.decisions.length > 0) return "passed";
       if (movedSince(fresh.updatedAt, opts.version)) return "stale";
       // Only while it is still a quote: a booking that got there first is not overwritten.
-      const claimed = await tx.load.updateMany({ where: { id: quoteId, workspaceId, status: QUOTE_STATUS, deletedAt: null }, data: { ...data, ...keep, ...number } });
+      const claimed = await tx.load.updateMany({ where: { id: quoteId, workspaceId, status: QUOTE_STATUS, deletedAt: null, ...inTerminal(allowed) }, data: { ...data, ...keep, ...number } });
       if (claimed.count !== 1) return "gone";
       await tx.stop.deleteMany({ where: { loadId: quoteId } });
       await tx.stop.createMany({ data: stopRows(input).map((s) => ({ ...s, loadId: quoteId })) });
@@ -878,14 +920,11 @@ export function quoteValuesFromLoad(l: LoadWithStops, carrier: string = DEFAULT_
       const zone = stopZoneOf(s, carrier);
       const open = s.timeWindowEarliest ? toCentralLocal(s.timeWindowEarliest.getTime(), zone) : "";
       const close = s.timeWindowLatest ? toCentralLocal(s.timeWindowLatest.getTime(), zone) : "";
-      const lat = numOrNull(s.lat);
-      const lng = numOrNull(s.lng);
       const refs = Array.isArray(s.referenceNumbers) ? (s.referenceNumbers as unknown[]).map(String).join(", ") : "";
       return {
         role: (s.stopRole ?? s.stopType) === "delivery" ? "delivery" : "pickup",
         address: s.addressString,
         zone,
-        ...(lat != null && lng != null ? { lat, lng } : {}),
         appointment: open,
         appointmentEnd: close && close !== open ? close : "",
         facility: s.facilityName ?? "",
@@ -1034,17 +1073,25 @@ export async function passQuote(id: string, reason: string, notes: string, works
 }
 
 /** Throw a saved quote away. It is written to the audit trail (a quote was priced for a customer; its being thrown away is part of that customer's record). */
-export async function discardQuote(id: string, workspaceId = currentWorkspaceId(), now = new Date(), allowed?: Terminals): Promise<boolean> {
+export type DiscardResult = { ok: true } | { ok: false; error: string };
+
+export async function discardQuote(id: string, workspaceId = currentWorkspaceId(), now = new Date(), allowed?: Terminals): Promise<DiscardResult> {
   // A quote on a truck outside the person's limit is not theirs to throw away (a quote with no truck yet is everyone's).
   const scope = await allowedFor(workspaceId, allowed);
+  const gone: DiscardResult = { ok: false, error: "That quote is gone, or not yours to throw away." };
   const q = await prisma.load.findFirst({ where: { id, workspaceId, status: QUOTE_STATUS, deletedAt: null, ...inTerminal(scope) } });
-  if (!q) return false;
+  if (!q) return gone;
   const lane = `${cityState(q.originAddress) ?? "?"} to ${cityState(q.destinationAddress) ?? "?"}`;
-  return prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx): Promise<DiscardResult> => {
+    // Under the desk's lock, as a pass or a booking is: one that got there first is seen here.
+    await lockWorkspace(tx, workspaceId);
+    // A quote that was decided (passed on, or booked) is the record the quote report and its CSV count: it is not thrown away.
+    const decided = await tx.loadDecision.count({ where: { loadId: id } });
+    if (decided > 0) return { ok: false, error: "That quote was decided on, and the decision stays on the record. It cannot be thrown away." };
     const out = await tx.load.updateMany({ where: { id, workspaceId, status: QUOTE_STATUS, deletedAt: null, ...inTerminal(scope) }, data: { deletedAt: now } });
-    if (out.count !== 1) return false;
+    if (out.count !== 1) return gone;
     await recordAudit({ entity: "load", action: "quote_discarded", loadId: null, loadNumber: q.loadNumber, workspaceId, summary: `Quote thrown away: ${lane}, $${num(q.quotedRevenue).toLocaleString("en-US")}${q.brokerName ? ` for ${q.brokerName}` : ""}`, before: { Lane: lane, Offer: `$${num(q.quotedRevenue).toLocaleString("en-US")}` }, after: null, at: now }, tx);
-    return true;
+    return { ok: true };
   });
 }
 
@@ -1170,6 +1217,8 @@ export async function bookQuote(
   const truck = await prisma.vehicle.findFirst({ where: { id: pick.vehicleId, workspaceId, archivedAt: null }, include: { costProfile: true, drivers: { where: { active: true } }, trailers: { take: 3 } } });
   if (!truck) return { ok: false, error: "That truck is not available." };
   if (!truck.costProfile) return { ok: false, error: `${truck.name} has no cost profile yet. Set it up on the truck's page, then book.` };
+  // The truck is in the terminals this person works (their limit, whatever the header shows), and in the terminal being worked.
+  if (!inScope(allowed, truck.terminal)) return { ok: false, error: `${truck.name} is based outside the terminals you work. Pick a truck from them.` };
   // The truck is in the terminal being worked, and the driver runs that truck: the browser's word is not taken for either.
   const terminal = await currentTerminal(workspaceId);
   if (terminal != null && !inScope(terminal, truck.terminal)) return { ok: false, error: `${truck.name} is outside the ${scopeWords(terminal)} you are working in. Switch your scope, or pick a truck from it.` };
@@ -1262,11 +1311,11 @@ export async function bookQuote(
       if (twin) throw new DispatchError("load_not_assignable", `${duplicateMessage(twin)} Open it, or type another number.`);
       // Booked twice in a moment (a double click, a retry) with nothing to tell the two apart: the load that was just made is the answer, not a second one.
       if (!quoteId && !input.loadNumber) {
-        const just = await prisma.load.findFirst({ where: { workspaceId, deletedAt: null, vehicleId: truck.id, channel: { in: ["dispatch", "rate_con"] }, status: "draft", createdAt: { gte: new Date(now.getTime() - 30_000) }, scheduledDate: input.stops[0]?.appointment != null ? new Date(input.stops[0].appointment) : null, originAddress: cityState(input.stops[0]!.address) ?? input.stops[0]!.address, destinationAddress: cityState(input.stops[last]!.address) ?? input.stops[last]!.address, quotedRevenue: input.offer } });
+        const just = await tx.load.findFirst({ where: { workspaceId, deletedAt: null, vehicleId: truck.id, channel: { in: ["dispatch", "rate_con"] }, status: "draft", createdAt: { gte: new Date(now.getTime() - 30_000) }, scheduledDate: input.stops[0]?.appointment != null ? new Date(input.stops[0].appointment) : null, originAddress: cityState(input.stops[0]!.address) ?? input.stops[0]!.address, destinationAddress: cityState(input.stops[last]!.address) ?? input.stops[last]!.address, quotedRevenue: input.offer } });
         if (just) return { loadId: just.id, loadNumber: just.loadNumber, same: true as const };
       }
       // A truck is on one load at a time.
-      const busy = await findTruckClash(truck.id, quoteId ?? "", windowOf(input, truck.id), workspaceId);
+      const busy = await findTruckClash(truck.id, quoteId ?? "", windowOf(input, truck.id), workspaceId, tx);
       if (busy) throw new DispatchError("load_not_assignable", `${truck.name} is already on ${busy.loadNumber ?? "another load"} (${windowText(busy.window)}). Pick another truck, or move that load first.`);
 
       let loadId: string;
@@ -1329,7 +1378,7 @@ export async function bookQuote(
   if (saved.same) return { ok: true, loadId: saved.loadId, loadNumber: saved.loadNumber, assigned: false, note: "This was booked a moment ago; it is the same load." };
 
   // The stops' coordinates come after the booking has committed, and can fail without undoing it.
-  await saveStopCoordinates(saved.loadId);
+  await saveStopCoordinates(saved.loadId, workspaceId);
 
   // The driver comes last and can fail on its own (a lapsed card, another load at that time) without undoing the booking.
   let assigned = false;

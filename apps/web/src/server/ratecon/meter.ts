@@ -35,8 +35,11 @@ export async function readMeter(now = new Date(), workspaceId = currentWorkspace
  * kill switch; `daily_limit` and `month_limit` are this desk's own.
  */
 export async function claimRead(now = new Date(), workspaceId = currentWorkspaceId()): Promise<{ ok: true; claim: UsageClaim } | { ok: false; reason: "daily_limit" | "month_limit" | "busy" }> {
-  const trucks = await trucksInService(workspaceId);
-  const claim = await claimUsage("anthropic_desk", { workspaceId, now, limits: { workspaceDay: burstReadsPerDay(trucks), workspaceMonth: hardMonthlyReads(trucks) } });
+  const { month } = windowStarts(now);
+  const [trucks, failedMonth] = await Promise.all([trucksInService(workspaceId), prisma.auditEvent.count({ where: { workspaceId, action: "rate_con_read_failed", createdAt: { gte: month } } })]);
+  // A read that failed reached the service, so its ledger row stays (everyone's ceiling counts what was spent), but it is not one of the desk's reads for the month: the month's
+  // limit here makes room for it, so this claim and readMeter agree on what the desk has used.
+  const claim = await claimUsage("anthropic_desk", { workspaceId, now, limits: { workspaceDay: burstReadsPerDay(trucks), workspaceMonth: hardMonthlyReads(trucks) + failedMonth } });
   if (claim.ok) return { ok: true, claim };
   if (claim.reason === "workspace_day") return { ok: false, reason: "daily_limit" };
   if (claim.reason === "workspace_month") return { ok: false, reason: "month_limit" };

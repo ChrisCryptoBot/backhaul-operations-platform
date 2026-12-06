@@ -16,12 +16,14 @@ import { DRIVE_LIMIT_HOURS } from "@/lib/hos-check";
 /** What the clock has to cover before the first ten-hour break: a longer trip is driven over more than one day (49 CFR 395.3), so hours left now are read against the first day. */
 const firstDay = (tripHours: number | null | undefined) => (tripHours == null ? tripHours : Math.min(tripHours, DRIVE_LIMIT_HOURS));
 import { CUSTOMER_KINDS } from "@/lib/customer";
-import { BLANK_QUOTE, floorOffer, gateTitle, pricingKeyOf, grossPerLoadedMile, HAZMAT_CLASSES, isQuoteDirty, missingTimes, OVERRIDE_REASONS, PASS_REASONS, quoteCautions, readQuote, swapRoute, validateQuote, type QuoteStop, type QuoteValues } from "@/lib/quote";
+import { BLANK_QUOTE, floorOffer, gateTitle, pricingKeyOf, grossPerLoadedMile, HAZMAT_CLASSES, isQuoteDirty, missingTimes, OVERRIDE_REASONS, PASS_REASONS, quoteCautions, quoteNumber, readQuote, swapRoute, validateQuote, type QuoteStop, type QuoteValues } from "@/lib/quote";
 import { BRIEF_LABEL, buildBrief, type BriefKind } from "@/lib/quote-brief";
-import type { CustomerOption, FitRow, LaneBenchmark, QuoteListRow } from "@/server/tl/quote";
+import type { CustomerOption, LaneBenchmark, PricedRow, QuoteListRow } from "@/server/tl/quote";
 import type { Measured } from "@/server/geo/measure";
 import { SendButton } from "./send-button";
-import { forgetRateCon, keepRateCon, readRateCon } from "@/lib/quote-file-store";
+import { forgetRateCon, keepRateCon, pruneRateCons, readRateCon } from "@/lib/quote-file-store";
+import { rateConRefusal } from "@/lib/rate-con-reasons";
+import { UPLOAD_MAX_BYTES } from "@/lib/attachments";
 import { groundOf, readVerdict, type Benchmark, type Verdict as VerdictRead } from "@/lib/verdict";
 import { ExplainScope, VerdictHead, VerdictLadder, VerdictRests, VerdictRuler, VerdictTag, type LadderLine } from "./verdict-card";
 import { TRAILER_TYPES } from "@/truelane/constants/trailerData";
@@ -29,8 +31,8 @@ import { AddressInput } from "./address-input";
 import { AuthorityStatus, useAuthorityLookup } from "./customer-authority";
 import { LiveFuelPrice } from "./live-fuel-price";
 import { Icon } from "./kit/icons";
-import { DraftNote, useDraft } from "./kit/use-draft";
-import { Modal } from "./kit/modal";
+import { DraftNote, useDraft, useDraftScope } from "./kit/use-draft";
+import { ConfirmDialog, Modal } from "./kit/modal";
 import { useToast } from "./kit/toast";
 import { DateInput } from "./date-input";
 import { parseBrokerSnippet } from "@/lib/quote-parser";
@@ -93,7 +95,8 @@ export function QuoteDesk({
   fleet = [],
   canMeasure = true,
   canSend = false,
-  canFuel = true
+  canFuel = true,
+  samples = false
 }: {
   quotes: { rows: QuoteListRow[]; total: number };
   brokers: CustomerOption[];
@@ -108,6 +111,8 @@ export function QuoteDesk({
   canSend?: boolean;
   /** Whether this person may look up the regional fuel price (quote or figures): the route refuses anyone else, so the form does not ask. */
   canFuel?: boolean;
+  /** Whether the demo's two sample rate confirmations are offered (the demo desk only: a live desk never fills a quote with an invented customer). */
+  samples?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -159,14 +164,23 @@ export function QuoteDesk({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const readOnly = !!initial?.passedFor;
+  // The saved quote someone asked to throw away, while the desk's own dialog asks them to be sure.
+  const [discarding, setDiscarding] = React.useState<{ id: string; lane: string; broker: string | null } | null>(null);
   const locked = readOnly || !canWrite;
 
   // What is typed here is kept until the person saves, books or starts over
   const draftKey = `quote:${draftId}`;
+  // The dropped file is kept by desk and person, like the typed draft: another person signed in on this browser does not get it.
+  const fileScope = useDraftScope();
+  const fileKey = `${fileScope}:${draftKey}`;
+  // Files older than the keeping time go when Quote opens, whoever kept them.
+  React.useEffect(() => {
+    void pruneRateCons();
+  }, []);
   // A rate confirmation dropped on this quote earlier (before a refresh, or before it was saved) comes back with what the reading said about it.
   React.useEffect(() => {
     let live = true;
-    void readRateCon<RateConMeta>(draftKey).then((kept) => {
+    void readRateCon<RateConMeta>(fileKey).then((kept) => {
       if (!live || !kept || rateConFileRef.current) return;
       rateConFileRef.current = kept.file;
       setRateConMeta(kept.meta);
@@ -174,8 +188,13 @@ export function QuoteDesk({
     return () => {
       live = false;
     };
-  }, [draftKey]);
+  }, [fileKey]);
   const [values, setValues, draft] = useDraft<QuoteValues>(draftKey, initial?.values ?? BLANK_QUOTE);
+  // A draft kept before 2026-12 may hold the road measure's points (Mapbox temporary results, which may not be kept): they leave this browser's storage on the first render.
+  React.useEffect(() => {
+    setValues((v) => (v.stops.some((s) => "lat" in s || "lng" in s) ? { ...v, stops: v.stops.map((s) => { const { lat: _lat, lng: _lng, ...rest } = s as typeof s & { lat?: unknown; lng?: unknown }; return rest; }) } : v));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
   const [ask, setAsk, askDraft] = useDraft<QuoteAsk>(`${draftKey}:ask`, BLANK_ASK);
   const { reason, notes, passReason, passNotes, pasteText, selected } = ask;
   const setReason = React.useCallback((v: string) => setAsk((a) => ({ ...a, reason: v })), [setAsk]);
@@ -409,8 +428,6 @@ export function QuoteDesk({
             if (t.home != null && !manual.current.has("emptyHome")) next.emptyHomeByTruck[id] = String(t.home);
           }
           if (!manual.current.has("emptyToPickup")) next.emptyToPickup = out.emptyMidMiles > 0 ? String(out.emptyMidMiles) : "";
-          // Where each stop was found: the server reads a stop's clock from it (Texas, Florida and a few others span two zones). Only when the route is still the one measured.
-          if (out.stopPoints && out.stopPoints.length === next.stops.length && routeKey(next.stops) === routeNow) next.stops = next.stops.map((st, k) => ({ ...st, lat: out.stopPoints![k]!.lat, lng: out.stopPoints![k]!.lng }));
           return next;
         });
         const trucks = Object.keys(out.perTruck).length;
@@ -444,7 +461,8 @@ export function QuoteDesk({
     }));
   };
 
-  const rows: FitRow[] = React.useMemo(() => (priced?.ok ? priced.fit.rows : []), [priced]);
+  const rows: PricedRow[] = React.useMemo(() => (priced?.ok ? priced.fit.rows : []), [priced]);
+  const showFigures = priced?.ok ? priced.figures : false;
   const fitTotal = priced?.ok ? priced.fit.total : 0;
   const fitScope = priced?.ok ? priced.fit.scope : null;
 
@@ -456,8 +474,8 @@ export function QuoteDesk({
     if (matrixSort === "deadhead") {
       // Closest first among the trucks that can take it; a truck that cannot (busy, over its limits, a lapsed card) stays below them, as in the margin order.
       return list.sort((a, b) => {
-        const aEmpty = Number(values.emptyByTruck[a.truckId] ?? a.emptyToPickup ?? 0);
-        const bEmpty = Number(values.emptyByTruck[b.truckId] ?? b.emptyToPickup ?? 0);
+        const aEmpty = quoteNumber(values.emptyByTruck[a.truckId] ?? a.emptyToPickup) ?? 0;
+        const bEmpty = quoteNumber(values.emptyByTruck[b.truckId] ?? b.emptyToPickup) ?? 0;
         return (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0) || aEmpty - bEmpty;
       });
     }
@@ -469,8 +487,8 @@ export function QuoteDesk({
     if (fleet.length === 0) return [];
     return [...fleet]
       .sort((a, b) => {
-        const aEmpty = Number(values.emptyByTruck[a.id] ?? (values.emptyToPickup || 9999));
-        const bEmpty = Number(values.emptyByTruck[b.id] ?? (values.emptyToPickup || 9999));
+        const aEmpty = quoteNumber(values.emptyByTruck[a.id] ?? values.emptyToPickup) ?? 9999;
+        const bEmpty = quoteNumber(values.emptyByTruck[b.id] ?? values.emptyToPickup) ?? 9999;
         return aEmpty - bEmpty;
       })
       .slice(0, UNPRICED_SHOWN);
@@ -491,7 +509,8 @@ export function QuoteDesk({
   const checkedMc = React.useRef<string>("");
   React.useEffect(() => {
     const digits = values.brokerMc.replace(/\D/g, "");
-    if (digits.length < 4 || digits.length > 8 || digits === checkedMc.current) return;
+    // Only for someone the lookup answers (it needs the same office as measuring): another role would get a refusal and an empty chip.
+    if (!canMeasure || digits.length < 4 || digits.length > 8 || digits === checkedMc.current) return;
     const timer = window.setTimeout(() => {
       checkedMc.current = digits;
       void authority.check(values.brokerMc, values.broker, (name) => setValues((v) => (v.broker.trim() === "" ? { ...v, broker: name } : v)));
@@ -510,7 +529,7 @@ export function QuoteDesk({
     askDraft.discard();
     rateConFileRef.current = null;
     setRateConMeta(null);
-    void forgetRateCon(draftKey);
+    void forgetRateCon(fileKey);
     setQuoteId(null);
     setVersion(null);
     setTried(false);
@@ -613,7 +632,7 @@ export function QuoteDesk({
       if (!file && (values.rateConPath ?? "").trim() !== "" && rateConMeta?.isRealFile !== false) attachNote = "The rate confirmation file is not on this computer. Attach it to the load under Paperwork.";
       rateConFileRef.current = null;
       setRateConMeta(null);
-      void forgetRateCon(draftKey);
+      void forgetRateCon(fileKey);
       setAsking(false);
       draft.saved();
       askDraft.saved();
@@ -630,7 +649,7 @@ export function QuoteDesk({
     if (out.gate || out.hos || out.pastPickup || out.newCustomer || out.authority) setAsking(true);
     // The new-customer question says it all in the dialog; the server's sentence would only repeat it.
     setMessage((out.newCustomer || out.authority) && !out.gate && !out.hos && !out.pastPickup ? null : (out.error ?? (out.errors ? "Fix what is marked, then book it." : null)));
-  }, [row, values, quoteId, draft, askDraft, router, version, pastOk, hosReason, draftKey, rateConMeta?.isRealFile, newCustomer, customerKind, authorityAsk, authorityReason, saferChecked]);
+  }, [row, values, quoteId, draft, askDraft, router, version, pastOk, hosReason, fileKey, rateConMeta?.isRealFile, newCustomer, customerKind, authorityAsk, authorityReason, saferChecked]);
 
   // What booking this row asks for before it goes: a reason for the verdict, a reason for the driver's hours, a yes to a pickup more than a day past.
   const pickupMs = readQuote(zoned)?.stops[0]?.appointment ?? null;
@@ -687,7 +706,10 @@ export function QuoteDesk({
       setQuoteId(out.id);
       setVersion(out.version);
       // The saved quote reopens under its own key: the dropped file and what was read from it go with it.
-      if (rateConMeta) await keepRateCon(`quote:${out.id}`, { file: rateConFileRef.current, meta: rateConMeta });
+      const savedKey = `${fileScope}:quote:${out.id}`;
+      if (rateConMeta) await keepRateCon(savedKey, { file: rateConFileRef.current, meta: rateConMeta });
+      // A new quote's file was copied to the saved quote's key: the copy under "new" goes, so it is not kept twice.
+      if (savedKey !== fileKey) void forgetRateCon(fileKey);
       setMessage(null);
       draft.saved();
       askDraft.saved();
@@ -698,7 +720,7 @@ export function QuoteDesk({
       setServerErrors(out.errors ?? {});
       setMessage(out.error ?? "Fix what is marked, then save it.");
     }
-  }, [locked, busy, check.ok, values, row?.driverId, row?.truckId, quoteId, version, draft, askDraft, toast, router, rateConMeta]);
+  }, [locked, busy, check.ok, values, row?.driverId, row?.truckId, quoteId, version, draft, askDraft, toast, router, rateConMeta, fileKey, fileScope]);
 
   const onOpenPass = React.useCallback(() => {
     if (locked || busy) return;
@@ -810,6 +832,9 @@ export function QuoteDesk({
   // Rate Confirmation File Ingestion (unified Quote entry)
   const applyExtractedRateCon = (res: Extract<ReadResult, { ok: true }>, fileName: string, file: File | null, snap: Snap) => {
     const mapped = rateConDraftToQuote(res.draft, values, { fileName });
+    // What was on the quote before, so Undo puts the earlier file back (or none) here and in this browser's keeping.
+    const priorFile = rateConFileRef.current;
+    const priorMeta = rateConMeta;
     setValues(mapped.values);
     manual.current = new Set(mapped.values.manual);
     measureSeq.current += 1;
@@ -828,42 +853,62 @@ export function QuoteDesk({
       fuelSurchargeIncluded: res.draft.printed.fuelSurchargeIncluded
     };
     setRateConMeta(meta);
-    void keepRateCon(draftKey, { file, meta });
+    void keepRateCon(fileKey, { file, meta });
     if (res.draft.printed.tonuOnly) {
       toast({ text: "This rate confirmation appears to be a TONU notice.", tone: "bad" });
     } else {
       toast({
-        text: `Loaded ${fileName} (${mapped.filledCount} fields filled).`,
-        ms: 8000,
-        action: { label: "Undo", run: () => { restore(snap); rateConFileRef.current = null; setRateConMeta(null); } }
+        text: `Loaded ${fileName} (${mapped.filledCount} fields filled).${mapped.changed.length > 0 ? ` Changed: ${mapped.changed.join("; ")}.` : ""}`,
+        ms: mapped.changed.length > 0 ? 14000 : 8000,
+        action: {
+          label: "Undo",
+          run: () => {
+            restore(snap);
+            rateConFileRef.current = priorFile;
+            setRateConMeta(priorMeta);
+            if (priorMeta) void keepRateCon(fileKey, { file: priorFile, meta: priorMeta });
+            else void forgetRateCon(fileKey);
+          }
+        }
       });
     }
   };
 
+  // One read at a time, and none on a quote this person cannot change: a second drop while one is reading would be a second paid read.
+  const readingNow = React.useRef(false);
   const handleRateConFile = async (file: File) => {
+    if (locked || readingNow.current) return;
+    // Said here, before sending: a file over the limit would be refused by the platform with its own error before the desk could explain.
+    if (file.size > UPLOAD_MAX_BYTES) {
+      toast({ text: rateConRefusal("too_big").text, tone: "bad" });
+      return;
+    }
+    readingNow.current = true;
     setReadingRateCon(true);
     try {
       const snap = snapshot();
-      const isSample = /RC-[A-Z]+-\d+/i.test(file.name);
-      let res: ReadResult;
-      if (isSample) {
-        res = await readSampleRateConAction(file.name);
-      } else {
-        const form = new FormData();
-        form.set("file", file);
-        res = await readUploadedRateConAction(form);
-      }
+      // Always read as the file it is, with its bytes, whatever it is called: only the sample buttons ask for a sample.
+      const form = new FormData();
+      form.set("file", file);
+      const res = await readUploadedRateConAction(form);
       if (res.ok) {
-        applyExtractedRateCon(res, file.name, isSample ? null : file, snap);
+        applyExtractedRateCon(res, file.name, file, snap);
       } else {
-        const msg = res.reason === "no_key"
-          ? "No Anthropic API key configured for live extraction. You can test with sample files like RC-AFB-482913.pdf."
-          : `Could not read that document (${res.reason}).`;
-        toast({ text: msg, tone: "bad" });
+        const said = rateConRefusal(res.reason);
+        if (said.keepFile) {
+          // The file is fine; the reading was not done. It stays with the quote, to go on the load at booking.
+          const meta: RateConMeta = { fileName: file.name, isRealFile: true, warnings: [], lumper: null, tonuOnly: false, fuelSurchargeIncluded: null };
+          rateConFileRef.current = file;
+          setRateConMeta(meta);
+          void keepRateCon(fileKey, { file, meta });
+          set({ rateConPath: file.name });
+        }
+        toast({ text: said.text, tone: "bad", ms: 10000 });
       }
     } catch {
-      toast({ text: "Could not process rate confirmation file.", tone: "bad" });
+      toast({ text: "Could not reach the desk to read that file. Check the connection and try again.", tone: "bad" });
     } finally {
+      readingNow.current = false;
       setReadingRateCon(false);
     }
   };
@@ -876,7 +921,7 @@ export function QuoteDesk({
       if (res.ok) {
         applyExtractedRateCon(res, sampleName, null, snap);
       } else {
-        toast({ text: `Could not read sample (${res.reason}).`, tone: "bad" });
+        toast({ text: rateConRefusal(res.reason).text, tone: "bad" });
       }
     } catch {
       toast({ text: "Could not read sample rate confirmation.", tone: "bad" });
@@ -985,7 +1030,8 @@ export function QuoteDesk({
   const bookLabel = !row ? "Book it" : row.blocked ? `${row.truckName} cannot accept this load` : row.gate ? "Book with a reason" : `Book on ${bookTo}`;
 
   // Counter-offer stepper and target handlers
-  const currentOfferNum = Number(values.offer) || 0;
+  // Read as the server reads it: "$1,500" and the +$50 button gives $1,550, not $50.
+  const currentOfferNum = quoteNumber(values.offer) ?? 0;
   const handleApplyCounter = (val: number) => {
     set({ offer: String(val) });
     toast({ text: `Offer updated to $${val.toLocaleString()}`, tone: "ok" });
@@ -1061,18 +1107,22 @@ export function QuoteDesk({
                 onClick={() => rateConInputRef.current?.click()}>
                 Upload PDF or image
               </button>
-              <button
-                type="button"
-                disabled={readingRateCon || locked}
-                onClick={() => void handleSampleRateCon("RC-AFB-482913_dallas-to-houston_cargo-van.pdf")}>
-                Sample: Acme ($800)
-              </button>
-              <button
-                type="button"
-                disabled={readingRateCon || locked}
-                onClick={() => void handleSampleRateCon("RC-RDL-77315_fort-worth-waco-austin_box-truck.pdf")}>
-                Sample: Redline ($640, 3 stops)
-              </button>
+              {samples ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={readingRateCon || locked}
+                    onClick={() => void handleSampleRateCon("RC-AFB-482913_dallas-to-houston_cargo-van.pdf")}>
+                    Sample: Acme ($800)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readingRateCon || locked}
+                    onClick={() => void handleSampleRateCon("RC-RDL-77315_fort-worth-waco-austin_box-truck.pdf")}>
+                    Sample: Redline ($640, 3 stops)
+                  </button>
+                </>
+              ) : null}
             </div>
           </details>
           <input
@@ -1220,23 +1270,12 @@ export function QuoteDesk({
                           <Link className="tl-btn ghost sm" href={`/quote?like=${q.id}`}>
                             Quote like this
                           </Link>
-                          <button
-                            type="button"
-                            className="tl-btn ghost sm"
-                            onClick={async () => {
-                              if (!window.confirm(`Throw away the quote for ${q.lane}${q.broker ? ` (${q.broker})` : ""}? It is kept in the audit trail, but it cannot be opened again.`)) return;
-                              const out = await reach(() => discardQuoteAction(q.id));
-                              if (out?.ok) {
-                                if (q.id === quoteId) {
-                                  setQuoteId(null);
-                                  setVersion(null);
-                                }
-                                router.refresh();
-                                toast({ text: "Quote discarded.", tone: "ok" });
-                              } else if (out) toast({ text: "That quote could not be thrown away. It may already be booked or gone; reload the list.", tone: "bad" });
-                            }}>
-                            Discard
-                          </button>
+                          {/* Only someone who can change quotes, and only an open one: a passed quote is the decision on the record (the server refuses it too). */}
+                          {canWrite && !q.passedFor ? (
+                            <button type="button" className="tl-btn ghost sm" onClick={() => setDiscarding({ id: q.id, lane: q.lane, broker: q.broker ?? null })}>
+                              Discard
+                            </button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -1245,6 +1284,36 @@ export function QuoteDesk({
               </table>
             </div>
           )}
+          <ConfirmDialog
+            open={discarding != null}
+            onClose={() => setDiscarding(null)}
+            eyebrow="Saved quotes"
+            title="Throw away this quote?"
+            confirmLabel="Throw it away"
+            destructive
+            onConfirm={async () => {
+              const q = discarding;
+              if (!q) return;
+              const out = await reach(() => discardQuoteAction(q.id));
+              setDiscarding(null);
+              if (out?.ok) {
+                // Its file has no quote to go with any more.
+                void forgetRateCon(`${fileScope}:quote:${q.id}`);
+                if (q.id === quoteId) {
+                  setQuoteId(null);
+                  setVersion(null);
+                }
+                router.refresh();
+                toast({ text: "Quote thrown away.", tone: "ok" });
+              } else if (out) toast({ text: out.error, tone: "bad" });
+            }}>
+            {discarding ? (
+              <p>
+                The quote for <b>{discarding.lane}</b>
+                {discarding.broker ? ` (${discarding.broker})` : ""} is kept in the audit trail, but it cannot be opened again.
+              </p>
+            ) : null}
+          </ConfirmDialog>
           {list.rows.length < list.total ? (
             <button type="button" className="tl-btn ghost sm u-mt8" onClick={() => refilter(listQuery, listStatus, true)}>
               {`Show more (${list.total - list.rows.length} left)`}
@@ -1260,8 +1329,9 @@ export function QuoteDesk({
             style={{ width: `${entryWidth}px` }}
             onDragOver={(e) => {
               if (e.dataTransfer.types.includes("Files")) {
+                // Always taken (a file dropped and not taken would open in the tab, leaving the quote); offered only to someone who can change this quote.
                 e.preventDefault();
-                setDraggingFile(true);
+                setDraggingFile(!locked);
               }
             }}
             onDragLeave={(e) => {
@@ -1274,7 +1344,7 @@ export function QuoteDesk({
                 e.preventDefault();
                 setDraggingFile(false);
                 const file = e.dataTransfer.files[0];
-                if (file) void handleRateConFile(file);
+                if (file && !locked && !readingRateCon) void handleRateConFile(file);
               }
             }}>
             {draggingFile ? (
@@ -1318,7 +1388,7 @@ export function QuoteDesk({
                     onClick={() => {
                       rateConFileRef.current = null;
                       setRateConMeta(null);
-                      void forgetRateCon(draftKey);
+                      void forgetRateCon(fileKey);
                       set({ rateConPath: "" });
                     }}>
                     Dismiss
@@ -1376,7 +1446,7 @@ export function QuoteDesk({
                             label={`Stop ${i + 1} address`}
                             value={s.address}
                             placeholder={first ? "Dallas, TX" : last ? "Atlanta, GA" : "City, ST"}
-                            onChange={(text) => setStop(i, { address: text, lat: null, lng: null, zone: null })}
+                            onChange={(text) => setStop(i, { address: text, zone: null })}
                             onEnter={() => (last ? focusId("qt-offer") : focusAddress(i + 2))}
                             invalid={!!err(`stop${i}`)}
                           />
@@ -1520,7 +1590,9 @@ export function QuoteDesk({
                         authority.reset();
                         set({ brokerMc: e.target.value });
                       }}
-                      onBlur={() => void authority.check(values.brokerMc, values.broker, (name) => setValues((v) => (v.broker.trim() === "" ? { ...v, broker: name } : v)))}
+                      onBlur={() => {
+                        if (canMeasure) void authority.check(values.brokerMc, values.broker, (name) => setValues((v) => (v.broker.trim() === "" ? { ...v, broker: name } : v)));
+                      }}
                       inputMode="numeric"
                       autoComplete="off"
                       aria-invalid={err("brokerMc") ? true : undefined}
@@ -1746,6 +1818,8 @@ export function QuoteDesk({
                   <p className="tl-note warn u-mt8">
                     Check the driver&apos;s H endorsement (49 CFR 383.93).{cautions.hazmat ? ` ${cautions.hazmat}` : ""}
                   </p>
+                ) : cautions.hazmat ? (
+                  <p className="tl-note warn u-mt8">{cautions.hazmat}</p>
                 ) : null}
                 <div className="qt-needs">
                   <label className="tl-check">
@@ -1956,7 +2030,7 @@ export function QuoteDesk({
                           <th>Truck and driver</th>
                           <th>Verdict</th>
                           <th className="num">$/mi</th>
-                          <th className="num">Left over</th>
+                          {showFigures ? <th className="num">Left over</th> : null}
                           <th className="num">Empty to pickup</th>
                         </tr>
                       </thead>
@@ -1972,7 +2046,7 @@ export function QuoteDesk({
                           const on = row?.key === r.key;
                           const truckInfo = { homeBaseAddress: r.homeBase };
                           // A note beside the verdict, never an input to it: the server's own hours check says "short", this words how far.
-                          const deficit = hosDeficit({ level: r.hos.caution.level, availableHours: r.hos.availableHours, tripHours: firstDay(r.detail.metrics.tripHours) });
+                          const deficit = hosDeficit({ level: r.hos.caution.level, availableHours: r.hos.availableHours, tripHours: firstDay(r.tripHours) });
                           return (
                             <tr
                               key={r.key}
@@ -2023,11 +2097,13 @@ export function QuoteDesk({
                               </td>
                               <td className="num">
                                 <b>{perMile(r.allInPerMile)}</b>
-                                <span className="sub">floor {perMile(r.floorPerMile)}</span>
+                                {r.floorPerMile != null ? <span className="sub">floor {perMile(r.floorPerMile)}</span> : null}
                               </td>
-                              <td className={`num ${r.leftOver != null && r.leftOver < 0 ? "qt-neg" : "qt-pos"}`}>
-                                {r.leftOver == null ? "—" : `${r.leftOver < 0 ? "−" : ""}${usd(Math.abs(r.leftOver), 0)}`}
-                              </td>
+                              {showFigures ? (
+                                <td className={`num ${r.leftOver != null && r.leftOver < 0 ? "qt-neg" : "qt-pos"}`}>
+                                  {r.leftOver == null ? "—" : `${r.leftOver < 0 ? "−" : ""}${usd(Math.abs(r.leftOver), 0)}`}
+                                </td>
+                              ) : null}
                               <td className="num">
                                 {same ? (
                                   <span className="sub">same</span>
@@ -2064,7 +2140,7 @@ export function QuoteDesk({
                   const deficit = hosDeficit({
                     level: activeInspection.hos.caution.level,
                     availableHours: activeInspection.hos.availableHours,
-                    tripHours: firstDay(activeInspection.detail.metrics.tripHours)
+                    tripHours: firstDay(activeInspection.tripHours)
                   });
                   const isHovered = Boolean(inspectedKey && inspectedKey !== row?.key);
                   return (
@@ -2089,7 +2165,7 @@ export function QuoteDesk({
                               <i>{deficit ? "▲" : "●"}</i>
                               <span>
                                 {activeInspection.hos.availableHours}h drive left{activeInspection.hos.syncedAt ? ` (${ago(activeInspection.hos.syncedAt)})` : ""}
-                                {activeInspection.detail.metrics.tripHours ? ` (${activeInspection.detail.metrics.tripHours > DRIVE_LIMIT_HOURS ? `first day needs ${DRIVE_LIMIT_HOURS}h of a ${activeInspection.detail.metrics.tripHours}h trip` : `trip needs ${activeInspection.detail.metrics.tripHours}h`})` : ""}
+                                {activeInspection.tripHours ? ` (${activeInspection.tripHours > DRIVE_LIMIT_HOURS ? `first day needs ${DRIVE_LIMIT_HOURS}h of a ${activeInspection.tripHours}h trip` : `trip needs ${activeInspection.tripHours}h`})` : ""}
                               </span>
                             </span>
                           ) : (
@@ -2116,10 +2192,12 @@ export function QuoteDesk({
                           <span className="qt-mi-stat-lbl">ALL-IN $/MI</span>
                           <span className="qt-mi-stat-val">{perMile(activeInspection.allInPerMile)}</span>
                         </div>
-                        <div className="qt-mi-stat">
-                          <span className="qt-mi-stat-lbl">COST FLOOR</span>
-                          <span className="qt-mi-stat-val">{perMile(activeInspection.floorPerMile)}</span>
-                        </div>
+                        {activeInspection.floorPerMile != null ? (
+                          <div className="qt-mi-stat">
+                            <span className="qt-mi-stat-lbl">COST FLOOR</span>
+                            <span className="qt-mi-stat-val">{perMile(activeInspection.floorPerMile)}</span>
+                          </div>
+                        ) : null}
                         <div className="qt-mi-stat">
                           <span className="qt-mi-stat-lbl">TRIP NET</span>
                           <span className={`qt-mi-stat-val ${activeInspection.leftOver != null && activeInspection.leftOver >= 0 ? "pos" : "neg"}`}>
@@ -2146,15 +2224,15 @@ export function QuoteDesk({
                     values={values}
                     lane={lane}
                     milesFrom={manual.current.has("loadedMiles") ? "typed" : measure.state === "ok" || values.loadedHours.trim() !== "" ? "measured" : "typed"}
-                    fuelFrom={usedFuel != null ? "typed" : row.detail.fuelPerMile == null ? "none" : "own"}
+                    fuelFrom={usedFuel != null ? "typed" : row.detail?.fuelPerMile == null ? "none" : "own"}
                   />
 
                   {/* Counter-Offer Negotiation Assistant */}
                   <CounterOfferAssistant
                     currentOffer={currentOfferNum}
-                    fsc={Number(values.fsc) || 0}
+                    fsc={quoteNumber(values.fsc) ?? 0}
                     fscUnit={values.fscUnit}
-                    loadedMiles={Number(values.loadedMiles) || 0}
+                    loadedMiles={quoteNumber(values.loadedMiles) ?? 0}
                     row={row}
                     onApply={handleApplyCounter}
                     onStep={handleStepOffer}
@@ -2499,7 +2577,7 @@ export function QuoteDesk({
 }
 
 /** Short labour note for matrix row. */
-function shortLabour(r: FitRow): string {
+function shortLabour(r: PricedRow): string {
   const m = /: (.*?), plus/.exec(r.labourNote);
   // Someone who may not see driver pay gets whose pay it is, never the figure.
   if (!m) return r.labourFrom === "driver" ? "usual pay" : r.labourNote;
@@ -2514,7 +2592,7 @@ function grossNote(offer: string, loadedMiles: string): string | undefined {
 
 /** Form money input with inline unit. `note` is a live figure read off the form, a quiet line below the field (not announced: the verdict aside is the one live region). */
 /** What the list counts: driver and truck pairs, and how many trucks they are on when a team makes the two differ. */
-function pairWords(list: FitRow[]): string {
+function pairWords(list: PricedRow[]): string {
   const trucks = new Set(list.map((r) => r.truckId)).size;
   return trucks === list.length ? `${trucks} ${trucks === 1 ? "truck" : "trucks"}` : `${list.length} driver pairs on ${trucks} ${trucks === 1 ? "truck" : "trucks"}`;
 }
@@ -2561,8 +2639,31 @@ function Money({ label, unit, value, error, caution, onChange, hint, note, onEnt
 }
 
 /** What the audited math said about one way of running the load, as a verdict. */
-function verdictOf(row: FitRow, benchmark: Benchmark, marketSuspect?: boolean): VerdictRead {
+function verdictOf(row: PricedRow, benchmark: Benchmark, marketSuspect?: boolean): VerdictRead {
   const d = row.detail;
+  if (!d) {
+    // The figures were not sent (a viewer, a driver manager): the same verdict, in words only.
+    const only = row.verdictOnly;
+    return readVerdict({
+      band: row.band,
+      gate: row.gate,
+      allInPerMile: row.allInPerMile,
+      floorPerMile: null,
+      marginPerMile: null,
+      leftOver: null,
+      totalMiles: row.totalMiles,
+      gross: 0,
+      marketDollars: null,
+      marketPct: only?.marketPct ?? null,
+      benchmark,
+      payNeeded: null,
+      thinMargin: only?.thinMargin ?? false,
+      timeTrap: only?.timeTrap ?? false,
+      profitPerHour: null,
+      hourlyTarget: null,
+      marketSuspect
+    });
+  }
   return readVerdict({
     band: row.band,
     gate: row.gate,
@@ -2601,7 +2702,7 @@ function CounterOfferAssistant({
   fsc: number;
   fscUnit: QuoteValues["fscUnit"];
   loadedMiles: number;
-  row: FitRow;
+  row: PricedRow;
   onApply: (val: number) => void;
   onStep: (delta: number) => void;
 }) {
@@ -2670,16 +2771,50 @@ function CounterOfferAssistant({
  * The Verdict card. Its skeleton does not change from load to load or from surface to surface:
  * the word, why, the figure, where the load lands, the working, what it rests on.
  */
-function VerdictPanel({ row, verdict, values, lane, milesFrom, fuelFrom }: { row: FitRow; verdict: VerdictRead; values: QuoteValues; lane: LaneBenchmark | null; milesFrom: "measured" | "typed"; fuelFrom: "own" | "typed" | "none" }) {
+function VerdictPanel({ row, verdict, values, lane, milesFrom, fuelFrom }: { row: PricedRow; verdict: VerdictRead; values: QuoteValues; lane: LaneBenchmark | null; milesFrom: "measured" | "typed"; fuelFrom: "own" | "typed" | "none" }) {
   const d = row.detail;
-  const home = values.loadBack ? "a load covers the way home" : Number(values.emptyHome) > 0 ? `${miles(Number(values.emptyHome))} empty home` : "no empty miles home";
+  const home = values.loadBack ? "a load covers the way home" : (quoteNumber(values.emptyHome) ?? 0) > 0 ? `${miles(quoteNumber(values.emptyHome) ?? 0)} empty home` : "no empty miles home";
+  const ground = groundOf({ miles: milesFrom, fuel: fuelFrom, market: lane ? { laneLoads: lane.loads, laneDays: lane.days } : values.marketRate.trim() === "" ? "none" : "typed", driver: row.labourFrom === "driver" });
+  if (!d) {
+    // Without the desk's figures (a viewer, a driver manager): the word and why, the pay over every mile, what it rests on, and the cautions. No floor, ladder or working.
+    return (
+      <ExplainScope>
+        <div className="qt-verdict">
+          <VerdictHead
+            verdict={verdict}
+            figure={
+              row.allInPerMile == null ? null : (
+                <>
+                  <div className="t-hero">
+                    {perMile(row.allInPerMile).replace("/mi", "")}
+                    <small>/mi all-in</small>
+                  </div>
+                  <div className="t-dim">
+                    on {miles(row.totalMiles)} · {home}
+                  </div>
+                </>
+              )
+            }
+          />
+          <VerdictRests ground={ground} />
+          <p className="t-note t-dim">The floor, the margin and what is left over are for dispatch and billing.</p>
+          {row.warnings.length > 0 ? (
+            <ul className="rc-warns-list">
+              {row.warnings.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </ExplainScope>
+    );
+  }
   const notes: string[] = [];
   if (d.routeMinimum && !d.routeMinimum.meets) notes.push(`The route minimum of ${usd(d.routeMinimum.expected, 0)} is not met.`);
   if (d.rejectReason && verdict.state !== "reject") notes.push(d.rejectReason);
   if (d.thinMargin && !verdict.sentence.includes("five cents")) notes.push("It clears, but by less than five cents a mile.");
   if (d.timeTrap && d.profitPerHour != null && !verdict.sentence.includes("an hour against")) notes.push(`Profit per trip hour is ${usd(d.profitPerHour, 2)}, under the ${usd(d.hourlyTarget, 0)} an hour target.`);
   if (d.requiredRests > 0) notes.push(`A run this long needs ${d.requiredRests} ten-hour ${d.requiredRests === 1 ? "rest" : "rests"}: about ${d.elapsedHours.toFixed(0)} hours elapsed.`);
-  const ground = groundOf({ miles: milesFrom, fuel: fuelFrom, market: lane ? { laneLoads: lane.loads, laneDays: lane.days } : values.marketRate.trim() === "" ? "none" : "typed", driver: row.labourFrom === "driver" });
   const sgnRate = (n: number) => `${n < 0 ? "\u2212" : "+"}${perMile(Math.abs(n))}`;
   const ladder: LadderLine[] =
     row.allInPerMile == null || row.marginPerMile == null || row.leftOver == null

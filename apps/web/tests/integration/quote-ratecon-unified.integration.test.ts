@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { BLANK_QUOTE } from "@/lib/quote";
 import { rateConDraftToQuote } from "@/lib/rate-con-to-quote";
 import { readRateCon } from "@/server/ratecon/reader";
+import { AUTHORITY_LABEL, type AuthorityResult } from "@/lib/fmcsa";
 import { bookQuote, getQuoteLike } from "@/server/tl/quote";
 
 /**
@@ -46,7 +47,7 @@ describe.skipIf(!run)("unified Quote rate-con ingestion & zero-drift persistence
   });
 
   test("readRateCon -> rateConDraftToQuote -> bookQuote persists full refs, freight, stop details, dock terms, detention, and channel=rate_con", async () => {
-    const read = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf" }, {});
+    const read = await readRateCon({ fileName: "RC-AFB-482913_dallas-to-houston_cargo-van.pdf", sample: true, zone: "America/Chicago" }, {});
     expect(read.ok).toBe(true);
     if (!read.ok) return;
 
@@ -104,6 +105,9 @@ describe.skipIf(!run)("unified Quote rate-con ingestion & zero-drift persistence
       deliveryNumbers: ["DEL-88"]
     });
     expect(load.snapshotDetentionRate?.toNumber()).toBe(75);
+    // All-in $800 with the $60 surcharge inside it: no second copy on the load, so the invoice is $800, not $860.
+    expect(load.quotedRevenue.toNumber()).toBe(800);
+    expect(load.fuelSurcharge?.toNumber() ?? 0).toBe(0);
     expect(load.notes).toContain("Keep dry");
     expect(load.notes).toContain("Dock terms: 2h free then $75/hr");
     expect(load.customer?.name).toBe("Acme Freight Brokers");
@@ -130,5 +134,30 @@ describe.skipIf(!run)("unified Quote rate-con ingestion & zero-drift persistence
     expect(like!.rateConPath).toBe("");
     expect(like!.commodity).toBe("Medical parts");
     expect(like!.stops[0]).toMatchObject({ facility: "Acme North Dock", appointment: "", refs: "", notes: "Gate B" });
+  });
+
+  test("a rate confirmation across time zones keeps each stop's time as the instant it means there, the measured miles, and the MC as digits only", async () => {
+    const read = await readRateCon({ fileName: "RC-SLG-55102.pdf", sample: true, zone: "America/Chicago" }, {});
+    if (!read.ok) throw new Error("expected a reading");
+    const mapped = rateConDraftToQuote(
+      { ...read.draft, load: { ...read.draft.load, brokerName: "UQ Summit Customer", brokerMcNumber: "MC 1515", loadNumber: "UQ-SLG-1" } },
+      { ...BLANK_QUOTE, fuelPrice: "3.50" },
+      { fileName: "RC-SLG-55102.pdf" }
+    );
+    // No miles printed: what the map measured is typed, as the person would.
+    const values = { ...mapped.values, loadedMiles: "1396.7", marketRate: mapped.values.offer };
+    const active: (mc: string) => Promise<AuthorityResult> = async () => ({ state: "broker", label: AUTHORITY_LABEL.broker, name: "UQ Summit Customer", place: null });
+    // 38,000 lb in a 53 ft dry van: not the cargo van above.
+    const van = await prisma.vehicle.create({ data: { workspaceId: W, name: "UQ-VAN", type: "dry_van", terminal: "Dallas", mpg: 6.5, fuelType: "diesel", payloadLbs: 45000, costProfile: { create: { estimatedMonthlyMiles: 10000, breakEvenRpm: 1.8 } } } });
+    const booked = await bookQuote(values, { vehicleId: van.id, driverId: null }, null, null, W, NOW, { pastOk: true, customerKind: "broker", authorityLookup: active });
+    expect(booked, JSON.stringify(booked)).toMatchObject({ ok: true });
+    if (!booked.ok) return;
+    const row = await prisma.load.findUniqueOrThrow({ where: { id: booked.loadId }, include: { stops: { orderBy: { stopSequence: "asc" } } } });
+    expect(row.brokerMcNumber).toBe("1515");
+    expect(row.loadedMiles?.toNumber()).toBe(1396.7);
+    expect(row.stops.map((st) => [st.timeWindowEarliest?.toISOString(), st.timeWindowLatest?.toISOString()])).toEqual([
+      ["2027-03-16T12:00:00.000Z", "2027-03-16T12:00:00.000Z"], // 8:00 AM EDT, Atlanta
+      ["2027-03-18T19:00:00.000Z", "2027-03-18T22:00:00.000Z"] // 1:00 to 4:00 PM MDT, Denver
+    ]);
   });
 });

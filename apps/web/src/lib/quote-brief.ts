@@ -11,7 +11,7 @@
  */
 import { display } from "./date-field";
 import { miles, perMile, usd } from "./desk-format";
-import { grossPerLoadedMile, type QuoteStop } from "./quote";
+import { grossPerLoadedMile, quoteNumber, type QuoteStop } from "./quote";
 import { clockName, zoneAbbr } from "./tz";
 
 export type BriefKind = "customer" | "driver" | "dispatch";
@@ -39,8 +39,8 @@ export type BriefInput = {
 
 /** A figure typed in a field ("1,850", " 800 "), or null when it is blank or not a positive number. */
 function positive(s: string | null | undefined): number | null {
-  const n = Number((s ?? "").replace(/,/g, "").trim());
-  return Number.isFinite(n) && n > 0 ? n : null;
+  const n = quoteNumber(s);
+  return n != null && n > 0 ? n : null;
 }
 
 const trailerWords = (trailer: string) => trailer.replace(/_/g, " ").trim();
@@ -109,10 +109,12 @@ function dispatchNote(i: BriefInput): string {
   const orig = i.stops[0]?.address || "Origin";
   const dest = i.stops[i.stops.length - 1]?.address || "Destination";
   const mi = i.loadedMiles ? `${i.loadedMiles} mi` : "? mi";
-  const weight = Number(i.weightLbs.replace(/,/g, ""));
-  const wt = i.weightLbs && Number.isFinite(weight) ? `${Math.round(weight / 1000)}k ` : "";
+  const weight = positive(i.weightLbs);
+  const wt = weight != null ? `${Math.round(weight / 1000)}k ` : "";
   const tr = i.trailer ? i.trailer.replace(/_/g, " ") : "Truck";
-  const rate = i.offer ? `$${i.offer}` : "Unpriced";
+  const offerN = positive(i.offer);
+  // As the one-liner has always printed it ("$1850"), from the number read, never the raw text (a typed "$1,500" made "$$1,500").
+  const rate = offerN != null ? `$${Number.isInteger(offerN) ? offerN : offerN.toFixed(2)}` : "Unpriced";
   const row = i.internal;
   const rpm = row?.allInPerMile ? ` ($${row.allInPerMile.toFixed(2)}/mi)` : "";
   const trk = row ? ` · ${row.truckName}` : "";

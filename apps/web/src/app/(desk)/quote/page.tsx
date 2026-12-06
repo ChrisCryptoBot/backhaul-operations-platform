@@ -11,8 +11,11 @@ import { can, canAny } from "@/lib/roles";
 import { brokerNames, getQuote, getQuoteLike, listQuotes } from "@/server/tl/quote";
 import { prisma } from "@/lib/db";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { demoLoginOn } from "@/lib/demo-session";
 
 export const metadata = { title: "Quote · TrueLane" };
+/** A rate confirmation read is bounded at 55 s (server/ratecon/reader.ts READ_TIMEOUT_MS); the page's actions get a minute, whatever the hosting project's default is. */
+export const maxDuration = 60;
 
 /** A query value that may arrive as a list (`?quote=a&quote=b`): the first. */
 const first = (v: string | string[] | undefined): string | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -82,6 +85,7 @@ export default async function QuotePage({ searchParams }: { searchParams: { quot
         canMeasure={canAny(me.role, me.grants, ["dispatch", "billing_details"])}
         canSend={can(me.role, me.grants, "dispatch")}
         canFuel={canAny(me.role, me.grants, ["quote", "figures"])}
+        samples={demoLoginOn(process.env)}
       />
     </>
   );

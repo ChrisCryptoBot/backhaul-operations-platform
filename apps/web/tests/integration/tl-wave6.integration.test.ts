@@ -185,10 +185,10 @@ describe.skipIf(!run)("quoting a load on the demo database", () => {
     const saved = await saveQuote(quote({ broker: "W6 Broker" }), null, null);
     if (!saved.ok) throw new Error("save");
     loadIds.push(saved.id);
-    expect(await discardQuote(saved.id)).toBe(true);
+    expect(await discardQuote(saved.id)).toEqual({ ok: true });
     expect(await getQuote(saved.id)).toBeNull();
     expect(((await listQuotes()).rows).some((q) => q.id === saved.id)).toBe(false);
-    expect(await discardQuote(saved.id)).toBe(false);
+    expect(await discardQuote(saved.id)).toMatchObject({ ok: false });
   });
 
   test("booking needs both times, a truck with a cost profile, and for a load that needs one, a reason", async () => {

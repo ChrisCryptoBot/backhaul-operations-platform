@@ -134,22 +134,10 @@ describe.skipIf(!run)("Part D: the Quote, editing a load, and what must stay put
     const { saveQuote, discardQuote } = await import("@/server/tl/quote");
     const saved = await saveQuote(quote("2027-07-01", { broker: "Discard Co" }), null, null, W);
     if (!saved.ok) throw new Error("save");
-    expect(await discardQuote(saved.id, W)).toBe(true);
-    expect(await discardQuote(saved.id, W)).toBe(false);
+    expect(await discardQuote(saved.id, W)).toEqual({ ok: true });
+    expect(await discardQuote(saved.id, W)).toMatchObject({ ok: false });
     const log = await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "quote_discarded" } });
     expect(log.summary).toContain("Discard Co");
-  });
-
-  test("a rate confirmation with no miles, or a truck-ordered-not-used notice, is not saved as a load", async () => {
-    const { saveReviewedDraft } = await import("@/server/ratecon/save");
-    const { extractionToLoadDraft } = await import("@/server/ratecon/map");
-    const draft = extractionToLoadDraft({ loadNumber: "RC-D-1", brokerName: "D Broker", rate: 900, stops: [{ role: "pickup", address: "Dallas, TX", date: "2027-08-01", time: "08:00" }, { role: "delivery", address: "Tulsa, OK", date: "2027-08-02", time: "09:00" }] } as never, undefined);
-    if (!draft) throw new Error("no draft");
-    const base = { ...draft, confirmed: true, load: { ...draft.load, quotedRevenue: 900, loadNumber: "D-RC-1", loadedMiles: 250 } };
-    await expect(saveReviewedDraft({ ...base, load: { ...base.load, loadedMiles: 0 } })).rejects.toThrow(/loaded miles/);
-    await expect(saveReviewedDraft({ ...base, printed: { ...base.printed, tonuOnly: true } })).rejects.toThrow(/not a load|truck-ordered-not-used/);
-    expect(await prisma.load.count({ where: { workspaceId: W, loadNumber: "D-RC-1" } })).toBe(0);
-    expect((await saveReviewedDraft(base)).loadNumber).toBe("D-RC-1");
   });
 
   // ── Edit details ──────────────────────────────────────────────────────────────────────────────

@@ -28,6 +28,7 @@ function mockRow(over: Partial<FitRow> = {}): FitRow {
     floorPerMile: 1.5,
     marginPerMile: 0.84,
     leftOver: 457.97,
+    tripHours: 9.5,
     blocked: null,
     homeBase: "Dallas, TX",
     terminal: "Dallas",

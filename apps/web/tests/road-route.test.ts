@@ -146,7 +146,7 @@ describe("a background fetch is held to its own share and never spoils a person'
     expect(BACKGROUND_DIRECTIONS.globalDay!).toBeLessThanOrEqual(full.globalDay! / 2);
     expect(BACKGROUND_DIRECTIONS.globalMonth!).toBeLessThan(full.globalMonth!);
     const src = fs.readFileSync(path.join(__dirname, "../src/server/geo/mapbox.ts"), "utf8");
-    expect(src).toContain("if (!background) lastRefusal =");
+    expect(src).toContain("refusal: background ? null :");
     expect(src).toContain("background ? { limits: BACKGROUND_DIRECTIONS } : {}");
   });
   it("a truck that keeps leaving its road is put on a new one at most every half hour in the background", async () => {

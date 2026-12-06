@@ -48,24 +48,20 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/truelane/lib/calculate/acceptGate.ts
   - src/truelane/lib/fuelSurcharge.ts
   - src/app/(desk)/rate-cons
-  - src/components/desk/rate-con-intake.tsx
   - src/server/ratecon/reader.ts
-  - src/server/ratecon/save.ts
   - src/server/ratecon/map.ts
   - src/server/ratecon/meter.ts
-  - src/server/ratecon/recent.ts
   - src/server/ratecon/fixtures.ts
   - src/server/tl/usage.ts
   - src/server/tl/twins.ts
-  - src/lib/rate-con-checks.ts
-  - src/lib/rate-con-miles.ts
+  - src/lib/rate-con-reasons.ts
   - src/lib/rate-con-to-quote.ts
   - src/lib/pdf-pages.ts
   - src/truelane/rate-con/core.ts
   - src/truelane/lib/rateCon/equipment.ts
   - src/truelane/lib/rateCon/stopTime.ts
   - src/truelane/lib/rateCon/types.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): priceQuoteAction, listQuotesAction, saveQuoteAction, bookQuoteAction, passQuoteAction, discardQuoteAction, readSampleRateConAction, readUploadedRateConAction, saveRateConAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): priceQuoteAction, listQuotesAction, saveQuoteAction, bookQuoteAction, passQuoteAction, discardQuoteAction, readSampleRateConAction, readUploadedRateConAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): LoadDecision, ServiceUsage
 CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): quote-decisions
 Tests for this module (verified paths from dispatch-desk/apps/web):
@@ -100,12 +96,13 @@ Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/integration/tl-waveC1.integration.test.ts
   - tests/perf/quote-context.perf.test.ts
   - tests/perf/scale.perf.test.ts
-  - tests/rate-con-checks.test.ts
   - tests/rate-con-miles.test.ts
   - tests/rate-con-to-quote.test.ts
+  - tests/rate-con-reasons.test.ts
+  - tests/quote-coords.test.ts
+  - tests/integration/quote-coords.integration.test.ts
   - tests/ratecon-reader.test.ts
   - tests/stop-zones.test.ts
-  - tests/integration/tl-ratecon.integration.test.ts
   - tests/integration/tl-wave5.integration.test.ts
   - tests/integration/tl-waveB2.integration.test.ts
   - tests/integration/tl-waveC0.integration.test.ts
@@ -140,6 +137,7 @@ Memory notes for this module (leads, re-check every claim): quote-module-readine
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\module-under-review-quote-structured-hickey-of-8ca43a56-2a89-41c5-96ff-d6752b9d8eb0.md
   - C:\Users\14698\.claude\plans\pasted-content-id-c48a-you-are-sharded-snail.md
+  - C:\Users\14698\.claude\plans\wild-zooming-melody-of-1f0bb04e-5762-496c-ac7b-86b0db8779b5.md
 Desk docs (dispatch-desk/docs): VERDICT_CARD.md, DESIGN_BRIEF.md, LOAD_IMPORT.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Quote.dc.html, VerdictCard.dc.html, RateCons.dc.html
 
@@ -277,7 +275,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    Issues surfacing. Check outbound webhooks (`webhook-events.ts`) and Read API v1 (`api/v1/*`) where touched. For any phone touchpoint,
    check vendored parity (`src/truelane/VENDORED.md`, `parity-drift.test.ts`), Supabase migrations, Edge Functions, and offline/sync
    contracts.
-   Candidates for this module: FMCSA QCMobile / SAFER (`/fmcsa/lookup`, key, rate limits, outages, caching); market rate sources (DAT, Truckstop, Greenscreens licensing — `[SOURCED]` only); EIA diesel prices (`server/fuel/eia.ts`, `/fuel/eia`); Mapbox (`/geo/suggest` temporary vs `/geo/measure` permanent TOS & spend caps). Rate confirmations (folded into Quote; was its own module until 2026-12-05): Anthropic API for extraction (model, `max_tokens`, cost per doc, `DESK_SERVICES_OFF` & `ServiceUsage` / `ops_service_switches` ceilings); FMCSA lookups for broker MC (`server/fmcsa`); Mapbox miles (`rate-con-miles.ts`); future ML ingestion flywheel (`rate-con-ml-flywheel-later`).
+   Candidates for this module: FMCSA QCMobile / SAFER (`/fmcsa/lookup`, key, rate limits, outages, caching); market rate sources (DAT, Truckstop, Greenscreens licensing — `[SOURCED]` only); EIA diesel prices (`server/fuel/eia.ts`, `/fuel/eia`); Mapbox (`/geo/suggest` temporary vs `/geo/measure` permanent TOS & spend caps). Rate confirmations (folded into Quote; was its own module until 2026-12-05): Anthropic API for extraction (model, `max_tokens`, cost per doc, `DESK_SERVICES_OFF` & `ServiceUsage` / `ops_service_switches` ceilings); FMCSA lookups for broker MC (`server/fmcsa`); Mapbox miles (`/geo/measure`, the same route the quote measures with); future ML ingestion flywheel (`rate-con-ml-flywheel-later`).
 
 5. STANDARDS, COMPLIANCE & RETENTION. The rules below are CANDIDATES. For each: fetch the current text (eCFR, IRS, IFTA Inc., state),
    quote the operative sentence with URL (`[SOURCED]`), say whether it applies to a carrier using this module, and what the module does
@@ -302,7 +300,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: `accounting`, `driver_manager`, and `viewer` reaching quote actions or `/geo/*`/`/fmcsa/lookup`/`/fuel/eia` directly; `/kpi/quotes` & `/export/quote-decisions` role scope (admin sees all vs dispatcher sees own); who sees break-even floor and margin vs rate; terminal fence on trucks/quotes. Rate confirmations (folded into Quote; was its own module until 2026-12-05): who may upload, read (`readSample`/`readUploaded`), and save (`saveRateConAction`); whether `accounting`, `driver_manager`, or `viewer` can trigger paid extraction directly or read pre-booking rate-con drafts; terminal fence when assigning truck/driver on save.
+   For this module: `accounting`, `driver_manager`, and `viewer` reaching quote actions or `/geo/*`/`/fmcsa/lookup`/`/fuel/eia` directly; `/kpi/quotes` & `/export/quote-decisions` role scope (admin sees all vs dispatcher sees own); who sees break-even floor and margin vs rate; terminal fence on trucks/quotes. Rate confirmations (folded into Quote; was its own module until 2026-12-05): who may upload and read (`readSample` on the demo desk only, `readUploaded`); a rate con becomes a load only through `bookQuote`; whether `accounting`, `driver_manager`, or `viewer` can trigger paid extraction directly or read pre-booking rate-con drafts; terminal fence when assigning truck/driver at booking.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    Night and Day (`app` look primary, Cockpit unbroken). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary
@@ -313,7 +311,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    honest blanks (no fake `$0`/`NaN`), exact duration vs age wording, keyboard navigation/focus traps/Esc/`aria-sort`/`aria-label`/contrast
    (`theme-contrast.test.ts`), CSS cascade ratchets (`no-legacy-css.test.ts`), and print (`.rp` / `DocHead` paper-white) / PDF / CSV
    export parity with the filtered screen.
-   For this module: `VerdictCard` ticket glow, ladder, and zero left-edge strips (`VERDICT_CARD.md`); `useDraft` persistence on every quote field and modal (`quote-desk.tsx`); `AddressInput` keyboard selection; typed-wins protection when lookups return; `quote-terminal.css` cascade & ratchets; 1024/1440 layout at Night & Day. Rate confirmations (folded into Quote; was its own module until 2026-12-05): drop zone & keyboard upload accessibility; IndexedDB/sessionStorage file & draft survival (`quote-file-store.ts`, `rate-con-intake.tsx`) across page navigation/refresh so a paid read is never lost; typed fields win over re-extraction; review hierarchy at 1024/1440 (`RateCons.dc.html`); honest errors (never silent fail).
+   For this module: `VerdictCard` ticket glow, ladder, and zero left-edge strips (`VERDICT_CARD.md`); `useDraft` persistence on every quote field and modal (`quote-desk.tsx`); `AddressInput` keyboard selection; typed-wins protection when lookups return; `quote-terminal.css` cascade & ratchets; 1024/1440 layout at Night & Day. Rate confirmations (folded into Quote; was its own module until 2026-12-05): drop zone & keyboard upload accessibility; IndexedDB/sessionStorage file & draft survival (`quote-file-store.ts`) across page navigation/refresh so a paid read is never lost; typed fields win over re-extraction; review hierarchy at 1024/1440 (`RateCons.dc.html`); honest errors (never silent fail).
 
 ==========================================================================================================
 PHASE 2.5: VERIFY BEFORE YOU PLAN

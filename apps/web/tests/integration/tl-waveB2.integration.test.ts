@@ -4,10 +4,6 @@ import { BLANK_QUOTE, readQuote, validateQuote, type QuoteValues } from "@/lib/q
 import { saveCostProfile, saveTruck } from "@/server/tl/fleet";
 import { bookQuote, fitQuote, getQuote, saveQuote } from "@/server/tl/quote";
 import { num } from "@/server/tl/convert";
-import { normalizeExtraction } from "@/truelane/rate-con/core";
-import { DEMO_RATE_CON_READINGS } from "@/server/ratecon/fixtures";
-import { extractionToLoadDraft } from "@/server/ratecon/map";
-import { saveReviewedDraft } from "@/server/ratecon/save";
 
 /**
  * Needs a seeded database (see tl-dispatch.integration.test.ts). Makes its own trucks and loads (all named WB2) and removes them and their
@@ -107,32 +103,5 @@ describe.skipIf(!run)("fuel price for one price check, on the demo database", ()
     expect(num(profileRow.lastFuelPricePerGallon)).toBe(3.9); // the truck's own price is untouched
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { loadId: booked.loadId, action: "booked" } });
     expect(JSON.stringify(audit.after)).toContain("$7.00 a gallon, typed"); // what the load was judged on is on the record
-  });
-});
-
-describe.skipIf(!run)("a rate confirmation across time zones, saved as a load", () => {
-  const startedAt = new Date();
-
-  afterAll(async () => {
-    const mine = await prisma.load.findMany({ where: { workspaceId: WS, brokerName: "WB2 Customer" }, select: { id: true } });
-    const ids = mine.map((l) => l.id);
-    await prisma.auditEvent.deleteMany({ where: { OR: [{ loadId: { in: ids } }, { createdAt: { gte: startedAt }, entity: "intake" }] } });
-    await prisma.load.deleteMany({ where: { id: { in: ids } } });
-  });
-
-  test("keeps each stop's time as the instant it means there, the measured miles, and the MC as digits only", async () => {
-    const draft = extractionToLoadDraft(normalizeExtraction(DEMO_RATE_CON_READINGS["RC-SLG-55102"]!));
-    if (!draft) throw new Error("draft");
-    draft.load.brokerName = "WB2 Customer";
-    draft.load.brokerMcNumber = "MC 1515";
-    draft.load.loadedMiles = 1396.7; // what the review measured, there being none printed
-    const saved = await saveReviewedDraft({ ...draft, confirmed: true });
-    const row = await prisma.load.findUniqueOrThrow({ where: { id: saved.id }, include: { stops: { orderBy: { stopSequence: "asc" } } } });
-    expect(row.brokerMcNumber).toBe("1515");
-    expect(num(row.loadedMiles)).toBe(1396.7);
-    expect(row.stops.map((s) => [s.timeWindowEarliest?.toISOString(), s.timeWindowLatest?.toISOString()])).toEqual([
-      ["2027-03-16T12:00:00.000Z", "2027-03-16T12:00:00.000Z"], // 8:00 AM EDT
-      ["2027-03-18T19:00:00.000Z", "2027-03-18T22:00:00.000Z"] // 1:00 to 4:00 PM MDT
-    ]);
   });
 });

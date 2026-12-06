@@ -4,8 +4,6 @@ import { assignDriver } from "@/server/tl/dispatch";
 import { detentionOfLoad } from "@/server/tl/detention";
 import { getTruckDetail, saveCostProfile, saveDriver, saveTruck } from "@/server/tl/fleet";
 import { getLoadDetail } from "@/server/tl/queries";
-import { readRateCon } from "@/server/ratecon/reader";
-import { saveReviewedDraft } from "@/server/ratecon/save";
 import { num } from "@/server/tl/convert";
 
 /**
@@ -197,18 +195,4 @@ describe.skipIf(!run)("cost profile, driver pay and the frozen snapshot on the d
     expect(assigned.evaluation!.tripLaborCpm).toBeCloseTo((400 / 540) * 1.18, 3);
   });
 
-  test("a rate confirmation saved with a truck is booked with that truck's floor frozen", async () => {
-    const out = await readRateCon({ fileName: "RC-AFB-482913.pdf" }, {});
-    if (!out.ok) throw new Error("expected a reading");
-    const saved = await saveReviewedDraft({ ...out.draft, confirmed: true, vehicleId: truckId });
-    loadIds.push(saved.id);
-    const row = await prisma.load.findUniqueOrThrow({ where: { id: saved.id } });
-    expect(row.snapshotBaseFloorRpm).not.toBeNull();
-    expect(row.snapshotArchetype).toBe("hired_driver");
-    expect(row.snapshotLaborCpm).toBeNull(); // nobody drives it yet, so no pay to freeze
-    // The same document again: the desk would ask first, and this is the answer.
-    const without = await saveReviewedDraft({ ...out.draft, confirmed: true, allowDuplicate: true });
-    loadIds.push(without.id);
-    expect((await prisma.load.findUniqueOrThrow({ where: { id: without.id } })).snapshotBaseFloorRpm).toBeNull(); // no truck, nothing to freeze
-  });
 });

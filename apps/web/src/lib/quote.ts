@@ -1,17 +1,11 @@
 import { LOAD_LIMITS } from "./load-limits";
+import { readDecimal } from "./numbers";
 import type { AcceptGate, MarketBand } from "@/truelane/lib/domain/marketVerdict";
 import type { Benchmark } from "./verdict";
 import { fuelSurchargeDollars, type FuelSurchargeUnit } from "@/truelane/lib/fuelSurcharge";
 import { isUnusualValue } from "@/truelane/lib/formatNumbers";
 import { parseCentralLocal } from "./zoned";
 import { activeTz } from "./tz";
-
-/** A stop's point when both halves are real coordinates, else none. */
-const pointOf = (s: { lat?: unknown; lng?: unknown }): { lat: number | null; lng: number | null } => {
-  const lat = typeof s.lat === "number" && Number.isFinite(s.lat) && Math.abs(s.lat) <= 90 ? s.lat : null;
-  const lng = typeof s.lng === "number" && Number.isFinite(s.lng) && Math.abs(s.lng) <= 180 ? s.lng : null;
-  return lat != null && lng != null ? { lat, lng } : { lat: null, lng: null };
-};
 
 /** The clock a stop's typed time is read on: its own when known, else the carrier's. */
 const clockOf = (s: { zone?: string | null }) => (s.zone && s.zone.trim() !== "" ? s.zone : activeTz());
@@ -36,9 +30,6 @@ export type QuoteStop = {
    * the browser's; the form keeps it only to show the right clock and to check the order of the stops. Left out, a time is read on the carrier's clock.
    */
   zone?: string | null;
-  /** Where the road measure found the stop, so the server can tell the clock in a state that spans two zones. Cleared when the address changes. */
-  lat?: number | null;
-  lng?: number | null;
   appointmentEnd?: string;
   facility?: string;
   contactName?: string;
@@ -190,9 +181,6 @@ export type QuoteInput = {
   stops: Array<{
     role: QuoteStopRole;
     address: string;
-    /** Where the measure found it (kept on the stop so a reopened quote reads the same clock), or null. */
-    lat: number | null;
-    lng: number | null;
     appointment: number | null;
     appointmentEnd: number | null;
     facility: string | null;
@@ -272,11 +260,18 @@ export const HAZMAT_CLASSES = [
 export type QuoteCheck = { ok: true; input: QuoteInput; warnings: string[] } | { ok: false; errors: QuoteErrors };
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+/**
+ * A number as a person types it on the quote: digits with one point, thousands commas and a leading "$" allowed ("$1,500" is 1500), a minus sign kept so each field's own
+ * "0 or more" or "-60 to 150" check says what is wrong. Hex ("0x10"), exponents ("1e3") and "Infinity" are not numbers here (lib/numbers.ts readDecimal): null, which every
+ * check below refuses. Pure.
+ */
 const num = (s: string): number | null => {
-  if (s === "") return null;
-  const n = Number(s.replace(/,/g, ""));
-  return Number.isFinite(n) ? n : null;
+  const n = readDecimal(s, { signed: true });
+  return n != null && Number.isFinite(n) ? n : null;
 };
+
+/** The same reading for the form (sorting, the +$50 buttons, props), so the page and the server never read one field two ways. */
+export const quoteNumber = (s: string | number | null | undefined): number | null => (typeof s === "number" ? (Number.isFinite(s) ? s : null) : num((s ?? "").trim()));
 
 /** The number in a field, or null when it is blank or not a number. For the live price, which never stops for a stray field. */
 /** The fuel price typed for this check: a believable price a gallon (the cost profile allows $0.50 to $25), else none. */
@@ -310,18 +305,19 @@ export function grossPerLoadedMile(offer: string, loadedMiles: string): number |
 }
 
 /**
- * The route run the other way, for the swap button: the addresses reverse, while each stop keeps its own role and its own time. A
- * two-stop quote simply swaps pickup and delivery; with stops between, the whole run reverses. The times stay where they are on purpose:
- * carrying them along would put the delivery before the pickup, and the form refuses that.
+ * The route run the other way, for the swap button: the addresses reverse, while each stop keeps its own role and its own time (its open and
+ * its close together). A two-stop quote simply swaps pickup and delivery; with stops between, the whole run reverses. The times stay where they
+ * are on purpose: carrying them along would put the delivery before the pickup, and the form refuses that. The clock goes with the address, so it
+ * is left out here and the server works it out again for the new place.
  */
 export function reverseStops(stops: QuoteStop[]): QuoteStop[] {
   const flipped = [...stops].reverse();
   return stops.map((s, i) => {
     const f = flipped[i];
+    const { zone: _zone, ...own } = s;
     return {
-      ...s,
+      ...own,
       address: f?.address ?? "",
-      ...(f?.appointmentEnd !== undefined ? { appointmentEnd: f.appointmentEnd } : s.appointmentEnd !== undefined ? { appointmentEnd: "" } : {}),
       ...(f?.facility !== undefined ? { facility: f.facility } : s.facility !== undefined ? { facility: "" } : {}),
       ...(f?.contactName !== undefined ? { contactName: f.contactName } : s.contactName !== undefined ? { contactName: "" } : {}),
       ...(f?.contactPhone !== undefined ? { contactPhone: f.contactPhone } : s.contactPhone !== undefined ? { contactPhone: "" } : {}),
@@ -384,7 +380,7 @@ export function pricingKeyOf(v: QuoteValues): string {
     stops,
     ...priced
   } = v;
-  return JSON.stringify({ ...priced, stops: stops.map((s) => ({ role: s.role, address: s.address, appointment: s.appointment, appointmentEnd: s.appointmentEnd ?? "", lat: s.lat ?? null, lng: s.lng ?? null })) });
+  return JSON.stringify({ ...priced, stops: stops.map((s) => ({ role: s.role, address: s.address, appointment: s.appointment, appointmentEnd: s.appointmentEnd ?? "" })) });
 }
 
 /** Whether anything has been typed: the form against what it started from, leaving out the fuel price figure itself (the form fills that in by itself). */
@@ -436,7 +432,6 @@ export function readQuote(values: QuoteValues): QuoteInput | null {
     stops: values.stops.map((s) => ({
       role: s.role,
       address: str(s.address),
-      ...pointOf(s),
       appointment: s.appointment ? parseCentralLocal(s.appointment, clockOf(s)) : null,
       appointmentEnd: s.appointmentEnd ? parseCentralLocal(s.appointmentEnd, clockOf(s)) : null,
       facility: str(s.facility) || null,
@@ -695,6 +690,16 @@ export function quoteWarnings(input: QuoteInput): string[] {
   return [c.marketRate, c.fsc, c.factoringPct, c.hazmat].filter((s): s is string => s != null);
 }
 
+/**
+ * Whether any of these texts says the freight is hazardous: "hazmat", "hazardous materials", "placards", "dangerous goods", a UN number ("UN1203"). Saying it is not ("non-hazmat",
+ * "hazmat: no", "not hazardous", "no placards required") does not count. Pure.
+ */
+export function mentionsHazmat(...texts: Array<string | null | undefined>): boolean {
+  const NEGATED = /\b(?:non[\s-]?haz(?:mat|ardous)?|not\s+(?:a\s+)?haz(?:mat|ardous)?|no\s+haz(?:mat|ardous)?|haz(?:mat|ardous)?(?:\s+materials?)?\s*[:=-]?\s*(?:no|none|n\/a|n)\b|no\s+placards?(?:\s+(?:are\s+)?required)?|placards?\s*[:=-]?\s*(?:no|none|not\s+required|n\/a))/gi;
+  const NAMED = /\b(?:haz\s?mat|hazardous(?:\s+materials?)?|placard(?:s|ed)?|dangerous\s+goods|un\s?-?\d{4})\b/i;
+  return texts.some((t) => NAMED.test((t ?? "").replace(NEGATED, " ")));
+}
+
 /** A "did you mean" note, keyed by the field it is about. */
 export type QuoteCautions = { marketRate?: string; fsc?: string; factoringPct?: string; hazmat?: string };
 
@@ -718,6 +723,9 @@ export function quoteCautions(input: QuoteInput): QuoteCautions {
   if (input.specs.hazmatClass) {
     const missing = [input.hazmatUnNumber ? null : "the UN number", input.hazmatEmergencyPhone ? null : "the 24-hour emergency phone"].filter(Boolean);
     if (missing.length > 0) out.hazmat = `Hazmat: ask the shipper for ${missing.join(" and ")}. The shipping papers must carry them (49 CFR 172.202, 172.604).`;
+  } else if (mentionsHazmat(input.commodity, input.notes, ...input.stops.map((s) => s.notes))) {
+    // Read off the load's own words (a rate confirmation puts hazmat in its notes): the class is never guessed, the person sets it, and the caution goes once they do.
+    out.hazmat = "The load's notes mention hazmat. Set the hazmat class, or check with the customer that it is not.";
   }
   if (input.factoringFraction != null && input.factoringFraction >= 0.5) out.factoringPct = (`A factoring fee of ${(input.factoringFraction * 100).toFixed(0)}% is very high. Did you mean ${(input.factoringFraction * 10).toFixed(1)}%?`);
   return out;

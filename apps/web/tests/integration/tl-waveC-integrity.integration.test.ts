@@ -170,28 +170,6 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
     expect(await invoiceLoad(noFee.id, {}, new Date(), W)).toMatchObject({ ok: false });
   });
 
-  // ── C4: another desk's truck ────────────────────────────────────────────────────────────────
-
-  test("a rate confirmation will not take a truck from another desk, or one that is archived", async () => {
-    const { saveReviewedDraft } = await import("@/server/ratecon/save");
-    const { extractionToLoadDraft } = await import("@/server/ratecon/map");
-    const other = await prisma.workspace.create({ data: { id: "partc-other", name: "Other", plan: "enterprise" } });
-    try {
-      const theirs = await prisma.vehicle.create({ data: { workspaceId: other.id, name: "Their truck", costProfile: { create: { monthlyInsurance: 800, monthlyAuthority: 100, monthlyPhoneSubscriptions: 60, monthlyLoanPayment: 0, estimatedMonthlyMiles: 7000, maintenanceReservePerMile: 0.15, tireReservePerMile: 0.04, driverHourlyTarget: 25, lastFuelPricePerGallon: 3.9, breakEvenRpm: 1.5, survivalFloorRpm: 1.2, archetype: "solo_owner" } } } });
-      const mine = await prisma.vehicle.create({ data: { workspaceId: W, name: "C archived", archivedAt: new Date() } });
-      const draft = extractionToLoadDraft({ loadNumber: "RC-X-1", brokerName: "C Broker", rate: 900, stops: [{ role: "pickup", address: "Dallas, TX", date: "2027-06-01", time: "08:00" }, { role: "delivery", address: "Tulsa, OK", date: "2027-06-02", time: "09:00" }] } as never, undefined);
-      if (!draft) throw new Error("no draft");
-      const review = { ...draft, confirmed: true, load: { ...draft.load, quotedRevenue: 900, loadedMiles: 250, loadNumber: "C-RC-1" } };
-      await expect(saveReviewedDraft({ ...review, vehicleId: theirs.id })).rejects.toThrow(/not available/);
-      await expect(saveReviewedDraft({ ...review, vehicleId: mine.id })).rejects.toThrow(/not available/);
-      expect(await prisma.load.count({ where: { workspaceId: W, loadNumber: "C-RC-1" } })).toBe(0);
-    } finally {
-      // An assignment holds its driver (onDelete: Restrict) while the workspace cascade removes drivers: take them first.
-      await prisma.assignment.deleteMany({ where: { load: { workspaceId: "partc-other" } } });
-      await prisma.workspace.deleteMany({ where: { id: "partc-other" } });
-    }
-  });
-
   // ── C5: money ───────────────────────────────────────────────────────────────────────────────
 
   test("a correction to the rate of a delivered, uninvoiced load reaches the revenue the KPI reads", async () => {

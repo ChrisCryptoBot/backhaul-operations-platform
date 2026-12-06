@@ -106,11 +106,13 @@ describe("stop local time is its own clock", () => {
     expect(stopTime(null, NY, CHI)).toBe("—");
   });
 
-  it("finds a stop's zone from its coordinates, else its state, else the carrier's own", () => {
+  it("finds a stop's zone from its coordinates, else its address, else the carrier's own", () => {
     expect(stopZoneOf({ addressString: "Atlanta, GA" }, CHI)).toBe(NY);
     expect(stopZoneOf({ addressString: "Denver, CO" }, NY)).toBe(DEN);
-    // Texas spans two zones: with no coordinates it is read on the carrier's clock, and with them it is exact.
-    expect(stopZoneOf({ addressString: "Dallas, TX" }, NY)).toBe(NY);
+    // Texas spans two zones: with no coordinates the city is placed from the bundled Census gazetteer (no lookup), and a place it cannot name is read on the carrier's clock.
+    expect(stopZoneOf({ addressString: "Dallas, TX" }, NY)).toBe(CHI);
+    expect(stopZoneOf({ addressString: "El Paso, TX" }, CHI)).toBe(DEN);
+    expect(stopZoneOf({ addressString: "Zzyzxville, TX" }, NY)).toBe(NY);
     expect(stopZoneOf({ addressString: "Dallas, TX", lat: 32.78, lng: -96.8 }, NY)).toBe(CHI);
     expect(stopZoneOf({ addressString: "El Paso, TX", lat: 31.76, lng: -106.49 }, CHI)).toBe(DEN);
     expect(stopZoneOf({}, LA)).toBe(LA);
