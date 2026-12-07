@@ -19,7 +19,8 @@ describe("the radar map uses OpenFreeMap with offline fallback and tokens", () =
       expect(src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
     expect(map).toContain("https://tiles.openfreemap.org/styles/dark");
-    expect(map).toContain("https://tiles.openfreemap.org/styles/positron");
+    // Dark only (the desk has one look since 2026-12-06): the light positron style is gone.
+    expect(map).not.toContain("styles/positron");
     expect(map).toContain("offlineStyleOf");
     expect(map).toContain('map.on("mouseenter", "clusters"');
   });
@@ -28,7 +29,7 @@ describe("the radar map uses OpenFreeMap with offline fallback and tokens", () =
     expect(urls.length).toBeGreaterThan(0);
     expect([...new Set(urls)]).toEqual(["/fleet/map/data"]);
   });
-  it("reads its colours from the live CSS tokens, so night and day both work", () => {
+  it("reads its colours from the live CSS tokens", () => {
     for (const token of ["--bg", "--panel", "--line", "--line-hi", "--label", "--warn-fill", "--ink", "--dim", "--pos-fill"]) expect(map, token).toContain(token);
   });
   it("draws squares (fillRect/strokeRect) and no circles for its glyphs or its clusters", () => {
@@ -120,7 +121,7 @@ describe("the radar clusters thousands of units and hands stacks over as a list"
 
 describe("the radar and dwell styles keep to the design rules", () => {
   const css = read("src/app/terminal.css");
-  // The Cockpit's radar rules: from the radar section to where the TrueLane app style's layer begins (that style curves on purpose; its own rules are pinned in
+  // The base radar rules: from the radar section to where the TrueLane app style's layer begins (that style curves on purpose; its own rules are pinned in
   // tests/no-legacy-css.test.ts).
   const from = css.indexOf("/* Radar map");
   const appLayer = css.indexOf("@layer app {", from);

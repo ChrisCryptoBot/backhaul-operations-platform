@@ -18,7 +18,7 @@ table{border-collapse:collapse;border-spacing:0}
 }
 
 @layer terminal {
-/* TrueLane desk: terminal system. One file: tokens (night, day), row height, resets, primitives.
+/* TrueLane desk: terminal system. One file: tokens (the night base; the TrueLane app style below overrides them), row height, resets, primitives.
    Replaces globals.css tokens + desk.css/cockpit.css/quote-terminal.css/splash.css chrome. See INTEGRATION.md for the old-to-new map.
    Rules: radius 0. No blur, no shadow, no decorative gradient. One hatch pattern (functional, left of the floor).
    Ink has jobs. LABEL (gold) = what a thing is. INK (white) = a value measured or on record. TYPED (blue) = a value a person typed. POS/NEG/WARN = verdicts and deltas only. */
@@ -35,17 +35,6 @@ table{border-collapse:collapse;border-spacing:0}
   /* The radar's basemap (OpenFreeMap), painted from these so the map follows the theme. Roads stay under the unit marks; water reads apart from land. */
   --map-water:#1b2c3b; --map-land:#0d0d0d; --map-road-lo:#383838; --map-road:#4d4942; --map-road-hi:#5f594f; --map-casing:#000; --map-border:#5e5e5e;
 }
-[data-theme="day"] {
-  color-scheme: light;
-  --bg:#e2ddd0; --panel:#f5f2eb; --head:#e7e2d5; --sunk:#ece8dd; --hover:#ebe6d9;
-  --line:#b3ac9b; --line-hi:#5f594c;
-  --ink:#111; --mid:#333; --dim:#4d4d4d; --faint:#a39d8e;
-  --label:#7a4a00; --label-hi:#5c3700; --typed:#0b4fa0; --bar:#e0a21f; --bar-hi:#f0b43a; --on-bar:#000;
-  --pos:#0a6a31; --neg:#b00020; --warn:#8a4200;
-  --pos-fill:#0a6a31; --neg-fill:#b00020; --warn-fill:#b25a00; --on-fill:#fff; --on-label:#fff; --prompt:#1f2937;
-  --scrim:rgba(30,28,22,.55);
-  --map-water:#b3c3cb; --map-land:#d9d3c4; --map-road-lo:#bdb4a1; --map-road:#fbf8f1; --map-road-hi:#fffaf0; --map-casing:#8a806a; --map-border:#857d6a;
-}
 :root { --mono:var(--font-plex-mono),"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace; --sans:var(--font-plex-sans),"IBM Plex Sans",system-ui,"Segoe UI",sans-serif; --rh:30px; --pad:10px; }
 
 /* ---- Wave 0: one type scale, one button, one focus ring, a hover you can see. Reopens the terminal layer so it sits above every legacy rule. ---- */
@@ -53,9 +42,8 @@ table{border-collapse:collapse;border-spacing:0}
   :root{--fs-code:11px;--fs-row:12px;--fs-text:13px;--fs-head:14px;--fs-figure:20px;--fs-hero:34px;--fs-display:46px}
   /* The old --db-text-* names now read the scale (they had drifted: base 12 and 2xl 20 against the brief's 13 and 26). */
   :root{--db-text-xs:var(--fs-code);--db-text-sm:var(--fs-row);--db-text-base:var(--fs-text);--db-text-md:var(--fs-text);--db-text-lg:var(--fs-head);--db-text-xl:var(--fs-figure);--db-text-2xl:26px;--db-text-3xl:var(--fs-hero);--db-text-hero:var(--fs-display)}
-  /* Hover has to be seen: night #1a1a1a (was #141414 on #0a0a0a, about 1.3:1), day #e3ddcd. */
+  /* Hover has to be seen: night #1a1a1a (was #141414 on #0a0a0a, about 1.3:1). */
   :root,[data-theme="night"]{--hover:#1f1f1f}
-  [data-theme="day"]{--hover:#e3ddcd}
   /* .tl-btn is the .t-btn in every screen not yet moved over: same height, type and weight. Variants keep their meaning. */
   .tl-btn{min-height:24px;height:24px;padding:0 10px;gap:6px;font-size:var(--fs-code);letter-spacing:.06em;text-transform:uppercase;line-height:16px}
   .tl-btn.sm{min-height:20px;height:20px;padding:0 6px;font-size:var(--fs-code)}
@@ -511,12 +499,6 @@ dd>.sub{display:block;color:var(--dim)}
   --glass-light:rgba(224,162,31,.07);
   --chamfer:6px;
 }
-[data-theme="day"]{
-  --glass:rgba(245,242,235,.88);
-  --glass-edge:rgba(60,50,30,.30);
-  --glass-lit:rgba(255,255,255,.85);
-  --glass-light:rgba(224,162,31,.10);
-}
 
 /* The one faint warm light, far behind the page: it only shows where something is translucent. */
 .t-main{background:radial-gradient(70% 60% at 92% -15%,var(--glass-light),transparent 70%),var(--bg)}
@@ -640,7 +622,6 @@ dd>.sub{display:block;color:var(--dim)}
 .rd .maplibregl-ctrl-group{border-radius:0;box-shadow:none;background:var(--panel);border:1px solid var(--line-hi);outline:1px solid var(--bg)}
 .rd .maplibregl-ctrl-group button{background-color:var(--panel);border-color:var(--line)}
 .rd .maplibregl-ctrl-icon{filter:invert(1)}
-[data-theme=day] .rd .maplibregl-ctrl-icon{filter:none}
 .rd-strip{border:1px solid var(--line);margin:0 0 12px;background:var(--panel)}
 .rd-strip-map{position:relative;height:200px;background:var(--bg)}
 .rd-strip-link{position:absolute;inset:0}
@@ -712,7 +693,6 @@ dd>.sub{display:block;color:var(--dim)}
 .fm .maplibregl-ctrl-group{border-radius:0;box-shadow:none;background:var(--panel);border:1px solid var(--line-hi);outline:1px solid var(--bg)}
 .fm .maplibregl-ctrl-group button{background-color:var(--panel);border-color:var(--line)}
 .fm .maplibregl-ctrl-icon{filter:invert(1)}
-[data-theme=day] .fm .maplibregl-ctrl-icon{filter:none}
 
 /* Radar regions: three buttons in the map's corner (Lower 48, Alaska, Hawaii) with the units in each; the camera is held inside the chosen region's box. */
 .rd-regions{position:absolute;top:10px;right:10px;z-index:3;display:flex;border:1px solid var(--line-hi);outline:1px solid var(--bg);background:var(--panel)}
@@ -1286,9 +1266,9 @@ html{zoom:var(--ui-zoom)}
 @media print{html{zoom:1}.t-app{height:auto}}
 
 /* ============================================================================================================================
-   INTERFACE STYLE: "TrueLane app" (Settings > Appearance > Interface). The phone app's tokens on the desk: its charcoal and gold (constants/Colors.ts in the phone repo) and
+   INTERFACE STYLE: "TrueLane app", the desk's only look (the Cockpit and its Night/Day themes were removed, Chris 2026-12-06; layout.tsx always draws data-ui="app"). The phone app's tokens on the desk: its charcoal and gold (constants/Colors.ts in the phone repo) and
    its Barlow / Barlow Condensed type (constants/Typography.ts). Dark only: layout.tsx draws it with data-theme="night", so every night rule below it still applies and this block
-   only overrides tokens and type. Shape stays the desk's (square, dense, flat). Delete this block and the cockpit is untouched.
+   only overrides tokens and type.
    Where the phone's value fails the desk's contrast test it is nudged: --dim (#7E8794 is 4.3:1 on a hovered row), --typed (AtMarketBlue #5980A6 is 4.2:1 on the panel), --neg-fill
    (WarningRed #DC2626 under black ink is 4.3:1), --line-hi (the phone's hairlines are too faint to rule a table).
    ============================================================================================================================ */
@@ -1315,15 +1295,14 @@ html{zoom:var(--ui-zoom)}
 }
 /* Barlow sets smaller than Plex Mono at the same size: a step up, and figures stay tabular so columns still line up. */
 [data-ui="app"] body{font-size:13px;line-height:17px;font-variant-numeric:tabular-nums}
-/* Headings, column heads and labels in the phone's display face (Barlow Condensed, tracked, uppercase where the cockpit already is). */
+/* Headings, column heads and labels in the phone's display face (Barlow Condensed, tracked, uppercase where the base already is). */
 [data-ui="app"] :is(.t-rail h2,.t-pagehead h1,.t-tbl th,.dr .dr-head h2,.dr .sec>h3,.t-banner b,.vc-word,.st-tab,.th-label,.t-scope-chip,.t-hero){font-family:var(--display)}
 /* ============================================================================================================================
    TrueLane app: the phone's curvature, committed (Chris 2026-11-23: "every dot, every table, every field"). The phone's radius by role (components/ui/curve.ts in the
    phone repo; docs/DESIGN_BRIEF.md): press 6, field 8, tile 10, note 14, card 20, pills and dots fully round, and a parent's curve always larger than its child's.
    Containers curve; the rows and cells inside them stay square and ruled, as on the phone. The window frame (command bar, fleet totals, page header, section rail)
    stays square, like the phone's headers. app/legacy-flat.css no longer flattens this style, so the legacy sheets' --db-r-* radii come back at the phone's scale
-   (set below); shadows, blur and gradients stay flattened. Cockpit Night and Day are untouched. Delete this block (and the :not([data-ui="app"]) in legacy-flat.css)
-   to go back to square.
+   (set below); shadows, blur and gradients stay flattened.
    ============================================================================================================================ */
 [data-ui="app"] {
   --r-press:6px; --r-field:8px; --r-tile:10px; --r-note:14px; --r-card:20px; --r-pill:999px;

@@ -30,7 +30,7 @@ A dispatcher looking at a load, a driver or a bill and deciding something. Every
 
 ## 3. Tokens
 
-All colours, sizes and spacing are CSS variables in `src/app/globals.css` (`--db-*`), defined for night and redefined for day under `[data-theme="day"]`. Never write a hex value in a component.
+All colours, sizes and spacing are CSS variables in `src/app/globals.css` (`--db-*`), pointing at the tokens in `src/app/terminal.css`: the night base, overridden by the TrueLane app style (`[data-ui="app"]`), the desk's only look since 2026-12-06 (the Cockpit and its Day theme were removed). Never write a hex value in a component.
 
 - **Surfaces:** `--db-bg` page, `--db-bg-rail` sidebar and table heads, `--db-bg-card`, `--db-bg-inset`, `--db-bg-input`, `--db-bg-elev-1..3` for raised states.
 - **Lines:** `--db-border-soft` (inside a section), `--db-border` (card edge), `--db-border-strong` (controls), `--db-border-lit` (a lit top edge instead of a shadow). There are no drop shadows; the `--db-shadow-*` tokens are one-pixel rings.
@@ -122,7 +122,7 @@ These break the "rule, don't box" rule on purpose; keep them as they are rather 
 4. Does it repeat something another page owns?
 5. Does anything the desk measured or looked up respect "typed wins"?
 6. Tab through it with the keyboard only.
-7. Look at it in night and day, at 1440 and 1024, with no horizontal overflow.
+7. Look at it at 1440 and 1024 (the desk has one look, dark), with no horizontal overflow.
 8. Does it say Customer? (The wording test will tell you.)
 9. Is the change in the audit log if it changes data, and can it be undone if it deletes?
 10. Gates: `tsc`, `eslint --max-warnings=0`, `vitest run` with `RUN_DB_INTEGRATION=true` run serially, and a production `next build`.

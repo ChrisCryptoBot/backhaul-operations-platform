@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * WCAG contrast for the desk's two themes. Reads src/app/terminal.css (the one place colours are defined), resolves each token, and checks every pair that carries text:
+ * WCAG contrast for the desk's look: the night base and the TrueLane app style drawn over it (the only look since 2026-12-06; the Day theme is gone). Reads src/app/terminal.css (the one place colours are defined), resolves each token, and checks every pair that carries text:
  * the ink jobs (ink, mid, dim, label, typed) on every surface, each verdict tone on the panel, and text on the amber bar and on the fills.
  * 4.5:1 for text; 3:1 for the fills that carry only squares, bars and marks.
  */
@@ -18,7 +18,6 @@ function block(selectorRe: RegExp): Record<string, string> {
 }
 
 const night = block(/:root,\s*\[data-theme="night"\]/);
-const day = { ...night, ...block(/\[data-theme="day"\]/) };
 
 function rgb(hex: string): [number, number, number] {
   let h = hex.replace("#", "");
@@ -40,7 +39,7 @@ function ratio(a: string, b: string): number {
 // The "TrueLane app" interface style (the phone app's tokens, dark only): its block overrides night, so it is read over night, the way the page draws it.
 const app = { ...night, ...block(/\[data-ui="app"\]/) };
 
-const THEMES = { night, day, app } as const;
+const THEMES = { night, app } as const;
 /** Every surface text can sit on. */
 const SURFACES = ["--bg", "--panel", "--head", "--sunk", "--hover"];
 /** Ink that carries words. `--faint` is for disabled controls and rules only and is not tested. */
@@ -98,23 +97,15 @@ describe("the app style keeps the phone's identity", () => {
   });
 });
 
-describe("the day theme keeps the parchment ground", () => {
-  it("panel is the ledger tone #f5f2eb, not white", () => {
-    expect(day["--panel"]!.toLowerCase()).toBe("#f5f2eb");
-  });
-});
-
 /**
  * Glass (docs/TERMINAL_MIGRATION.md): the wash over the blur is the strong part. Text on glass must hold 4.5:1 over the WORST backdrop the blur can put behind it:
  * the brightest thing on the desk for a dark wash, the darkest for a light one.
  */
-describe.each([["night", night, "#ffffff"], ["day", day, "#000000"], ["app", app, "#ffffff"]] as const)("%s glass holds text over the worst backdrop", (_name, t, worst) => {
+describe.each([["night", night, "#ffffff"], ["app", app, "#ffffff"]] as const)("%s glass holds text over the worst backdrop", (_name, t, worst) => {
   const m =
     _name === "night"
       ? css.match(/:root,\[data-theme="night"\]\{\s*--glass:rgba\(([^)]*)\)/)
-      : _name === "app"
-        ? css.match(/\[data-ui="app"\]\s*\{[^}]*?--glass:rgba\(([^)]*)\)/)
-        : css.match(/\[data-theme="day"\]\{\s*--glass:rgba\(([^)]*)\)/);
+      : css.match(/\[data-ui="app"\]\s*\{[^}]*?--glass:rgba\(([^)]*)\)/);
   it("--glass is a translucent wash", () => {
     expect(m, "--glass not found").not.toBeNull();
   });
@@ -131,7 +122,7 @@ describe.each([["night", night, "#ffffff"], ["day", day, "#000000"], ["app", app
  * The radar's basemap (OpenFreeMap repainted from --map-* in src/lib/basemap/paint.ts). It has to read on a laptop screen and a screen share: water apart from land, roads seen at every step,
  * state lines plain, and the motorway, the strongest road, still well under every unit mark that sits on it.
  */
-describe.each(Object.entries(THEMES))("%s theme: the radar basemap", (name, t) => {
+describe.each(Object.entries(THEMES))("%s theme: the radar basemap", (_name, t) => {
   const MAP = ["--map-water", "--map-land", "--map-road-lo", "--map-road", "--map-road-hi", "--map-casing", "--map-border"];
   it("defines every map tone as hex", () => {
     for (const k of MAP) expect(t[k], k).toMatch(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
@@ -144,12 +135,10 @@ describe.each(Object.entries(THEMES))("%s theme: the radar basemap", (name, t) =
     expect(Math.max(ratio(t["--map-road-hi"]!, t["--bg"]!), ratio(t["--map-casing"]!, t["--bg"]!))).toBeGreaterThanOrEqual(2.25);
     expect(ratio(t["--map-road-lo"]!, t["--bg"]!)).toBeGreaterThanOrEqual(1.45);
   });
-  if (name !== "day") {
-    it("on a dark ground the roads step up: minor, then major, then motorway", () => {
-      expect(lum(t["--map-road-lo"]!)).toBeLessThan(lum(t["--map-road"]!));
-      expect(lum(t["--map-road"]!)).toBeLessThan(lum(t["--map-road-hi"]!));
-    });
-  }
+  it("on the dark ground the roads step up: minor, then major, then motorway", () => {
+    expect(lum(t["--map-road-lo"]!)).toBeLessThan(lum(t["--map-road"]!));
+    expect(lum(t["--map-road"]!)).toBeLessThan(lum(t["--map-road-hi"]!));
+  });
   it.each(["--label", "--warn-fill", "--ink", "--pos-fill"])("%s (a unit mark) stands out from the motorway under it (2.5:1)", (mark) => {
     expect(ratio(t[mark]!, t["--map-road-hi"]!), `${mark} ${t[mark]} on road ${t["--map-road-hi"]}`).toBeGreaterThanOrEqual(2.5);
   });

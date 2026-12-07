@@ -1,13 +1,8 @@
-/* Transitional. The screens not yet moved to the t-* classes still carry the old hard-coded radii (50%, 3px, 999px), blurs, shadows and gradients in desk.css,
-   cockpit.css and quote-terminal.css. This flattens them so that nothing on the desk is round or frosted while the move is under way.
+/* Transitional. The screens not yet moved to the t-* classes still carry the old blurs, shadows and gradients in desk.css, cockpit.css and quote-terminal.css.
+   This flattens them so that nothing on the desk is frosted while the move is under way. (Radii are the TrueLane app style's: terminal.css draws them at the phone's scale.
+   The rule that squared every corner was the Cockpit's, removed with it on 2026-12-06.)
    Deleted with those stylesheets (docs/TERMINAL_MIGRATION.md). The verdict mark (.vm) and the status squares keep their own shapes. */
 
-/* The TrueLane app style (data-ui="app") keeps its curves: terminal.css draws them at the phone's scale. Cockpit Night and Day stay flat. */
-:root:not([data-ui="app"]) *:not(.vm):not(.vm *),
-:root:not([data-ui="app"]) *::before,
-:root:not([data-ui="app"]) *::after {
-  border-radius: 0 !important;
-}
 .vm[data-s="take"], .vm[data-s="unjudged"] { border-radius: 50% !important; }
 
 .tl-card, .tl-btn, .tl-chip, .tl-table, .tl-side, .tl-header, .qt-pane, .cp-card, .cp-panel, .gs-pop, .tl-modal, .tl-drawer, .tl-toast, .menu-pop, details.menu > div {

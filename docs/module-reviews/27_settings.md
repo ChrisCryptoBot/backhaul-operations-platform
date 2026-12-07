@@ -140,9 +140,7 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/pinned-header.test.ts
 Memory notes for this module (leads, re-check every claim): desk-r2-r3-b4-b6-status.md, spend-guardrails-status.md, desk-frontend-reconciliation.md, clerk-instance-check.md, desk-uses-existing-keys.md, terminal-redesign-status.md, desk-ui-elevation-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
-  - C:\Users\14698\.claude\plans\partitioned-noodling-aurora.md
   - C:\Users\14698\.claude\plans\propose-plan-and-if-quirky-hennessy-of-a11152d6-665e-439d-92e1-67faf4632a4f.md
-  - C:\Users\14698\.claude\plans\recursive-exploring-sedgewick.md
 Desk docs (dispatch-desk/docs): AUTH.md, SCOPE.md, ENVIRONMENT.md, DESIGN_BRIEF.md, TERMINAL_MIGRATION.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Settings.dc.html, System.dc.html, Desk.dc.html, Public.dc.html, States.dc.html
 
@@ -173,8 +171,8 @@ Rules that follow from this:
 STANDING RULES (from the founder; they override your defaults)
 ==========================================================================================================
 - Desktop only: check 1440 and 1024 wide (plus 1500/1700 big-screen zoom in check-layout.mjs); no phone-width work on the desk.
-- Target UI: TrueLane app look (`data-ui="app"`); Night is the default and primary theme, Day (`data-theme="day"`) is first-class; keep
-  Cockpit intact (not actively polished).
+- Target UI: the TrueLane app look (`data-ui="app"`, dark) is the desk's only look: the Cockpit and its Night/Day themes were removed
+  (2026-12-06). Do not bring back a theme or style switch.
 - Roads, never straight lines: map lines, miles left and ETAs follow a road route or are not shown (never a straight line fallback).
 - Fields are kept: every typed control, filter, modal, reason box and selection state survives leaving the page or a refresh (`useDraft`
   and `useSubmitOutcome`), dialogs included (`tests/forms-keep-fields.test.ts`).
@@ -220,11 +218,10 @@ PHASE 0: BASELINE (before judging anything)
 4. If phone touchpoints are listed under SCOPE, find and run the corresponding phone tests in C:\Users\14698\OneDrive\Desktop\TRUELANE:
    `npx jest --ci --forceExit <phone test files>` (`--forceExit` avoids the open-handle hang noted in `ci-green-2026-12-05.md`).
 5. Run the desk layout check against `desk-check-3104` (`.claude/launch.json` in C:\Users\14698\OneDrive\Desktop\TRUELANE) in small `--only` sets to avoid dev-server
-   memory bloat, in both Night and Day. The script lives in apps/web/scripts, so run it from C:\Users\14698\OneDrive\Desktop\TRUELANE\dispatch-desk\apps\web, and keep the `--only`
+   memory bloat. The script lives in apps/web/scripts, so run it from C:\Users\14698\OneDrive\Desktop\TRUELANE\dispatch-desk\apps\web, and keep the `--only`
    value in double quotes exactly as written: unquoted, a `>` in a slug is a shell redirect (the detail pages are skipped and the report
    lands in a file instead of on screen):
-   `node scripts/check-layout.mjs --base http://localhost:3104 --only "settings,settings?tab=integrations,settings?tab=team,settings/rules" --theme night`
-   `node scripts/check-layout.mjs --base http://localhost:3104 --only "settings,settings?tab=integrations,settings?tab=team,settings/rules" --theme day`
+   `node scripts/check-layout.mjs --base http://localhost:3104 --only "settings,settings?tab=integrations,settings?tab=team,settings/rules"`
    It exits 1 when a page breaks the grid: read the printed failures, do not treat a non-zero exit as a crashed script.
 
 ==========================================================================================================
@@ -244,7 +241,7 @@ PHASE 1: READ BEFORE YOU JUDGE
   what they can change, and separately what the SERVER enforces versus what the UI only hides. Check every layer on the server:
   `lib/roles.ts`, `requirePage`/`guardRoute`/`requireCan`/`isPlatformAdmin`, API key scopes (`server/api/*`), and terminal fences
   (`inTerminal` / `terminalFilter` / `inScope` / `terminalIs`). A hidden button with no server check is a finding.
-- Run the module in the browser on `desk-check-3104` at **1440** and **1024** wide (Night and Day, `app` look) across the demo sign-in
+- Run the module in the browser on `desk-check-3104` at **1440** and **1024** wide (the `app` look, the only one) across the demo sign-in
   roles (`admin`, `dispatcher`, `driver_manager`, `accounting`, `viewer`). Note: demo login always sets `grants: []`
   (`src/server/tl/access.ts:22-27`, `src/lib/demo-session.ts:22-28`), so verify `dispatcher + bill grant` in code and tests rather
   than via a demo sign-in button. What you saw in the browser is [RAN]; what you only read is [CODE].
@@ -308,7 +305,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    For this module: who may view each of the 9 Settings tabs (every role sees Settings in the rail for Display/Appearance, check that admin-only forms & tabs like Team/Company/Integrations/API keys/Webhooks/MoneyMoving never render secrets or accept writes from non-admins); `isPlatformAdmin` (`DESK_ADMIN_EMAILS`) on `/settings/requests`; non-admin reaching `/settings/rules`.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
-   Night and Day (`app` look primary, Cockpit unbroken). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary
+   the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary
    action; rule don't box; dot+word status chips; zero left-edge coloured strips (`border-left` / inset edge); one action per row;
    "Customer" wording (`customer-wording.test.ts`); typed wins; live URL filters (no Apply button); `DateInput` (no native date picker);
    one-line empty states; destructive undo + reason. Verify `useDraft` / `useSubmitOutcome` survival on EVERY form, inline edit, dialog,

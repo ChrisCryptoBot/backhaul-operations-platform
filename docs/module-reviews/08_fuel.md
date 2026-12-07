@@ -9,27 +9,33 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/app/(desk)/fuel
   - src/components/desk/fuel-import-panel.tsx
   - src/components/desk/fuel-flag-cell.tsx
+  - src/components/desk/fuel-bulk-clear.tsx
   - src/components/desk/live-fuel-price.tsx
   - src/server/partners/fuel-card.ts
   - src/server/partners/fuel-import.ts
   - src/server/partners/fuel-store.ts
   - src/server/partners/fuel-flags.ts
+  - src/server/partners/fuel-scope.ts
   - src/server/partners/connections.ts
   - src/server/partners/adapters/wex.ts
   - src/server/fuel/eia.ts
   - src/server/fuel/diesel-history.ts
+  - src/server/fuel/fuel-price-answer.ts
   - src/server/tl/budget.ts
   - src/lib/fuel-csv.ts
+  - src/lib/fuel-match.ts
   - src/lib/fuel-normalize.ts
   - src/lib/fuel-exceptions.ts
   - src/lib/eia.ts
   - src/truelane/lib/eiaRegion.ts
   - src/truelane/lib/fuelPriceForRates.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): importFuelAction, saveFuelCardAction, syncFuelCardsAction, previewFuelImportAction, commitFuelImportAction, removeFuelImportAction, clearFuelFlagAction, reopenFuelFlagAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): importFuelAction, saveFuelCardAction, syncFuelCardsAction, previewFuelImportAction, commitFuelImportAction, removeFuelImportAction, clearFuelFlagAction, clearFuelFlagsAction, reopenFuelFlagAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): FuelTransaction, FuelFlagReview, DieselPrice
 CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): fuel
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/fuel-csv.test.ts
+  - tests/fuel-match.test.ts
+  - tests/fuel-access.test.ts
   - tests/fuel-exceptions.test.ts
   - tests/fuel-normalize.test.ts
   - tests/eia.test.ts
@@ -37,6 +43,15 @@ Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/settlement-fuel.test.ts
   - tests/integration/fuel-flags.integration.test.ts
   - tests/integration/fuel-import.integration.test.ts
+  - tests/integration/fuel-scope.integration.test.ts
+  - tests/integration/settlement-fuel-hold.integration.test.ts
+  - tests/integration/fuel-canada.integration.test.ts
+  - tests/integration/fuel-sync.integration.test.ts
+  - tests/integration/fuel-review-ux.integration.test.ts
+  - tests/integration/fuel-keys-moves.integration.test.ts
+  - tests/integration/fuel-export.integration.test.ts
+  - tests/integration/fuel-price-answer.integration.test.ts
+  - tests/perf/fuel-scale.perf.test.ts
   - tests/integration/fuel-purchase-state.integration.test.ts
   - tests/integration/data-health-fuel.integration.test.ts
   - tests/integration/settlement-fuel.integration.test.ts
@@ -59,6 +74,7 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): money-plan-status.md, spend-guardrails-status.md, desk-uses-existing-keys.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
+  - C:\Users\14698\.claude\plans\lexical-giggling-pascal-of-81ec467d-4559-4abb-8583-00bbfd20f2c6.md
 Desk docs (dispatch-desk/docs): MONEY_PLAN.md, PARTNER_INTEGRATION_SPEC.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Money.dc.html
 
@@ -89,8 +105,8 @@ Rules that follow from this:
 STANDING RULES (from the founder; they override your defaults)
 ==========================================================================================================
 - Desktop only: check 1440 and 1024 wide (plus 1500/1700 big-screen zoom in check-layout.mjs); no phone-width work on the desk.
-- Target UI: TrueLane app look (`data-ui="app"`); Night is the default and primary theme, Day (`data-theme="day"`) is first-class; keep
-  Cockpit intact (not actively polished).
+- Target UI: the TrueLane app look (`data-ui="app"`, dark) is the desk's only look: the Cockpit and its Night/Day themes were removed
+  (2026-12-06). Do not bring back a theme or style switch.
 - Roads, never straight lines: map lines, miles left and ETAs follow a road route or are not shown (never a straight line fallback).
 - Fields are kept: every typed control, filter, modal, reason box and selection state survives leaving the page or a refresh (`useDraft`
   and `useSubmitOutcome`), dialogs included (`tests/forms-keep-fields.test.ts`).
@@ -136,11 +152,10 @@ PHASE 0: BASELINE (before judging anything)
 4. If phone touchpoints are listed under SCOPE, find and run the corresponding phone tests in C:\Users\14698\OneDrive\Desktop\TRUELANE:
    `npx jest --ci --forceExit <phone test files>` (`--forceExit` avoids the open-handle hang noted in `ci-green-2026-12-05.md`).
 5. Run the desk layout check against `desk-check-3104` (`.claude/launch.json` in C:\Users\14698\OneDrive\Desktop\TRUELANE) in small `--only` sets to avoid dev-server
-   memory bloat, in both Night and Day. The script lives in apps/web/scripts, so run it from C:\Users\14698\OneDrive\Desktop\TRUELANE\dispatch-desk\apps\web, and keep the `--only`
+   memory bloat. The script lives in apps/web/scripts, so run it from C:\Users\14698\OneDrive\Desktop\TRUELANE\dispatch-desk\apps\web, and keep the `--only`
    value in double quotes exactly as written: unquoted, a `>` in a slug is a shell redirect (the detail pages are skipped and the report
    lands in a file instead of on screen):
-   `node scripts/check-layout.mjs --base http://localhost:3104 --only "fuel,fuel/import" --theme night`
-   `node scripts/check-layout.mjs --base http://localhost:3104 --only "fuel,fuel/import" --theme day`
+   `node scripts/check-layout.mjs --base http://localhost:3104 --only "fuel,fuel/import"`
    It exits 1 when a page breaks the grid: read the printed failures, do not treat a non-zero exit as a crashed script.
 
 ==========================================================================================================
@@ -160,7 +175,7 @@ PHASE 1: READ BEFORE YOU JUDGE
   what they can change, and separately what the SERVER enforces versus what the UI only hides. Check every layer on the server:
   `lib/roles.ts`, `requirePage`/`guardRoute`/`requireCan`/`isPlatformAdmin`, API key scopes (`server/api/*`), and terminal fences
   (`inTerminal` / `terminalFilter` / `inScope` / `terminalIs`). A hidden button with no server check is a finding.
-- Run the module in the browser on `desk-check-3104` at **1440** and **1024** wide (Night and Day, `app` look) across the demo sign-in
+- Run the module in the browser on `desk-check-3104` at **1440** and **1024** wide (the `app` look, the only one) across the demo sign-in
   roles (`admin`, `dispatcher`, `driver_manager`, `accounting`, `viewer`). Note: demo login always sets `grants: []`
   (`src/server/tl/access.ts:22-27`, `src/lib/demo-session.ts:22-28`), so verify `dispatcher + bill grant` in code and tests rather
   than via a demo sign-in button. What you saw in the browser is [RAN]; what you only read is [CODE].
@@ -221,10 +236,10 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: `dispatcher` sees Fuel in the rail (`lib/nav.ts:57`) and calls `saveFuelCardAction` (`dispatch`) & `importFuelAction` (`figures`); verify whether plain dispatchers should see card rebates/discounts/totals, `driver_manager` & `viewer` server guards on `/fuel`, `/fuel/import`, `/fuel/eia`, `/export/fuel`, and terminal scoping across imported batches.
+   For this module: `dispatcher` sees Fuel in the rail (`lib/nav.ts:60`) and calls `saveFuelCardAction` (`dispatch`) & `importFuelAction` (`figures`); verify whether plain dispatchers should see card rebates/discounts/totals, `driver_manager` & `viewer` server guards on `/fuel`, `/fuel/import`, `/fuel/eia`, `/export/fuel`, and terminal scoping across imported batches.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
-   Night and Day (`app` look primary, Cockpit unbroken). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary
+   the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary
    action; rule don't box; dot+word status chips; zero left-edge coloured strips (`border-left` / inset edge); one action per row;
    "Customer" wording (`customer-wording.test.ts`); typed wins; live URL filters (no Apply button); `DateInput` (no native date picker);
    one-line empty states; destructive undo + reason. Verify `useDraft` / `useSubmitOutcome` survival on EVERY form, inline edit, dialog,

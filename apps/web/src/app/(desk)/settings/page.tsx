@@ -22,15 +22,7 @@ import {
   MAX_SLEEP_MINUTES,
   SLEEP_COOKIE,
   SLEEP_PRESETS,
-  THEMES,
-  THEME_COOKIE,
-  THEME_LABEL,
-  UIS,
-  UI_COOKIE,
-  UI_LABEL,
   asSleepMinutes,
-  asTheme,
-  asUi,
   sleepBlurb,
   sleepPresetLabel
 } from "@/lib/appearance";
@@ -84,11 +76,9 @@ import { listWebhooks } from "@/server/webhooks/endpoints";
 
 export const metadata = { title: "Settings · TrueLane" };
 
-/** Settings: appearance (interface, theme, idle sleep mode) and the thresholds the desk judges by. Appearance buttons save straight away. */
+/** Settings: appearance (idle sleep mode; the desk has one look) and the thresholds the desk judges by. Appearance buttons save straight away. */
 export default async function SettingsPage({ searchParams }: { searchParams?: { tab?: string; signin?: string; result?: string; why?: string } }) {
   const jar = cookies();
-  const ui = asUi(jar.get(UI_COOKIE)?.value);
-  const theme = asTheme(jar.get(THEME_COOKIE)?.value);
   const sleepMinutes = asSleepMinutes(jar.get(SLEEP_COOKIE)?.value);
   const isCustomSleep = !(SLEEP_PRESETS as readonly number[]).includes(sleepMinutes);
   const me = await requirePage("read");
@@ -310,31 +300,6 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const displayTab = (
     <>
       <Card title="Appearance" className="tl-card">
-        <div className="st-row">
-          <span className="th-label" id="st-ui">Interface</span>
-          <form action={setAppearanceAction} className="t-seg" role="group" aria-labelledby="st-ui">
-            {UIS.map((u) => (
-              <button key={u} type="submit" name="ui" value={u} aria-pressed={ui === u}>
-                {UI_LABEL[u].label}
-              </button>
-            ))}
-          </form>
-          <span className="tl-sub">{UI_LABEL[ui].blurb}</span>
-        </div>
-        {/* The TrueLane app style is dark only, so there is nothing to choose: the row is shown only in the Cockpit, where Night and Day both work. The saved choice waits in its cookie. */}
-        {ui === "app" ? null : (
-          <div className="st-row">
-            <span className="th-label" id="st-theme">Theme</span>
-            <form action={setAppearanceAction} className="t-seg" role="group" aria-labelledby="st-theme">
-              {THEMES.map((t) => (
-                <button key={t} type="submit" name="theme" value={t} aria-pressed={theme === t}>
-                  {THEME_LABEL[t].label}
-                </button>
-              ))}
-            </form>
-            <span className="tl-sub">{THEME_LABEL[theme].blurb}</span>
-          </div>
-        )}
         <div className="st-row">
           <span className="th-label" id="st-sleep">Sleep mode</span>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>

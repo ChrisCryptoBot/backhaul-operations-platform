@@ -1,33 +1,27 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import {
-  DEFAULT_SLEEP_MINUTES,
-  MAX_SLEEP_MINUTES,
-  UIS,
-  UI_LABEL,
-  asSleepMinutes,
-  asTheme,
-  asUi,
-  effectiveTheme,
-  sleepBlurb,
-  sleepPresetLabel
-} from "@/lib/appearance";
+import * as appearance from "@/lib/appearance";
+import { DEFAULT_SLEEP_MINUTES, MAX_SLEEP_MINUTES, asSleepMinutes, sleepBlurb, sleepPresetLabel } from "@/lib/appearance";
+
+const src = (p: string) => readFileSync(join(__dirname, "..", "src", p), "utf8");
 
 describe("appearance and sleep mode settings", () => {
-  test("the theme falls back to night, and rows have no density setting", () => {
-    expect(asTheme(undefined)).toBe("night");
-    expect(asTheme("day")).toBe("day");
-    expect(asTheme("bogus")).toBe("night");
-  });
-
-  test("the interface style defaults to the TrueLane app, keeps a saved cockpit, rejects junk, and the app style is always drawn in night", () => {
-    expect(asUi(undefined)).toBe("app");
-    expect(asUi("cockpit")).toBe("cockpit");
-    expect(asUi("app")).toBe("app");
-    expect(asUi("bogus")).toBe("app");
-    expect(UIS).toEqual(["cockpit", "app"]);
-    expect(UI_LABEL.app.label).toBe("TrueLane app");
-    expect(effectiveTheme("cockpit", "day")).toBe("day");
-    expect(effectiveTheme("app", "day")).toBe("night"); // dark only; the saved Day choice is untouched and returns with the cockpit
+  // Chris, 2026-12-06: the Cockpit style and its Night/Day themes are gone; the desk has one look, the TrueLane app style, dark.
+  test("the desk has one look: the TrueLane app style, always dark, with no choice left to make or save", () => {
+    const layout = src("app/layout.tsx");
+    expect(layout).toContain('data-ui="app" data-theme="night"');
+    expect(layout).not.toMatch(/cookies\(\)/);
+    for (const gone of ["UIS", "THEMES", "UI_COOKIE", "THEME_COOKIE", "asUi", "asTheme", "effectiveTheme"]) expect(Object.keys(appearance), gone).not.toContain(gone);
+    const settings = src("app/(desk)/settings/page.tsx");
+    expect(settings).not.toMatch(/name="(ui|theme)"/);
+    expect(settings).toContain('id="st-sleep"');
+    expect(src("app/(desk)/actions.ts")).not.toMatch(/desk-ui|desk-theme|UI_COOKIE|THEME_COOKIE/);
+    // No Day theme and no Cockpit-only rule is left in the stylesheets.
+    for (const css of ["app/terminal.css", "app/legacy-flat.css"]) {
+      expect(src(css), css).not.toMatch(/data-theme=["']?day|:not\(\[data-ui="app"\]\)/);
+    }
+    expect(src("components/desk/radar-map.tsx")).not.toMatch(/positron|dataset\.theme/);
   });
 
   test("asSleepMinutes parses off, valid minutes, clamps at MAX_SLEEP_MINUTES, and defaults cleanly", () => {

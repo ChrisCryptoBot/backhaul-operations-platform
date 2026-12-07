@@ -25,8 +25,8 @@ import { StaleFix } from "./kit/stale-fix";
 import { TipPopup, type TipData } from "./kit/tooltip";
 
 /**
- * The radar: every tractor and trailer that has a position, over OpenFreeMap vector streets and highways (`dark` / `positron` by theme) with the bundled states and corridors (`src/lib/basemap`)
- * kept as an automatic offline fallback. Overlay colours are read from the desk's own tokens, so night and day both work and no hex lives here. Tractors are square glyphs with a heading
+ * The radar: every tractor and trailer that has a position, over OpenFreeMap vector streets and highways (its `dark` style) with the bundled states and corridors (`src/lib/basemap`)
+ * kept as an automatic offline fallback. Overlay colours are read from the desk's own tokens, so no hex lives here. Tractors are square glyphs with a heading
  * arrow: gold moving under a load, amber standing with the engine on, ink moving with no load, dim parked. Trailers are squares, hooked or dropped, a green dot when loaded.
  *
  * Thousands of units are clustered: zoomed out you see a few large squares with counts (hover for breakdown, click to expand), each zoom step splits them, and past the cluster zoom every unit is
@@ -56,7 +56,7 @@ function readTokens(): Tokens {
     typed: v("--typed", "steelblue"),
     head: v("--head", "black"),
     faint: v("--faint", "gray"),
-    // The basemap's own tones (terminal.css, one set per theme): roads stepped motorway > major > minor and kept under the unit marks, water apart from land.
+    // The basemap's own tones (terminal.css): roads stepped motorway > major > minor and kept under the unit marks, water apart from land.
     water: v("--map-water", "darkslategray"),
     mapLand: v("--map-land", "black"),
     roadLo: v("--map-road-lo", "dimgray"),
@@ -212,10 +212,8 @@ export const CLUSTER_MAX_ZOOM = 10;
 const CLUSTER_RADIUS = 64;
 const MAP_MAX_ZOOM = 16;
 
-const OFM_STYLE = {
-  night: "https://tiles.openfreemap.org/styles/dark",
-  day: "https://tiles.openfreemap.org/styles/positron"
-} as const;
+/** The desk is drawn dark only (the TrueLane app style), so the basemap is OpenFreeMap's dark style, repainted from the desk's tokens. */
+const OFM_STYLE = "https://tiles.openfreemap.org/styles/dark";
 const BASE_STYLE_CACHE = new Map<string, StyleSpecification>();
 
 function overlaySources(): StyleSpecification["sources"] {
@@ -286,8 +284,8 @@ function mergeOpenFreeMapStyle(base: StyleSpecification, t: Tokens): StyleSpecif
   };
 }
 
-async function resolveStyle(mode: "night" | "day", t: Tokens, signal: AbortSignal): Promise<{ style: StyleSpecification; live: boolean }> {
-  const url = OFM_STYLE[mode];
+async function resolveStyle(t: Tokens, signal: AbortSignal): Promise<{ style: StyleSpecification; live: boolean }> {
+  const url = OFM_STYLE;
   const cached = BASE_STYLE_CACHE.get(url);
   if (cached) return { style: mergeOpenFreeMapStyle(cached, t), live: true };
   try {
@@ -455,8 +453,7 @@ export function Canvas({
     const ac = new AbortController();
     const styleTimer = window.setTimeout(() => ac.abort(), 4000);
     const tokens = readTokens();
-    const mode = document.documentElement.dataset.theme === "day" ? "day" : "night";
-    void Promise.all([import("maplibre-gl"), resolveStyle(mode, tokens, ac.signal)]).then(([ml, resolved]) => {
+    void Promise.all([import("maplibre-gl"), resolveStyle(tokens, ac.signal)]).then(([ml, resolved]) => {
       window.clearTimeout(styleTimer);
       if (dead || !box.current) return;
       // The bundler does not emit MapLibre's worker, so the desk serves its own copy (public/maplibre-gl-worker.mjs, kept equal to the installed version by tests/radar-rules.test.ts).
@@ -668,11 +665,10 @@ export function Canvas({
 
 /** A map of one truck or trailer, for its Where-it-is tab: the same mark the radar draws, centred on its last position. */
 export function UnitMap({ unit }: { unit: { id: string; kind: "truck" | "trailer"; name: string; lat: number; lng: number; icon: string; headingDeg: number | null } }) {
-  const theme = useTheme();
   const point: RadarPoint = { id: unit.id, k: unit.kind === "truck" ? "t" : "r", lat: unit.lat, lng: unit.lng, icon: unit.icon, h: unit.headingDeg ?? 0, sev: 0, t: unit.kind === "truck" ? 1 : 0, r: unit.kind === "truck" ? 0 : 1, name: unit.name };
   return (
     <div className="eq-map" aria-label={`Map of ${unit.name}`}>
-      <Canvas key={theme} points={[point]} sel={null} onSelect={() => undefined} clustered={false} compact bare fitKey={unit.id} focus={{ lat: unit.lat, lng: unit.lng, zoom: 9, n: 1 }} />
+      <Canvas points={[point]} sel={null} onSelect={() => undefined} clustered={false} compact bare fitKey={unit.id} focus={{ lat: unit.lat, lng: unit.lng, zoom: 9, n: 1 }} />
     </div>
   );
 }
@@ -682,7 +678,6 @@ export function UnitMap({ unit }: { unit: { id: string; kind: "truck" | "trailer
  * had, the breadcrumb and the stops, drawn by the radar's own layers on the same tiles (OpenFreeMap; its built-in state outlines when those cannot load). `fallback` is the plain drawing, shown only where the browser cannot draw a map at all (no WebGL). It shows; it records nothing.
  */
 export function LoadMap({ t, fallback }: { t: LoadTracking; fallback: React.ReactNode }) {
-  const theme = useTheme();
   const [canDraw, setCanDraw] = React.useState<boolean | null>(null);
   React.useEffect(() => {
     try {
@@ -706,7 +701,7 @@ export function LoadMap({ t, fallback }: { t: LoadTracking; fallback: React.Reac
   return (
     <div className="eq-map lt-map" aria-label={`${t.truckName}: ${t.headline}`}>
       {canDraw ? (
-        <Canvas key={theme} points={[truck]} sel={null} onSelect={() => undefined} clustered={false} compact bare fitKey={key} extent={extent} overlays={{ ...NO_OVERLAYS, route }} />
+        <Canvas points={[truck]} sel={null} onSelect={() => undefined} clustered={false} compact bare fitKey={key} extent={extent} overlays={{ ...NO_OVERLAYS, route }} />
       ) : null}
     </div>
   );
@@ -940,19 +935,6 @@ function TrailerCard({ u, now, route }: { u: RadarTrailer; now: number; route: R
   );
 }
 
-function useTheme() {
-  const [theme, setTheme] = React.useState("night");
-  React.useEffect(() => {
-    // The interface style (data-ui="app") changes the tokens too, so the map is redrawn when either changes.
-    const read = () => setTheme(`${document.documentElement.dataset.theme ?? "night"}|${document.documentElement.dataset.ui ?? "desk"}`);
-    read();
-    const o = new MutationObserver(read);
-    o.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-ui"] });
-    return () => o.disconnect();
-  }, []);
-  return theme;
-}
-
 /** The points the map shows, from the desk's own data route, narrowed by the search and filters, refreshed every 30 seconds while the tab is visible. */
 export function usePoints(initial: RadarPoints, params: Partial<RadarQueryParams>, every = 30_000) {
   const [data, setData] = React.useState(initial);
@@ -1100,7 +1082,6 @@ function writeUrl(p: Partial<RadarQueryParams>) {
  * nearest first, optionally grouped by place). `actions` is the server-rendered Read ELD button.
  */
 export function RadarView({ initial, params, actions, eldReason }: { initial: RadarPoints; params: RadarQueryParams; actions?: React.ReactNode; eldReason?: string | null }) {
-  const theme = useTheme();
   const [p, setP] = React.useState<RadarQueryParams>(params);
   // ?live=5 (a demo or a recording): the page asks every 5 seconds, so a moving unit is seen to move. Without it the rhythm is the usual 30 s and 60 s.
   const liveSecs = readLiveSeconds(useSearchParams()?.get("live"));
@@ -1164,7 +1145,7 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
         firstLabel="map"
         first={
           <div className="rd-map">
-            <Canvas key={theme} points={data.points} sel={sel} onSelect={setSel} onStack={showStack} ring={ring} fitKey={fitKey} focus={focus} clustered={clustered} compact={false} overlays={overlays} onLive={setLive} />
+            <Canvas points={data.points} sel={sel} onSelect={setSel} onStack={showStack} ring={ring} fitKey={fitKey} focus={focus} clustered={clustered} compact={false} overlays={overlays} onLive={setLive} />
             {!data.connected && data.points.length === 0 && !p.near ? (
               <p className="rd-empty">
                 No ELD is connected, so there is nothing to place. <Link href="/settings?tab=integrations">Connect one in Settings</Link>.
@@ -1304,7 +1285,6 @@ export function FleetMapPanel({
   fullHref: string;
   children: React.ReactNode;
 }) {
-  const theme = useTheme();
   const { data } = usePoints(initial, { near: params.near, r: params.r });
   const [sel, setSel] = React.useState<Sel>(null);
   const [stackIds, setStackIds] = React.useState<string[] | null>(null);
@@ -1331,7 +1311,7 @@ export function FleetMapPanel({
         }
         first={
           <div className="fm-map">
-            <Canvas key={theme} points={data.points} sel={sel} onSelect={(s) => { setSel(s); setStackIds(null); }} onStack={(ids) => { setStackIds(ids); setSel(null); }} ring={ring} fitKey={search?.ok ? `${search.label}|${search.radius}` : "all"} compact={false} />
+            <Canvas points={data.points} sel={sel} onSelect={(s) => { setSel(s); setStackIds(null); }} onStack={(ids) => { setStackIds(ids); setSel(null); }} ring={ring} fitKey={search?.ok ? `${search.label}|${search.radius}` : "all"} compact={false} />
             {picked && sel ? (
               <p className="fm-pick">
                 <b>{picked.name}</b> · <Link href={href(sel.kind, sel.id)}>{sel.kind === "tractor" ? "Open the truck" : "Open the trailer"}</Link>

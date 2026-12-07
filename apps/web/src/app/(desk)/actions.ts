@@ -9,7 +9,7 @@ import { originOf } from "@/server/partners/origin";
 import { journalFile, saveAccounts, type SaveAccountsResult } from "@/server/partners/accounting";
 import type { AccountsForm } from "@/lib/accounting-map";
 import { syncAccounting, type AccountingSyncResult } from "@/server/partners/qbo-sync";
-import { SLEEP_COOKIE, THEME_COOKIE, UI_COOKIE, asSleepMinutes, asTheme, asUi } from "@/lib/appearance";
+import { SLEEP_COOKIE, asSleepMinutes } from "@/lib/appearance";
 import { redirect, RedirectType } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { checkAccess, requireCan } from "@/server/tl/access";
@@ -1190,11 +1190,7 @@ export async function saveInvoiceSettingsAction(formData: FormData) {
 export async function setAppearanceAction(formData: FormData) {
   await requireCan("read");
   const jar = cookies();
-  const theme = formData.get("theme");
-  const ui = formData.get("ui");
   const year = 60 * 60 * 24 * 365;
-  if (typeof ui === "string") jar.set(UI_COOKIE, asUi(ui), { path: "/", maxAge: year, sameSite: "lax" });
-  if (typeof theme === "string") jar.set(THEME_COOKIE, asTheme(theme), { path: "/", maxAge: year, sameSite: "lax" });
   const sleep = formData.get("sleep");
   if (typeof sleep === "string") jar.set(SLEEP_COOKIE, String(asSleepMinutes(sleep)), { path: "/", maxAge: year, sameSite: "lax" });
   revalidatePath("/", "layout");

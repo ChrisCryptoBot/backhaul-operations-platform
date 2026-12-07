@@ -5,7 +5,6 @@
 //   node scripts/check-layout.mjs --only loads,drivers     some of them
 //   node scripts/check-layout.mjs --widths 1440,1600,1800  other widths (1500 and up draw the big-screen zoom)
 //   node scripts/check-layout.mjs --shots some/folder      a picture of each as well
-//   node scripts/check-layout.mjs --ui cockpit --theme day the other look
 //   node scripts/check-layout.mjs --role viewer            as another demo person
 //
 // What it holds a page to (docs/DESIGN_BRIEF.md, "The grid"): nothing scrolls sideways; what sits in the page starts on one left edge; a table row is 30px (one line) or 40px (the two-line kind, and a
@@ -27,8 +26,6 @@ const MORE = ["loads?view=history", "loads?view=deleted", "signals?status=resolv
 const routes = opt("only", args.includes("--more") ? MORE.join(",") : ALL.join(",")).split(",").filter(Boolean);
 const widths = opt("widths", "1440,1024,1500,1700").split(",").map(Number);
 const shots = opt("shots", null);
-const ui = opt("ui", "app");
-const theme = opt("theme", "night");
 const role = opt("role", "admin");
 const quiet = args.includes("--quiet");
 if (shots) fs.mkdirSync(shots, { recursive: true });
@@ -79,9 +76,7 @@ for (const width of widths) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   const host = new URL(BASE).hostname;
   await context.addCookies([
-    { name: "desk-demo", value: role, domain: host, path: "/" },
-    { name: "desk-ui", value: ui, domain: host, path: "/" },
-    { name: "desk-theme", value: theme, domain: host, path: "/" }
+    { name: "desk-demo", value: role, domain: host, path: "/" }
   ]);
   const page = await context.newPage();
   const errors = [];

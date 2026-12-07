@@ -3,16 +3,14 @@ import "./globals.css";
 import "./legacy-flat.css";
 import type { Metadata } from "next";
 import { Barlow, Barlow_Condensed, IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
-import { cookies } from "next/headers";
 import { ClerkProvider } from "@clerk/nextjs";
 import React from "react";
-import { THEME_COOKIE, UI_COOKIE, asTheme, asUi, effectiveTheme } from "@/lib/appearance";
 import { authOn } from "@/server/tl/identity";
 
 // Figures and labels are set in Plex Mono (tabular, so a column of money lines up to the digit); sentences in Plex Sans.
 const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-plex-mono", display: "swap" });
 const plexSans = IBM_Plex_Sans({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-plex-sans", display: "swap" });
-// The "TrueLane app" interface style uses the phone app's type: Barlow for text and figures, Barlow Condensed for headings and labels.
+// The desk's one interface style, the TrueLane app's, uses the phone app's type: Barlow for text and figures, Barlow Condensed for headings and labels.
 const barlow = Barlow({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-barlow", display: "swap" });
 const barlowCondensed = Barlow_Condensed({ subsets: ["latin"], weight: ["400", "600"], variable: "--font-barlow-condensed", display: "swap" });
 
@@ -22,11 +20,10 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const jar = cookies();
-  const ui = asUi(jar.get(UI_COOKIE)?.value);
-  const theme = effectiveTheme(ui, asTheme(jar.get(THEME_COOKIE)?.value));
+  // One look: the TrueLane app style, dark (Chris, 2026-12-06: the Cockpit and its Night/Day themes are gone). terminal.css keys the app tokens and curves off data-ui="app" over the
+  // night base, so both attributes are fixed here.
   const page = (
-    <html lang="en" data-ui={ui} data-theme={theme} className={`${plexMono.variable} ${plexSans.variable} ${barlow.variable} ${barlowCondensed.variable}`}>
+    <html lang="en" data-ui="app" data-theme="night" className={`${plexMono.variable} ${plexSans.variable} ${barlow.variable} ${barlowCondensed.variable}`}>
       <body>{children}</body>
     </html>
   );
