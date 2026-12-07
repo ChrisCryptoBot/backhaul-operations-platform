@@ -4,6 +4,7 @@ import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { ACCOUNT_KEYS, checkAccountsForm, resolveAccounts, unmappedOf, unmappedSentence, type AccountMap, type AccountsForm } from "@/lib/accounting-map";
 import { buildJournal, journalCsv, type JAdvance, type JCredit, type JInvoice, type JSettlement } from "@/lib/journal";
 import { advanceLabel } from "@/lib/deductions";
+import { isCanadian } from "@/lib/fuel-normalize";
 import { recordAudit } from "@/server/tl/audit";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { allowedFor } from "@/server/tl/scope";
@@ -102,7 +103,7 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
     }),
     prisma.settlement.findMany({ where: { workspaceId, status: "final", voidedAt: null, finalizedAt: { not: null } }, include: { driver: { select: { name: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } }),
     // Only a settled purchase is an expense: a pending, declined or voided one never reaches the books.
-    prisma.fuelTransaction.findMany({ where: { workspaceId, status: "settled" }, select: { id: true, postedAt: true, amount: true, location: true } }),
+    prisma.fuelTransaction.findMany({ where: { workspaceId, status: "settled" }, select: { id: true, postedAt: true, amount: true, location: true, purchaseState: true } }),
     prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true } } } }),
     // Customer credits (Invoices review 3.2): the money that came in, and what was refunded of it. What was spent on invoices is in those invoices' payments.
     prisma.customerCredit.findMany({ where: { workspaceId, status: { not: "void" } }, include: { customer: { select: { name: true } }, uses: { where: { kind: "refunded" }, select: { id: true, amount: true, usedAt: true } } } })
@@ -140,7 +141,7 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
   const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, note: a.note }) }));
 
   const jCredits: JCredit[] = credits.map((c) => ({ id: c.id, customer: c.customer.name, receivedAt: c.receivedAt, amount: cents(c.amount)!, status: c.status, refunds: c.uses.map((u) => ({ id: u.id, amount: cents(u.amount)!, at: u.usedAt })) }));
-  const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, credits: jCredits, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location })) }, { zone, from, to });
+  const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, credits: jCredits, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location, ...(isCanadian(f.purchaseState) ? { canada: true as const } : {}) })) }, { zone, from, to });
   if (out.problems.length > 0) return { ok: false, error: `${out.problems.length} ${out.problems.length === 1 ? "record cannot" : "records cannot"} be booked as they stand.`, problems: out.problems, unmapped: [] };
   const map = await requireMapped(out.keys, workspaceId);
   if (!map.ok) return { ok: false, error: map.error, problems: [], unmapped: map.unmapped };

@@ -18,6 +18,11 @@ export async function GET(req: Request, { params }: { params: { kind: string } }
     const noFigures = await guardRoute("figures");
     if (noFigures) return noFigures;
   }
+  // The fuel file (charges, card discounts) follows the Fuel screen: someone with figures (Fuel review Q2).
+  if (params.kind === "fuel") {
+    const noFigures = await guardRoute("figures");
+    if (noFigures) return noFigures;
+  }
   // A quarter's fuel-tax return and its audit file (tax owed, fuel receipts, every mile's backing) are the billing office's, like the work behind them.
   if (params.kind === "ifta" || params.kind === "ifta-audit") {
     const noBill = await guardRoute("bill");

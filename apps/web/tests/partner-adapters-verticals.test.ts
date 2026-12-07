@@ -4,7 +4,7 @@ import { normalizeHighway, sandboxHighwayCarrier, MIN_SAFETY_SCORE } from "@/ser
 import { gustoEventToNeutral, normalizeGusto, sandboxGustoClient, sandboxPayrollEvent, toGustoPayments } from "@/server/partners/adapters/gusto";
 import { normalizeP44, p44EventToNeutral, sandboxP44Client, sandboxTrackingEvent } from "@/server/partners/adapters/project44";
 import { CORRIDORS, normalizeProMiles, sandboxProMilesClient, sandboxSplit } from "@/server/partners/adapters/promiles";
-import { normalizeWex, sandboxWexTransactions, type WexTransactions } from "@/server/partners/adapters/wex";
+import { normalizeWex, sandboxWexClient, sandboxWexTransactions, type WexTransactions } from "@/server/partners/adapters/wex";
 import { readEvent, verifySignature } from "@/server/partners/webhook-core";
 
 const NOW = new Date("2026-12-02T15:00:00Z");
@@ -48,6 +48,22 @@ describe("fuel cards, modeled after WEX", () => {
     expect(out.purchases.map((p) => p.id)).toEqual(["a", "b"]);
     expect(out.purchases[0]).toMatchObject({ on: "2026-12-01", gallons: 100, amount: 375, location: "Pilot, Dallas, TX", pricePerGallon: 4, discountPerGallon: 0.25, discount: 25, state: "TX", city: "Dallas", product: "road_diesel", status: "settled", purchasedAt: "2026-12-01T10:00:00Z" });
     expect(out.purchases[1]).toMatchObject({ gallons: 4, amount: 16.8, product: "def" });
+  });
+
+  it("a read for several trucks keeps every unit on the account, each saying its unit; the simulator answers for each unit asked (Fuel review 3.2)", async () => {
+    const out = normalizeWex({ ...input, vehicleName: null, vehicleNames: ["Unit 101", "Unit 102"] }, tx);
+    expect(out.purchases.map((p) => [p.id, p.unit])).toEqual([["a", "unit 101"], ["b", "Unit 101"], ["c", "Unit 102"]]);
+    const both = await sandboxWexClient(["Unit 101", "Unit 102"], NOW).transactions({ account: "WEX-9", from: input.since, to: input.until });
+    expect(new Set(both.transactions.map((t) => t.unit))).toEqual(new Set(["Unit 101", "Unit 102"]));
+    expect(both.transactions.filter((t) => t.unit === "Unit 101")).toEqual(sandboxWexTransactions(input, NOW).transactions);
+  });
+
+  it("a purchase's day is the day on the desk's clock when the zone is given (Fuel review 1.3)", () => {
+    const late: WexTransactions = { transactions: [{ ...tx.transactions[0]!, transaction_id: "late", posted_at: "2026-11-20T03:30:00Z" }] };
+    // An evening fill in Dallas posts after midnight UTC: on a Central desk it is the 19th, as the same fill in a CSV is.
+    expect(normalizeWex({ ...input, since: "2026-11-19", until: "2026-11-19", zone: "America/Chicago" }, late).purchases.map((p) => p.on)).toEqual(["2026-11-19"]);
+    // With no zone the company's own date stands, as before.
+    expect(normalizeWex({ ...input, since: null, until: null }, late).purchases.map((p) => p.on)).toEqual(["2026-11-20"]);
   });
 
   it("reefer diesel is its own product, a status comes through, and a merchant state that is not a jurisdiction is left blank", () => {

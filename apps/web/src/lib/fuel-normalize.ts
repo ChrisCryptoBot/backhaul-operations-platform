@@ -16,6 +16,13 @@ export const CA_PROVINCES: Readonly<Record<string, string>> = {
   PE: "Prince Edward Island", QC: "Quebec", SK: "Saskatchewan", YT: "Yukon"
 };
 
+/**
+ * Canada (Fuel review 2.1, Q3 = B): a purchase bought in a province is kept and listed as it came, but its gallons may be litres and its money Canadian dollars, and nothing converts them. So it
+ * is left out of every US total and of driver pay, always (clearing its flag only records that someone handled it outside the desk).
+ */
+export const CANADA_CODES: readonly string[] = Object.keys(CA_PROVINCES);
+export const isCanadian = (state: string | null | undefined): boolean => state != null && Object.prototype.hasOwnProperty.call(CA_PROVINCES, state);
+
 /** Every code a purchase's state can be stored as. The migration's backfill holds the same list. */
 export const JURISDICTION_CODES: readonly string[] = [...Object.keys(US_STATES), ...Object.keys(CA_PROVINCES)];
 const CODES = new Set(JURISDICTION_CODES);

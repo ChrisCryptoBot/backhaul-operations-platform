@@ -181,7 +181,7 @@
 .dt .tone-neg { color: var(--db-neg); font-weight: 600; }
 .dt .tone-warn { color: var(--db-warn); font-weight: 600; }
 .dt .dim { color: var(--db-fg-dim); }
-.dt-empty-row td { height: auto; padding: var(--db-8); text-align: center; color: var(--db-fg-dim); }
+.dt-empty-row td { height: auto; padding: var(--db-8); text-align: center; color: var(--db-fg-dim); white-space: normal; } /* An empty table's sentence wraps: never wider than the columns (Fuel review 4.1: it scrolled the empty Fuel table sideways). */
 
 /* ───────────────────────────── queue, bars, meters ───────────────────────────── */
 .tl-meter { height: 8px; border-radius: var(--db-r-pill); background: var(--db-bg-elev-3); overflow: hidden; display: flex; }
@@ -1353,16 +1353,29 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .fimp-wrap { max-height: none; }
 .fimp-gap { margin-top: var(--db-3); }
 .fimp-why { white-space: normal; min-width: 320px; }
+/* Earlier imports: one line a file (Fuel review 4.2); the summary ends in an ellipsis and is whole in its title. */
+.fimp-what { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fimp-nowrap { white-space: nowrap; }
 
-/* Fuel exception flags (Fuel; docs/MONEY_PLAN.md, Wave 5 step 3). */
-.fflag { display: grid; gap: 6px; white-space: normal; min-width: 180px; }
-.fflag-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.fflag-panel { display: grid; gap: 8px; padding: 8px 0; max-width: 520px; }
-.fflag-list { margin: 0; padding-left: 16px; font-size: var(--db-text-sm); }
+/* Fuel exception flags (Fuel; docs/MONEY_PLAN.md, Wave 5 step 3). The row holds one line: the first open flag and "+N", as the button that opens the review dialog (Fuel review 4.1). */
+.fflag-open { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
+.fflag-open .t-st { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fflag-open:hover .t-st, .fflag-open:focus-visible .t-st { text-decoration: underline; }
+.fflag-more { color: var(--db-fg-dim); font-size: var(--db-text-sm); }
+.fflag-what { margin: 0 0 var(--db-3); color: var(--db-fg-dim); }
+.fflag-head { margin: var(--db-4) 0 var(--db-2); font-size: var(--db-text-sm); text-transform: uppercase; letter-spacing: 0.06em; color: var(--db-fg-dim); }
+.fflag-list { margin: 0 0 var(--db-3); padding-left: 0; list-style: none; display: grid; gap: 6px; font-size: var(--db-text-sm); }
 .fflag-cleared { color: var(--db-fg-dim); }
-.fflag-form { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.fflag-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .fflag-note { flex: 1 1 240px; }
+.fflag-tick { margin: 0; }
+.fflag-bulk-hint { margin: 0 0 var(--db-2); }
+.fflag-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 0 0 var(--db-3); }
+.fflag-bulk-n { align-self: center; white-space: nowrap; }
+.fflag-bulk-err { flex-basis: 100%; margin: 0; }
 .fuel-flagnote { margin: 12px 0; max-width: 90ch; }
+/* Charged on a pending, declined or void row: the status chip sits on the column's left edge so every dot lines up, and the amount stays right-aligned with the settled rows. */
+.fuel-charged { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
 /* IFTA tax rates (money plan Wave 5 step 4) */
 .irate-tabs { display: flex; gap: 6px; margin-bottom: 12px; }

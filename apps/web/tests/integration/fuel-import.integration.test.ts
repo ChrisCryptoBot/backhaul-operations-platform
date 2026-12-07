@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { commitFuelImport, listFuelImports, previewFuelImport, removeFuelImport } from "@/server/partners/fuel-import";
-import { listFuel } from "@/server/partners/fuel-store";
-import { eligibleFuel } from "@/server/tl/settlement";
+import { listFuel, newTally, storePurchases } from "@/server/partners/fuel-store";
+import { eligibleFuel, fuelRefundsOwed } from "@/server/tl/settlement";
 
 /**
  * Wave 5 step 2: fuel purchases from a CSV. Read like a card's, kept once, tied to truck and load, one audit event per file, and a file taken away whole unless a purchase from it is on a
@@ -113,7 +113,8 @@ describe.skipIf(!run)("fuel purchases from a CSV file", () => {
     const out = await commitFuelImport(later, null, "wex-later.csv", NOW, W);
     expect(out).toMatchObject({ ok: true, created: 0, updated: 1, duplicates: 2 });
     expect(await row("txn:T-4")).toMatchObject({ status: "settled" });
-    expect(Number((await row("txn:T-4")).amount)).toBe(279); // the figures stay the first file's
+    // A pending purchase that settled takes the settled figures (Fuel review 1.2; it was the first file's before).
+    expect(Number((await row("txn:T-4")).amount)).toBe(1);
     expect(await row("txn:T-1")).toMatchObject({ status: "settled" }); // never back to pending
   });
 
@@ -137,5 +138,110 @@ describe.skipIf(!run)("fuel purchases from a CSV file", () => {
     expect((await listFuelImports(10, W)).find((b) => b.batchId === batchId)).toMatchObject({ rows: 0, removed: true });
     expect(await prisma.auditEvent.count({ where: { workspaceId: W, action: "fuel_csv_removed", entityId: batchId } })).toBe(1);
     expect(await removeFuelImport(batchId, NOW, W)).toEqual({ ok: false, error: "Nothing of that import is left on the desk." });
+  });
+});
+
+/** Fuel review 1.2: a re-import takes what the purchase settled at, a reversal after a final statement is still taken (and paid back), and a filed quarter is said before importing. */
+describe.skipIf(!run)("a fuel file loaded again", () => {
+  const R = "fimp-r";
+  let truck = "";
+  let driverId = "";
+  const HEAD = "Transaction ID,Date,Unit,Merchant,State,Product,Gallons,PPU,Net Amount,Status";
+  const at = (n: number) => dayAgo(n);
+  const kept = (externalId: string) => prisma.fuelTransaction.findFirstOrThrow({ where: { workspaceId: R, provider: "csv", externalId } });
+  const wipeR = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: R } });
+    await prisma.settlement.deleteMany({ where: { workspaceId: R } });
+    await prisma.workspace.deleteMany({ where: { id: R } });
+  };
+
+  beforeAll(async () => {
+    await wipeR();
+    await prisma.workspace.create({ data: { id: R, name: "FIMP again", plan: "enterprise" } });
+    truck = (await prisma.vehicle.create({ data: { workspaceId: R, name: "Unit 9", type: "dry_van" } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: R, name: "Again Driver", payArrangement: "contractor", assignedVehicleId: truck } })).id;
+  });
+  afterAll(wipeR);
+
+  test("a hold that settled takes the settled figures", async () => {
+    const first = await commitFuelImport([HEAD, `P-1,${at(2)},Unit 9,Pilot,TX,Diesel,100,4.00,400.00,Pending`].join("\n"), null, "hold.csv", NOW, R);
+    expect(first).toMatchObject({ ok: true, created: 1 });
+    expect(Number((await kept("txn:P-1")).amount)).toBe(400);
+    // The preview says the file moves one kept purchase on, so the button can take it with nothing new to import.
+    expect(await previewFuelImport([HEAD, `P-1,${at(2)},Unit 9,Pilot,TX,Diesel,103.21,3.9955,412.37,Posted`].join("\n"), null, NOW, R)).toMatchObject({ ready: 0, moves: 1 });
+    const second = await commitFuelImport([HEAD, `P-1,${at(2)},Unit 9,Pilot,TX,Diesel,103.21,3.9955,412.37,Posted`].join("\n"), null, "posted.csv", NOW, R);
+    expect(second).toMatchObject({ ok: true, created: 0, updated: 1 });
+    const row = await kept("txn:P-1");
+    expect(row.status).toBe("settled");
+    expect(Number(row.amount)).toBe(412.37);
+    expect(Number(row.gallons)).toBe(103.21);
+    expect(Number(row.pricePerGallon)).toBe(3.9955);
+  });
+
+  test("a reversal of a purchase on a final statement is taken, keeps its money, and is owed back", async () => {
+    await commitFuelImport([HEAD, `P-2,${at(3)},Unit 9,Love's,TX,Diesel,80,3.80,304.00,Posted`].join("\n"), null, "p2.csv", NOW, R);
+    const st = await prisma.settlement.create({ data: { workspaceId: R, driverId, number: "ST-R-1", status: "final", periodStart: new Date(`${at(10)}T00:00:00Z`), periodEnd: new Date(`${at(0)}T00:00:00Z`), total: 100, finalizedAt: NOW } });
+    await prisma.fuelTransaction.update({ where: { id: (await kept("txn:P-2")).id }, data: { settlementId: st.id } });
+    const r = await commitFuelImport([HEAD, `P-2,${at(3)},Unit 9,Love's,TX,Diesel,80,3.80,999.00,Reversed`].join("\n"), null, "rev.csv", NOW, R);
+    expect(r).toMatchObject({ ok: true, updated: 1 });
+    const row = await kept("txn:P-2");
+    expect(row.status).toBe("void");
+    expect(Number(row.amount)).toBe(304);
+    const owed = await fuelRefundsOwed(prisma, R, [driverId]);
+    expect(owed.get(driverId)!.map((f) => f.amount)).toEqual([304]);
+  });
+
+  test("a purchase in a filed quarter is said in the preview", async () => {
+    await prisma.iftaReturn.create({ data: { workspaceId: R, quarter: "2026-Q3", filedAt: NOW, filedBy: "test", dueDate: "2026-10-31", rateState: "final", miles: 0, gallons: 0, taxPaidGallons: 0, bulkGallons: 0, tax: 0, surcharge: 0, total: 0, trucks: 0 } });
+    const p = await previewFuelImport([HEAD, `L-1,2026-08-15,Unit 9,Pilot,TX,Diesel,50,3.80,190.00,Posted`, `L-2,${at(1)},Unit 9,Pilot,TX,Diesel,50,3.80,190.00,Posted`].join("\n"), null, NOW, R);
+    expect(p).toMatchObject({ ok: true, ready: 2, filed: { count: 1, quarters: ["2026-Q3"] } });
+  });
+});
+
+/** Fuel review 1.3: one fill read from the card and imported from a file is kept once, whichever comes first. */
+describe.skipIf(!run)("a fill from the card and from a file", () => {
+  const C = "fimp-c";
+  let truck = "";
+  const HEAD = "Transaction ID,Date,Time,Unit,Merchant,State,Product,Gallons,PPU,Net Amount,Status";
+  const wipeC = async () => {
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: C } });
+    await prisma.workspace.deleteMany({ where: { id: C } });
+  };
+  const card = (id: string, on: string, gallons: number, amount: number) => ({ id, on, gallons, amount, location: "Pilot, Dallas, TX", state: "TX", product: "road_diesel" as const, status: "settled" as const, purchasedAt: `${on}T23:40:00Z` });
+
+  beforeAll(async () => {
+    await wipeC();
+    await prisma.workspace.create({ data: { id: C, name: "FIMP card", plan: "enterprise" } });
+    truck = (await prisma.vehicle.create({ data: { workspaceId: C, name: "Unit 11", type: "dry_van" } })).id;
+  });
+  afterAll(wipeC);
+
+  test("card first: the file's copy is left out and listed, unless kept", async () => {
+    await storePurchases("wex", [card("wex-1", dayAgo(4), 120, 432)], { workspaceId: C, vehicleId: truck });
+    // The file has the pump time, hours from the card's posting time, and its own id.
+    const file = [HEAD, `F-1,${dayAgo(4)},08:15,Unit 11,Pilot,TX,Diesel,120.2,3.80,432.40,Posted`, `F-2,${dayAgo(4)},12:00,Unit 11,Pilot,TX,Diesel,60,3.80,228.00,Posted`].join("\n");
+    const p = await previewFuelImport(file, null, NOW, C);
+    expect(p).toMatchObject({ ok: true, ready: 1, onCard: { count: 1, providers: ["WEX"], lines: [2] } });
+    const r = await commitFuelImport(file, null, "f.csv", NOW, C);
+    expect(r).toMatchObject({ ok: true, created: 1, onCard: 1 });
+    expect(await prisma.fuelTransaction.count({ where: { workspaceId: C } })).toBe(2);
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: C, action: "fuel_csv_imported" } });
+    expect(audit.summary).toContain("1 already read from WEX (left out)");
+    // Kept on purpose: the file's copy goes in too.
+    const again = [HEAD, `F-3,${dayAgo(4)},08:15,Unit 11,Pilot,TX,Diesel,120,3.80,432.00,Posted`].join("\n");
+    expect(await commitFuelImport(again, null, "g.csv", NOW, C)).toMatchObject({ ok: false });
+    expect(await commitFuelImport(again, null, "g.csv", NOW, C, undefined, { keepCardMatches: true })).toMatchObject({ ok: true, created: 1, onCard: 0 });
+  });
+
+  test("file first: the card read does not keep it a second time", async () => {
+    await commitFuelImport([HEAD, `F-9,${dayAgo(2)},07:00,Unit 11,Love's,TX,Diesel,95.5,3.75,343.80,Posted`].join("\n"), null, "first.csv", NOW, C);
+    const before = await prisma.fuelTransaction.count({ where: { workspaceId: C } });
+    const tally = newTally();
+    expect(await storePurchases("wex", [card("wex-9", dayAgo(2), 95.5, 343.8), card("wex-10", dayAgo(2), 40, 150)], { workspaceId: C, vehicleId: truck }, tally)).toBe(1);
+    expect(tally.onFile).toBe(1);
+    expect(await prisma.fuelTransaction.count({ where: { workspaceId: C } })).toBe(before + 1);
+    // Read again: still left out, still one new purchase at most.
+    expect(await storePurchases("wex", [card("wex-9", dayAgo(2), 95.5, 343.8)], { workspaceId: C, vehicleId: truck })).toBe(0);
+    expect(await prisma.fuelTransaction.count({ where: { workspaceId: C, provider: "wex", externalId: "wex-9" } })).toBe(0);
   });
 });

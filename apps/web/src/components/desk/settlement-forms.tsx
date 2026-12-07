@@ -412,8 +412,10 @@ export function SettlementEditor({
   // The hours and adjustments typed are kept until the draft is saved, finalized or started over.
   const [form, setForm, kept] = useDraft<{ hours: typeof initialHours; rows: AdjustmentInput[]; fuel?: string[]; deductions?: DeductionChoices; percent?: PercentChoices }>(`settlement:${id}`, { hours: initialHours, fuel: initialFuel, deductions: initialDeductions, percent: initialPercent, rows: initialAdjustments.length > 0 ? initialAdjustments : [{ label: "", amount: "", type: "other" }] });
   const { hours, rows } = form;
-  // Only purchases that are still on offer count: one picked in a kept draft that has since gone to another statement is left out, as the server leaves it out.
-  const offered = new Set(fuelOptions.map((f) => f.id));
+  // Only purchases that are still on offer count: one picked in a kept draft that has since gone to another statement is left out, as the server leaves it out. So is one an open exception
+  // flag holds (Fuel review 1.4): it is shown, and comes off only once the flag is cleared on Fuel.
+  const offered = new Set(fuelOptions.filter((f) => !f.held).map((f) => f.id));
+  const heldFuel = fuelOptions.filter((f) => f.held).length;
   const pickedFuel = (form.fuel ?? initialFuel).filter((x) => offered.has(x));
   const setFuel = (ids: string[]) => setForm((f) => ({ ...f, fuel: ids }));
   const setHours = (u: React.SetStateAction<typeof initialHours>) => setForm((f) => ({ ...f, hours: typeof u === "function" ? u(f.hours) : u }));
@@ -492,7 +494,7 @@ export function SettlementEditor({
   const setChoices = (u: (c: DeductionChoices) => DeductionChoices) => setForm((f) => ({ ...f, deductions: u(f.deductions ?? initialDeductions) }));
   const ded = deductionLines(deductionOptions, choices, escrowHeldCents);
   const releasing = (choices.release?.amount ?? "").trim() !== "";
-  const st = computeStatement({ adjustmentLoads, percent, loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id)), deductions: [...ded.lines, ...interest.lines], notes: [missingRateText(interest.missing), ...notes, releasing ? releaseNote : null].filter((t): t is string => t != null), deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
+  const st = computeStatement({ adjustmentLoads, percent, loads, hours, adjustments: rows, fuel: fuelOptions.filter((f) => pickedFuel.includes(f.id) && !f.held), deductions: [...ded.lines, ...interest.lines], notes: [missingRateText(interest.missing), ...notes, releasing ? releaseNote : null].filter((t): t is string => t != null), deductionErrors: ded.errors, reimbursements, fuelRefunds, workerType });
   const errors: Record<string, string> = { ...(tried ? st.errors : {}), ...serverErrors };
   const unrecorded = loads.filter((l) => l.loadLegId && typedMiles(l.loadLegId, l.legMiles) != null).map((l) => l.loadNumber ?? "a leg");
   const held = [...st.blockers, ...(unrecorded.length > 0 ? [`Record the miles you typed for ${unrecorded.join(", ")}.`] : [])];
@@ -840,32 +842,49 @@ export function SettlementEditor({
                   {fuelOptions.map((f) => {
                     const on = pickedFuel.includes(f.id);
                     return (
-                      <tr key={f.id} aria-selected={on || undefined}>
+                      <tr key={f.id} aria-selected={on || undefined} className={f.held ? "dim" : undefined}>
                         <td>
-                          <input type="checkbox" checked={on} aria-label={`Deduct the ${f.location ?? "fuel"} purchase of ${f.on}`} onChange={(e) => setFuel(e.target.checked ? [...pickedFuel, f.id] : pickedFuel.filter((x) => x !== f.id))} />
+                          <input type="checkbox" checked={on} disabled={!!f.held} aria-label={f.canada ? `Held: the ${f.location ?? "fuel"} purchase of ${f.on} was bought in Canada` : f.held ? `Held: the ${f.location ?? "fuel"} purchase of ${f.on} has an open flag` : `Deduct the ${f.location ?? "fuel"} purchase of ${f.on}`} onChange={(e) => setFuel(e.target.checked ? [...pickedFuel, f.id] : pickedFuel.filter((x) => x !== f.id))} />
                         </td>
                         <td>{f.on}</td>
                         <td>
                           {f.location ?? "—"}
                           {f.note ? <span className="sub tone-warn">{f.note}</span> : null}
+                          {f.held ? (
+                            <span className="sub">
+                              <span className="t-st" data-tone="warn">
+                                Held: {f.held}
+                              </span>{" "}
+                              {f.canada ? (
+                                <>Not converted from litres and Canadian dollars: add it as an adjustment in US dollars if it comes off.</>
+                              ) : (
+                                <>
+                                  <Link href="/fuel?flagged=1">Clear it on Fuel</Link> to deduct it.
+                                </>
+                              )}
+                            </span>
+                          ) : null}
                         </td>
                         <td>{f.loadNumber ?? "—"}</td>
                         <td className="num">{f.gallons == null ? "—" : f.gallons.toLocaleString("en-US", { maximumFractionDigits: 1 })}</td>
-                        <td className="num">{usd(f.amount, 2)}</td>
+                        <td className="num">
+                          {usd(f.amount, 2)}
+                          {f.canada ? <span className="sub">as written</span> : null}
+                        </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
               <div className="dlg-row u-mt10">
-                <button type="button" className="tl-btn sm" onClick={() => setFuel(fuelOptions.map((f) => f.id))} disabled={pickedFuel.length === fuelOptions.length}>
+                <button type="button" className="tl-btn sm" onClick={() => setFuel(fuelOptions.filter((f) => !f.held).map((f) => f.id))} disabled={pickedFuel.length === offered.size}>
                   Deduct all
                 </button>
                 <button type="button" className="tl-btn sm" onClick={() => setFuel([])} disabled={pickedFuel.length === 0}>
                   Deduct none
                 </button>
                 <span className="tl-sub" style={{ marginLeft: "auto" }}>
-                  {pickedFuel.length} of {fuelOptions.length} picked · {usd(st.fuelTotal, 2)} comes off
+                  {pickedFuel.length} of {offered.size} picked{heldFuel > 0 ? ` · ${heldFuel} held by a flag` : ""} · {usd(st.fuelTotal, 2)} comes off
                 </span>
               </div>
             </section>

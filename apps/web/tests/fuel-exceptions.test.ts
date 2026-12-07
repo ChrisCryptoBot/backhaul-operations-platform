@@ -110,6 +110,37 @@ describe("fuel exception flags (Wave 5 step 3)", () => {
   it("a purchase can carry several flags, each its own, in one fixed order", () => {
     const a = R({ id: "m", vehicleId: null, state: null, gallons: 300, amount: 999 });
     expect(codes([a], "m")).toEqual(["charge_mismatch", "no_state", "no_truck"]);
-    expect([...FLAG_CODES]).toHaveLength(10);
+    expect([...FLAG_CODES]).toHaveLength(11);
+  });
+});
+
+describe("fuel bought in Canada (Fuel review 2.1)", () => {
+  it("is flagged on a live purchase, not on a declined or void one", () => {
+    const a = R({ id: "on", state: "ON", gallons: 400, amount: 660, pricePerGallon: 1.65, discountPerGallon: 0, discount: 0 });
+    const d = R({ id: "dec", state: "QC", status: "declined" });
+    const p = R({ id: "pend", vehicleId: "t2", state: "BC", status: "pending", gallons: 400, amount: 660, pricePerGallon: 1.65, discountPerGallon: 0, discount: 0 });
+    expect(codes([a, d, p], "on")).toEqual(["canada"]);
+    expect(codes([a, d, p], "dec")).toEqual([]);
+    expect(codes([a, d, p], "pend")).toEqual(["canada"]);
+  });
+
+  it("is not checked against a tank size or a US middle price, which read litres as gallons and CAD as USD", () => {
+    // 400 litres into a 200-gallon tank, at $1.65 a litre among US fills at $3.90: no over-tank, no price-low.
+    const us = [1, 2, 3, 4, 5].map((i) => R({ id: `us${i}`, vehicleId: `t${i + 10}`, day: `2026-11-0${i}`, at: null }));
+    const ca = R({ id: "sarnia", state: "ON", gallons: 400, amount: 660, pricePerGallon: 1.65, discountPerGallon: 0, discount: 0 });
+    expect(codes([...us, ca], "sarnia")).toEqual(["canada"]);
+  });
+
+  it("never joins the middle price US fills are measured against", () => {
+    // Five cheap Canadian prices would pull the diesel middle down and make a normal US fill look high.
+    const ca = [1, 2, 3, 4, 5].map((i) => R({ id: `ca${i}`, vehicleId: `t${i + 20}`, state: "ON", pricePerGallon: 1.65, gallons: 100, discountPerGallon: 0, discount: 0, amount: 165, day: `2026-11-0${i}`, at: null }));
+    const us = [1, 2, 3, 4, 5].map((i) => R({ id: `u${i}`, vehicleId: `t${i + 30}`, day: `2026-11-0${i}`, at: null }));
+    for (const r of us) expect(codes([...ca, ...us], r.id)).toEqual([]);
+  });
+
+  it("the unit-free rules still run on it", () => {
+    const a = R({ id: "x", state: "AB", gallons: 300, amount: 999, pricePerGallon: 1.65, discountPerGallon: 0, discount: 0 });
+    const b = R({ id: "y", state: "AB", gallons: 300, amount: 999, pricePerGallon: 1.65, discountPerGallon: 0, discount: 0, at: T0 + 60_000 });
+    expect(codes([a, b], "x")).toEqual(["canada", "duplicate", "charge_mismatch"]);
   });
 });

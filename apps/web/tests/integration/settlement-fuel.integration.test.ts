@@ -36,7 +36,11 @@ describe.skipIf(!run)("fuel deducted on driver statements", () => {
   let truckId = "";
   let otherTruckId = "";
   let loadId = "";
-  const P = (on: string, amount: number, id: string, over: Record<string, unknown> = {}) => ({ on, gallons: 100, amount, id, location: "Pilot, Dallas, TX", pricePerGallon: 4, discount: 25, discountPerGallon: 0.25, ...over });
+  // The gallons are what the charge buys at $4.00 less the $0.25 discount, so the figures add up: a purchase whose charge does not add up is held off pay by its flag (Fuel review 1.4).
+  const P = (on: string, amount: number, id: string, over: Record<string, unknown> = {}) => {
+    const gallons = Math.round((amount / 3.75) * 1000) / 1000;
+    return { on, gallons, amount, id, location: "Pilot, Dallas, TX", pricePerGallon: 4, discount: Math.round(gallons * 25) / 100, discountPerGallon: 0.25, ...over };
+  };
 
   beforeAll(async () => {
     await wipe();

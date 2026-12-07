@@ -8,7 +8,8 @@ import { termsLabel, TERMS_NOT_ON_FILE } from "../src/lib/invoicing";
 /** Invoices review (row 5) Phase 5, the pure parts. The server side is tests/integration/invoices-r5-phase5.integration.test.ts. */
 describe("Invoices review Phase 5", () => {
   test("factoring and accounting calls are held to the partner timeout, as payroll's are (finding 13)", () => {
-    expect([...TIMED_CAPABILITIES].sort()).toEqual(["accounting", "factoring", "payroll"]);
+    // Fuel review 3.2: a fuel card read is cut off too, so one hung account cannot hold a run of hundreds.
+    expect([...TIMED_CAPABILITIES].sort()).toEqual(["accounting", "factoring", "fuel_card", "payroll"]);
   });
 
   test("raceTimeout answers the fallback for a hung or throwing call, and the call's own answer otherwise", async () => {

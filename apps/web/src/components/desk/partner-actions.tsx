@@ -653,7 +653,8 @@ export function FuelImport({ loadId, current, onFill }: { loadId: string; curren
             return;
           }
           if (!typed) onFill(String(out.amount));
-          setState({ busy: false, bad: false, reason: null, note: typed ? `The card shows ${usd(out.amount, 2)} for ${out.purchases} ${out.purchases === 1 ? "purchase" : "purchases"}. Your number stays.` : `Filled from ${out.purchases} ${out.purchases === 1 ? "purchase" : "purchases"} on the card.` });
+          const canada = out.canada > 0 ? ` ${out.canada} bought in Canada ${out.canada === 1 ? "is" : "are"} left out: not converted from litres and Canadian dollars.` : "";
+          setState({ busy: false, bad: false, reason: null, note: (typed ? `The card shows ${usd(out.amount, 2)} for ${out.purchases} ${out.purchases === 1 ? "purchase" : "purchases"}. Your number stays.` : `Filled from ${out.purchases} ${out.purchases === 1 ? "purchase" : "purchases"} on the card.`) + canada });
         }}>
         {state.busy ? "Reading the card…" : "Import from fuel card"}
       </button>

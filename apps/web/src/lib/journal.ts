@@ -107,7 +107,8 @@ export function statementPostings(s: Pick<JSettlement, "number" | "total" | "row
 
 /** What paid an advance out: the fuel card owes for one given on the card; a shortfall carried forward is owed against what the statement left in Accounts Payable (no money moved); every other way is cash. */
 export const advanceCreditKey = (method: string) => (method === "fuel_card" ? "fuel_card_payable" : method === CARRIED_METHOD ? "accounts_payable" : "cash");
-export type JFuel = { id: string; postedAt: Date; amount: number; location: string | null };
+/** `canada`: bought in a province, so its amount is Canadian dollars as written: never booked, listed in the notes to enter by hand (Fuel review 2.1). */
+export type JFuel = { id: string; postedAt: Date; amount: number; location: string | null; canada?: true };
 /** A customer credit (cents) with its refunds; what was spent on invoices is booked from those invoices' credit_balance payments. */
 export type JCredit = { id: string; customer: string; receivedAt: Date; amount: number; status: string; refunds: Array<{ id: string; amount: number; at: Date }> };
 
@@ -273,7 +274,17 @@ export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettle
     for (const r of c.refunds) push(entry(`credit_refund:${r.id}`, day(r.at), "credit_refund", c.customer, `Credit refunded to ${c.customer}`, [["customer_credits", r.amount], ["cash", -r.amount]]));
   }
 
-  for (const t of input.fuel) push(entry(`fuel:${t.id}`, day(t.postedAt), "fuel", t.location ?? "Fuel card", `Fuel card${t.location ? `, ${t.location}` : ""}`, [["fuel", t.amount], ["fuel_card_payable", -t.amount]]));
+  const canada: string[] = [];
+  for (const t of input.fuel) {
+    if (t.canada) {
+      const d = day(t.postedAt);
+      if (inRange(d)) canada.push(`${d}${t.location ? ` ${t.location}` : ""} ${(t.amount / 100).toFixed(2)}`);
+      continue;
+    }
+    push(entry(`fuel:${t.id}`, day(t.postedAt), "fuel", t.location ?? "Fuel card", `Fuel card${t.location ? `, ${t.location}` : ""}`, [["fuel", t.amount], ["fuel_card_payable", -t.amount]]));
+  }
+  if (canada.length > 0)
+    notes.push(`${canada.length} fuel card ${canada.length === 1 ? "purchase" : "purchases"} bought in Canada ${canada.length === 1 ? "was" : "were"} left out: litres and Canadian dollars are not converted. Enter ${canada.length === 1 ? "it" : "them"} by hand in US dollars (${canada.slice(0, 5).join("; ")}${canada.length > 5 ? "; ..." : ""}, as written).`);
 
   const entries = all.filter((e) => inRange(e.day)).sort((a, b) => (a.day === b.day ? a.id.localeCompare(b.id) : a.day < b.day ? -1 : 1));
   const keys = [...new Set(entries.flatMap((e) => e.lines.map((l) => l.key)))];

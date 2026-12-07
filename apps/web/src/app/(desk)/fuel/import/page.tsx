@@ -11,7 +11,8 @@ export const metadata = { title: "Import fuel purchases · TrueLane" };
 
 /** Fuel purchases from a CSV, for a fleet or a card the desk does not read by API (docs/MONEY_PLAN.md, Wave 5 step 2). Read exactly like a card company's purchases, kept once, removable as a file. */
 export default async function ImportFuelPage() {
-  await requirePage("read");
+  // For someone with figures, like the Fuel screen (Fuel review Q2).
+  await requirePage("figures");
   const recent = await listFuelImports(10);
   return (
     <>

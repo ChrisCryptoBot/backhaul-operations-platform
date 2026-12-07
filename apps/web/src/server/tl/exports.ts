@@ -20,7 +20,7 @@ import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 import { FLAG_LABEL } from "@/lib/fuel-exceptions";
 import { PRODUCT_LABEL, STATUS_LABEL } from "@/lib/fuel-normalize";
-import { listFuel } from "@/server/partners/fuel-store";
+import { fuelExportRows } from "@/server/partners/fuel-store";
 import { iftaReturnDetail } from "@/server/partners/ifta-return";
 import { providerName } from "@/server/partners/call";
 import { factoringLabel } from "@/server/partners/factoring";
@@ -368,21 +368,16 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
   }
 
   if (kind === "fuel") {
-    // The Fuel screen's own period, every purchase in it, a page at a time.
+    // The Fuel screen's own period, terminals in view and tab (Flagged lists only purchases with an open flag), in one pass (Fuel review 3.1).
     const days = Math.min(Math.max(1, parseInt(first(query.days) ?? "30", 10) || 30), 366);
-    const rows: Awaited<ReturnType<typeof listFuel>>["rows"] = [];
-    // The Fuel screen's own scope: the terminals in view.
-    const terminal = await currentTerminal();
-    for (let page = 1; ; page++) {
-      const got = await listFuel({ days, page, terminal }, now);
-      rows.push(...got.rows);
-      if (rows.length >= cap || rows.length >= got.total) break;
-    }
+    const flagged = first(query.flagged) === "1";
+    const { rows, cut } = await fuelExportRows({ days, terminal: await currentTerminal(), flagged }, cap, now);
+    const part = `fuel-${days}d${flagged ? "-flagged" : ""}`;
     return {
-      filename: name(`fuel-${days}d`),
+      filename: cut ? name(`${part}-first-${cap}`) : name(part),
       csv: toCsv(
         ["Date", "Truck", "Where", "State", "Product", "Status", "Card company", "Gallons", "Price a gallon", "Discount a gallon", "Discount", "Charged", "Load", "Driver statement", "Open flags"],
-        rows.slice(0, cap).map((r): CsvCell[] => [ymdIn(r.postedAt, "UTC"), r.truck, r.location, r.state, PRODUCT_LABEL[r.product], STATUS_LABEL[r.status], r.providerName, r.gallons, r.pricePerGallon, r.discountPerGallon, r.discount, r.amount, r.loadNumber, r.statementNumber, r.flags.open.map((f) => FLAG_LABEL[f.code]).join("; ")])
+        rows.map((r): CsvCell[] => [ymdIn(r.postedAt, "UTC"), r.truck, r.location, r.state, PRODUCT_LABEL[r.product], STATUS_LABEL[r.status], r.providerName, r.gallons, r.pricePerGallon, r.discountPerGallon, r.discount, r.amount, r.loadNumber, r.statementNumber, r.flags.open.map((f) => FLAG_LABEL[f.code]).join("; ")])
       )
     };
   }

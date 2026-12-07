@@ -99,7 +99,7 @@ import { addRegion, archiveRegion, renameRegion, setMemberScope, setTerminalRegi
 import { sendTestEvent, type TestEventResult } from "@/server/partners/test-event";
 import { shareLoadLocation, type ShareResult } from "@/server/partners/tracking";
 import { syncFuelCards, type FuelSync } from "@/server/partners/fuel-store";
-import { clearFuelFlag, reopenFuelFlag, type FlagReviewResult } from "@/server/partners/fuel-flags";
+import { clearFuelFlag, clearFuelFlags, reopenFuelFlag, type FlagReviewResult, type FlagsReviewResult } from "@/server/partners/fuel-flags";
 import { commitFuelImport, previewFuelImport, removeFuelImport, type FuelImportMap, type FuelImportPreview, type FuelImportResult, type RemoveFuelImportResult } from "@/server/partners/fuel-import";
 import { calculateIfta, type IftaResult } from "@/server/partners/ifta";
 import { syncIftaMileage, type IftaMileageSync } from "@/server/partners/ifta-mileage";
@@ -2272,18 +2272,20 @@ export async function previewFuelImportAction(text: string, mapping: FuelImportM
 }
 
 /** Imports the fuel purchases in a CSV that pass, as one batch with one entry in the audit log. */
-export async function commitFuelImportAction(text: string, mapping: FuelImportMap | null, fileName: string): Promise<FuelImportResult> {
+export async function commitFuelImportAction(text: string, mapping: FuelImportMap | null, fileName: string, keepCardMatches?: boolean): Promise<FuelImportResult> {
   await requireCan("dispatch", "bill");
   if (typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
-  const out = await commitFuelImport(text, mapping && typeof mapping === "object" ? mapping : null, typeof fileName === "string" ? fileName : "");
+  // Rows a card company already gave the desk are left out unless the person ticked "Import them anyway" (Fuel review 1.3).
+  const out = await commitFuelImport(text, mapping && typeof mapping === "object" ? mapping : null, typeof fileName === "string" ? fileName : "", undefined, undefined, undefined, { keepCardMatches: keepCardMatches === true });
   if (out.ok) revalidatePath("/fuel", "layout");
   return out;
 }
 
 /** Takes a whole fuel file import away again; refused while a purchase from it is on a driver statement. */
-export async function removeFuelImportAction(batchId: string): Promise<RemoveFuelImportResult> {
+export async function removeFuelImportAction(batchId: string, reason: string): Promise<RemoveFuelImportResult> {
   await requireCan("dispatch", "bill");
-  const out = await removeFuelImport(typeof batchId === "string" ? batchId : "");
+  // A reason is required (Fuel review 4.2): a missing one is an empty one, refused.
+  const out = await removeFuelImport(typeof batchId === "string" ? batchId : "", undefined, undefined, undefined, typeof reason === "string" ? reason : "");
   if (out.ok) revalidatePath("/fuel", "layout");
   return out;
 }
@@ -2292,6 +2294,14 @@ export async function removeFuelImportAction(batchId: string): Promise<RemoveFue
 export async function clearFuelFlagAction(id: string, code: string, note: string): Promise<FlagReviewResult> {
   await requireCan("dispatch", "bill");
   const out = await clearFuelFlag(String(id), String(code), typeof note === "string" ? note : "");
+  if (out.ok) revalidatePath("/fuel");
+  return out;
+}
+
+/** Clears one flag on the ticked purchases of a Flagged page with one reason (Fuel review 4.1): only flags that may be cleared together, inside the person's terminals, all or nothing. */
+export async function clearFuelFlagsAction(ids: string[], code: string, note: string): Promise<FlagsReviewResult> {
+  await requireCan("dispatch", "bill");
+  const out = await clearFuelFlags(Array.isArray(ids) ? ids.map(String) : [], String(code), typeof note === "string" ? note : "");
   if (out.ok) revalidatePath("/fuel");
   return out;
 }

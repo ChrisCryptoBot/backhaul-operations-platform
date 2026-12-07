@@ -159,3 +159,17 @@ describe("the journal", () => {
     ]);
   });
 });
+
+describe("the journal: fuel bought in Canada (Fuel review 2.1)", () => {
+  it("is never booked as US dollars: it is named in the notes to enter by hand, within the dates asked for", () => {
+    const fuel = [
+      { id: "us", postedAt: at("2026-11-04T18:00:00Z"), amount: 30000, location: "Love's, Amarillo" },
+      { id: "ca", postedAt: at("2026-11-05T18:00:00Z"), amount: 66000, location: "Petro-Canada, Sarnia, ON", canada: true as const },
+      { id: "ca-old", postedAt: at("2026-09-05T18:00:00Z"), amount: 1000, location: "Esso, Ottawa, ON", canada: true as const }
+    ];
+    const out = buildJournal({ invoices: [], settlements: [], fuel }, { zone: ZONE, from: "2026-11-01", to: "2026-11-30" });
+    expect(out.problems).toEqual([]);
+    expect(out.entries.map((e) => e.id)).toEqual(["fuel:us"]);
+    expect(out.notes).toEqual(["1 fuel card purchase bought in Canada was left out: litres and Canadian dollars are not converted. Enter it by hand in US dollars (2026-11-05 Petro-Canada, Sarnia, ON 660.00, as written)."]);
+  });
+});

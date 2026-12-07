@@ -45,7 +45,13 @@ export function FuelSyncButton({ days, reason }: { days: number; reason: string 
         onClick={() =>
           ask(async () => {
             const out = await syncFuelCardsAction(days);
-            return out.ok ? { ok: true, text: out.fresh > 0 ? `${out.fresh} new ${out.fresh === 1 ? "purchase" : "purchases"} read from ${out.trucks} ${out.trucks === 1 ? "truck" : "trucks"}.` : `Nothing new for ${out.trucks} ${out.trucks === 1 ? "truck" : "trucks"}.` } : { ok: false, error: out.error };
+            const trucks = `${out.ok ? out.trucks : 0} ${out.ok && out.trucks === 1 ? "truck" : "trucks"}${out.ok && out.only ? ` (${out.only} only)` : ""}`;
+            const onFile = out.ok && out.onFile > 0 ? ` ${out.onFile} already imported from a file, left out.` : "";
+            const moved = out.ok && out.moved > 0 ? ` ${out.moved} kept ${out.moved === 1 ? "purchase" : "purchases"} moved on (named in the audit log).` : "";
+            // A shared card account's purchases for a unit no truck on it is named are left out and named (Fuel review 3.2); an account not reached is listed in Partner Issues.
+            const units = out.ok && out.unmatched.purchases > 0 ? ` ${out.unmatched.purchases} for ${out.unmatched.units.length === 1 ? "a unit" : "units"} not on the desk left out (${out.unmatched.units.slice(0, 3).join(", ")}${out.unmatched.units.length > 3 ? "…" : ""}): name the truck as the card company does.` : "";
+            const missed = out.ok && out.unreached.length > 0 ? ` Not reached: ${out.unreached.slice(0, 2).join(", ")}${out.unreached.length > 2 ? ` and ${out.unreached.length - 2} more` : ""} (see Partner issues).` : "";
+            return out.ok ? { ok: true, text: (out.fresh > 0 ? `${out.fresh} new ${out.fresh === 1 ? "purchase" : "purchases"} read from ${trucks}.` : `Nothing new for ${trucks}.`) + onFile + moved + units + missed } : { ok: false, error: out.error };
           })
         }>
         {pending ? "Reading…" : "Read card purchases"}

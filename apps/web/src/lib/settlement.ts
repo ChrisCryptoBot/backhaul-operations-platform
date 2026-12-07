@@ -73,7 +73,9 @@ export type StatementLine = {
 };
 
 /** `note`: on a draft only, why a person should look before taking it off (settlements plan 5.6: another driver also had the truck when it was bought). */
-export type FuelLine = { id: string; on: string; location: string | null; gallons: number | null; pricePerGallon: number | null; discount: number | null; amount: number; loadNumber: string | null; note?: string };
+/** `held`: the purchase's open exception flags by name. A held purchase is shown on a draft and never comes off pay until a person clears its flags on Fuel (Fuel review 1.4, Q4). */
+/** `held`: why it cannot come off pay now (Fuel review 1.4). `canada`: bought in a province, so it never comes off by itself, flag cleared or not (Fuel review 2.1). */
+export type FuelLine = { id: string; on: string; location: string | null; gallons: number | null; pricePerGallon: number | null; discount: number | null; amount: number; loadNumber: string | null; note?: string; held?: string; canada?: true };
 
 /** `type` and `loadId` (settlements plan 4.1): what it is for, and the load it belongs to. Left out on one typed before there were types. */
 export type AdjustmentInput = { label: string; amount: string; type?: string; loadId?: string };

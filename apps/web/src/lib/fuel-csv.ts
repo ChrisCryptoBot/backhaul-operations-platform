@@ -1,7 +1,8 @@
 import { toCsv } from "./csv";
-import { placeParts, productOf, stateCode, statusOf, type FuelProduct, type FuelStatus } from "./fuel-normalize";
+import { isCanadian, placeParts, productOf, stateCode, statusOf, type FuelProduct, type FuelStatus } from "./fuel-normalize";
 import { IMPORT_MAX_PROBLEMS, IMPORT_MAX_ROWS, type ProblemRow } from "./import-csv";
-import { matchHeader, readDateTime, readDay, readMoney, readWhole } from "./load-import";
+import { matchHeader, readDateTime, readDay } from "./load-import";
+import { readDecimal } from "./numbers";
 
 /**
  * Loading fuel purchases from a CSV file, for a fleet or a card with no API the desk reads (Wave 5 step 2). A card company's transaction export, or a fleet's own fuel log: one row per purchase.
@@ -118,6 +119,12 @@ export type FuelCheckContext = {
   /** The fleet's time zone, for a date with a time and no offset. */
   zone: string;
   nowMs: number;
+  /**
+   * For a person limited to some terminals (Fuel review 1.1): the lower-case names and card accounts of the desk's trucks OUTSIDE their terminals, and that every row must find one of their
+   * trucks. Such a row is a problem row, not a purchase: they could neither see nor take away what it would create. Left out for someone not limited.
+   */
+  elsewhere?: { names: ReadonlySet<string>; cards: ReadonlySet<string> };
+  needTruck?: boolean;
 };
 
 export type FuelCheck = {
@@ -127,12 +134,31 @@ export type FuelCheck = {
   problemCount: number;
   /** Already imported, or twice in this file: left out, counted apart from the mistakes. Each `existing` one is listed so a status the source has moved can be taken. */
   duplicates: number;
-  again: Array<{ externalId: string; status: FuelStatus }>;
+  /** The row as the file has it now, so a purchase that settled since takes the settled figures (Fuel review 1.2). */
+  again: Array<{ externalId: string; status: FuelStatus; draft: FuelDraft }>;
   tooMany: boolean;
   /** Kept, but worth a look: no truck found, no state read, product not said. Step 3's flags pick these up. */
   warnings: { noTruck: number; noState: number; noProduct: number };
-  summary: { purchases: number; gallons: Partial<Record<FuelProduct, number>>; charged: number; notCounted: number; states: number; first: string | null; last: string | null };
+  /** `canada`: settled rows bought in a province, counted apart and never in the totals beside it (Fuel review 2.1); `charged` as written, not converted. */
+  summary: { purchases: number; gallons: Partial<Record<FuelProduct, number>>; charged: number; notCounted: number; states: number; first: string | null; last: string | null; canada: { purchases: number; charged: number } };
 };
+
+/**
+ * A number in a fuel file, read strictly (Fuel review 1.5): a "$" and thousands commas are dropped, and `places` caps the decimals. A negative, written "-12.00" or as an accounting "(12.00)",
+ * is read as negative so the caller can say so. "3.8-0", "1e3", "0x10" and "12 gal" are not numbers (the old reader took "3.8-0" as 3.80).
+ */
+export function readFuelNumber(raw: string, places?: number): number | null | "bad" {
+  const t = raw.trim();
+  if (t === "") return null;
+  const paren = /^\((.*)\)$/.exec(t);
+  const inner = paren ? paren[1]!.trim() : t;
+  const minus = !paren && inner.startsWith("-");
+  const body = minus ? inner.slice(1).trim() : inner;
+  const v = readDecimal(body);
+  if (v == null || !Number.isFinite(v)) return "bad";
+  if (places != null && (body.split(".")[1] ?? "").length > places) return "bad";
+  return paren || minus ? -v : v;
+}
 
 const cell = (row: string[], at: number | null) => (at == null ? "" : (row[at] ?? "").trim());
 const YES = /^(y|yes|true|t|1|x)$/i;
@@ -168,12 +194,13 @@ export function checkFuelRows(table: string[][], map: FuelMap, ctx: FuelCheckCon
     again: [],
     tooMany: body.length > IMPORT_MAX_ROWS + 1000,
     warnings: { noTruck: 0, noState: 0, noProduct: 0 },
-    summary: { purchases: 0, gallons: {}, charged: 0, notCounted: 0, states: 0, first: null, last: null }
+    summary: { purchases: 0, gallons: {}, charged: 0, notCounted: 0, states: 0, first: null, last: null, canada: { purchases: 0, charged: 0 } }
   };
   if (out.tooMany) return out;
   const seen = new Set<string>();
   const states = new Set<string>();
   let chargedCents = 0;
+  let canadaCents = 0;
   const gallonsMilli: Partial<Record<FuelProduct, number>> = {};
 
   body.forEach((row, i) => {
@@ -214,7 +241,8 @@ export function checkFuelRows(table: string[][], map: FuelMap, ctx: FuelCheckCon
 
     const num = (k: FuelFieldKey, label: string, max: number, places: number): number | null => {
       const raw = get(k);
-      const v = k === "gallons" ? readWhole(raw) : readMoney(raw);
+      // Money and prices to 4 places at most, as before; gallons as the pump gives them (kept to 3).
+      const v = readFuelNumber(raw, k === "gallons" ? undefined : 4);
       if (v === null) return null;
       if (v === "bad") {
         fail(`${label} is not a number.`);
@@ -272,22 +300,37 @@ export function checkFuelRows(table: string[][], map: FuelMap, ctx: FuelCheckCon
     const externalId = txn
       ? `txn:${txn.slice(0, 100)}`
       : `row:${[squash(get("truck")) || squash(get("card")), on, purchasedAt ? purchasedAt.toISOString().slice(11, 16) : "", keyNum(gallons, 3), keyNum(amount, 2), state ?? "", product].join("|")}`.slice(0, 200);
+    const location = [merchant, city && !merchant.includes(city) ? city : null, state && !fromLine.state ? state : null].filter(Boolean).join(", ") || null;
+    const draft: FuelDraft = { externalId, on: on!, purchasedAt, truckId, location, state, city: city || null, product, status, taxPaid, gallons, pricePerGallon, discountPerGallon, discount, amount: amount! };
     if (seen.has(externalId) || ctx.existing.has(externalId)) {
       out.duplicates += 1;
-      if (!seen.has(externalId)) out.again.push({ externalId, status });
+      if (!seen.has(externalId)) out.again.push({ externalId, status, draft });
       seen.add(externalId);
       return;
     }
     seen.add(externalId);
 
+    if (!truckId && (ctx.elsewhere || ctx.needTruck)) {
+      const truck = get("truck");
+      const card = get("card");
+      const outside = ctx.elsewhere != null && ((truck !== "" && ctx.elsewhere.names.has(squash(truck))) || (card !== "" && ctx.elsewhere.cards.has(squash(card))));
+      if (outside || ctx.needTruck) {
+        out.problemCount += 1;
+        const why = outside ? `${truck ? `Truck ${truck}` : `Card ${card}`} is not in your terminals.` : "No truck in your terminals matches this row (by name or card account). Someone who covers every terminal can import it.";
+        if (out.problems.length < IMPORT_MAX_PROBLEMS) out.problems.push({ line, errors: [why], cells: row });
+        return;
+      }
+    }
     if (!truckId) out.warnings.noTruck += 1;
     if (!state) out.warnings.noState += 1;
     if (product === "unknown") out.warnings.noProduct += 1;
 
-    const location = [merchant, city && !merchant.includes(city) ? city : null, state && !fromLine.state ? state : null].filter(Boolean).join(", ") || null;
-    out.good.push({ line, item: { externalId, on: on!, purchasedAt, truckId, location, state, city: city || null, product, status, taxPaid, gallons, pricePerGallon, discountPerGallon, discount, amount: amount! } });
+    out.good.push({ line, item: draft });
 
-    if (status === "settled") {
+    if (status === "settled" && isCanadian(state)) {
+      out.summary.canada.purchases += 1;
+      canadaCents += Math.round(amount! * 100);
+    } else if (status === "settled") {
       out.summary.purchases += 1;
       chargedCents += Math.round(amount! * 100);
       if (gallons != null) gallonsMilli[product] = (gallonsMilli[product] ?? 0) + Math.round(gallons * 1000);
@@ -298,6 +341,7 @@ export function checkFuelRows(table: string[][], map: FuelMap, ctx: FuelCheckCon
   });
 
   out.summary.charged = chargedCents / 100;
+  out.summary.canada.charged = canadaCents / 100;
   out.summary.states = states.size;
   for (const [p, v] of Object.entries(gallonsMilli)) out.summary.gallons[p as FuelProduct] = v / 1000;
   return out;

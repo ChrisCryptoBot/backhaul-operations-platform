@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoFuelMap, checkFuelRows, cleanFuelMap, fuelImportTemplate, missingFuelFields, type FuelCheckContext } from "@/lib/fuel-csv";
+import { autoFuelMap, checkFuelRows, cleanFuelMap, fuelImportTemplate, missingFuelFields, readFuelNumber, type FuelCheckContext } from "@/lib/fuel-csv";
 import { parseCsv } from "@/lib/import-csv";
 
 const NOW = Date.parse("2026-11-12T18:00:00Z");
@@ -65,7 +65,9 @@ describe("fuel CSV import: reading a file (Wave 5 step 2)", () => {
     expect(first.duplicates).toBe(1);
     const again = run(csv, { existing: new Set(["txn:T-1"]) });
     expect(again.good.map((g) => g.item.externalId)).toEqual(["txn:T-2"]);
-    expect(again.again).toEqual([{ externalId: "txn:T-1", status: "pending" }]);
+    // Each carries the row as the file has it now, so a purchase that settled takes the settled figures (Fuel review 1.2).
+    expect(again.again).toMatchObject([{ externalId: "txn:T-1", status: "pending", draft: { externalId: "txn:T-1", status: "pending" } }]);
+    expect(again.again).toHaveLength(1);
 
     const noId = ["Date,Truck,State,Product,Gallons,Charged", "2026-11-03,Unit 101,TX,Diesel,100,365", "2026-11-03,UNIT 101,tx,diesel,100.000,365.00", "2026-11-03,Unit 101,TX,Diesel,100,366"].join("\n");
     const rows = run(noId);
@@ -110,5 +112,61 @@ describe("fuel CSV import: reading a file (Wave 5 step 2)", () => {
       ["2026-11-04", "2026-11-05T01:15:00.000Z"],
       ["2026-11-05", "2026-11-05T10:00:00.000Z"]
     ]);
+  });
+});
+
+describe("fuel CSV import: a person limited to some terminals (Fuel review 1.1)", () => {
+  const FILE = ["Date,Unit,Card,State,Gallons,Amount", "2026-11-10,Unit 101,,TX,50,190", "2026-11-10,Unit 202,,TX,50,190", "2026-11-10,,HOU-7,TX,50,190", "2026-11-10,,,TX,50,190", "2026-11-10,Unit 999,,TX,50,190"].join("\n");
+
+  it("makes another terminal's truck, and a row with no truck of theirs, a problem", () => {
+    const out = run(FILE, { elsewhere: { names: new Set(["unit 202"]), cards: new Set(["hou-7"]) }, needTruck: true });
+    expect(out.good.map((g) => g.item.truckId)).toEqual(["t101"]);
+    expect(out.problems.map((p) => [p.line, p.errors[0]])).toEqual([
+      [3, "Truck Unit 202 is not in your terminals."],
+      [4, "Card HOU-7 is not in your terminals."],
+      [5, "No truck in your terminals matches this row (by name or card account). Someone who covers every terminal can import it."],
+      [6, "No truck in your terminals matches this row (by name or card account). Someone who covers every terminal can import it."]
+    ]);
+    expect(out.warnings.noTruck).toBe(0);
+  });
+
+  it("leaves someone not limited as before: a row with no truck is kept and counted", () => {
+    const out = run(FILE);
+    expect(out.good).toHaveLength(5);
+    expect(out.warnings.noTruck).toBe(4);
+  });
+});
+
+describe("fuel CSV import: numbers read strictly (Fuel review 1.5)", () => {
+  it("takes a dollar sign and thousands commas, and refuses what is not a number", () => {
+    expect(readFuelNumber("$1,234.50", 4)).toBe(1234.5);
+    expect(readFuelNumber("3.8999", 4)).toBe(3.8999);
+    expect(readFuelNumber("112.4321")).toBe(112.4321);
+    for (const bad of ["3.8-0", "1e3", "0x10", "12 gal", "Infinity", "1.2.3", "$-12"]) expect(readFuelNumber(bad, 4), bad).toBe("bad");
+    // More than 4 places on money or a price is a typo, as before; gallons are not capped.
+    expect(readFuelNumber("3.89991", 4)).toBe("bad");
+    expect(readFuelNumber("", 4)).toBeNull();
+  });
+
+  it("reads a negative, either way it is written, so the row can say it is negative", () => {
+    expect(readFuelNumber("(12.00)", 4)).toBe(-12);
+    expect(readFuelNumber("-12.00", 4)).toBe(-12);
+    expect(readFuelNumber("($1,200.00)", 4)).toBe(-1200);
+  });
+
+  it("makes the review file's bad price a problem row instead of $3.80", () => {
+    const out = run(["Date,Unit,State,Gallons,PPU,Amount", "2026-11-10,Unit 101,TX,105,3.8-0,378.00", "2026-11-10,Unit 101,TX,abc,3.80,400.00", "2026-11-10,Unit 101,TX,50,3.80,(190.00)"].join("\n"));
+    expect(out.good).toHaveLength(0);
+    expect(out.problems.map((p) => p.errors)).toEqual([["Price a gallon is not a number."], ["Gallons is not a number."], ["Charged is negative. A reversed purchase is its own row with the status Reversed, not a negative one."]]);
+  });
+});
+
+describe("fuel CSV import: a purchase bought in Canada (Fuel review 2.1)", () => {
+  it("is kept, but counted apart from the US totals", () => {
+    const out = run(["Date,Unit,Where,State,Gallons,PPU,Amount", "2026-11-10,Unit 101,Pilot,TX,100,3.80,380.00", "2026-11-10,Unit 101,Petro-Canada,ON,400,1.65,660.00", "2026-11-11,Unit 101,Esso,Ontario,10,1.70,17.00"].join("\n"));
+    expect(out.good).toHaveLength(3);
+    expect(out.summary).toMatchObject({ purchases: 1, charged: 380, states: 1, canada: { purchases: 2, charged: 677 } });
+    // Its 400 (litres) are not in the gallons either; the file names no product, so the US fill is "not said".
+    expect(out.summary.gallons).toEqual({ unknown: 100 });
   });
 });

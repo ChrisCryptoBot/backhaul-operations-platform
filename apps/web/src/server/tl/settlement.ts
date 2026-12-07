@@ -31,6 +31,9 @@ import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 import type { StatementFilter } from "@/lib/statement-filter";
 import { allowedFor } from "./scope";
+import { openFlagsFor } from "@/server/partners/fuel-flags";
+import { FLAG_LABEL } from "@/lib/fuel-exceptions";
+import { isCanadian } from "@/lib/fuel-normalize";
 
 /**
  * A statement's driver held to the person's terminal limit (null: not limited). Every write below reads its statement or driver through this, so a statement of a driver outside the limit
@@ -335,7 +338,8 @@ const toFuelLine = (r: Prisma.FuelTransactionGetPayload<{ include: { load: { sel
   pricePerGallon: numOrNull(r.pricePerGallon),
   discount: numOrNull(r.discount),
   amount: num(r.amount),
-  loadNumber: r.load?.loadNumber ?? null
+  loadNumber: r.load?.loadNumber ?? null,
+  ...(isCanadian(r.purchaseState) ? { canada: true as const } : {})
 });
 
 /** A purchase this long before a run starts or after it ends still counts as that run's fuel (filling up before pickup, or after the drop). */
@@ -426,8 +430,17 @@ export async function eligibleFuel(driverId: string, start: string, end: string,
     const also = r.vehicleId == null ? [] : [...new Set(others.filter((o) => o.vehicleId === r.vehicleId && runCovers(o, at)).map((o) => o.driverName))];
     out.push({ ...toFuelLine(r), ...(also.length > 0 ? { note: `${also.join(" and ")} also ran this truck then` } : {}) });
   }
-  return out;
+  // A purchase with an open exception flag is held: shown, never taken off pay until a person clears the flag on Fuel (Fuel review 1.4, Q4). One bought in Canada is held for good: clearing
+  // its flag only says someone handled it outside the desk, and its litres and Canadian dollars are never deducted as US dollars (Fuel review 2.1).
+  const flags = await openFlagsFor(out.map((f) => f.id), workspaceId);
+  return out.map((f) => {
+    const words = [...new Set([...(f.canada ? [FLAG_LABEL.canada] : []), ...(flags.get(f.id) ?? []).map((x) => FLAG_LABEL[x.code])])];
+    return words.length > 0 ? { ...f, held: words.join(", ") } : f;
+  });
 }
+
+/** The purchases of these that are free to come off pay: on offer and not held by an open flag. */
+const deductible = (options: readonly FuelLine[]) => new Set(options.filter((f) => !f.held).map((f) => f.id));
 
 /**
  * Settlements plan 1.3: per driver, the fuel card purchases a final statement of theirs took off that the card has voided since, and that no statement has paid back yet. Each is owed back
@@ -635,8 +648,9 @@ async function draftStatement(s: SettlementWithDriver, draft: Draft, db: Db = pr
   const interest = owed.get(s.driverId) ?? NO_INTEREST;
   const reimbursements = back.get(s.driverId)!;
   const fuelRefunds = refunds.get(s.driverId)!;
+  // A held purchase never comes off, even when a kept draft still has it ticked (Fuel review 1.4).
   const picked = new Set(draft.fuel ?? []);
-  const fuel = fuelOptions.filter((f) => picked.has(f.id));
+  const fuel = fuelOptions.filter((f) => picked.has(f.id) && !f.held);
   const choices = cleanChoices(draft.deductions ?? NO_CHOICES, ded!.options);
   const { lines: deductions, errors: deductionErrors } = deductionLines(ded!.options, choices, ded!.escrowHeldCents);
   return { loads, fuelOptions, deductionOptions: ded!.options, escrowHeldCents: ded!.escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, statement: computeStatement({ adjustmentLoads, percent, loads, hours: draft.hours, adjustments: draft.adjustments, fuel, deductions: [...deductions, ...interest.lines], notes: [...interestNotes(interest), ...(late.length > 0 ? [lateText(late)!] : [])], deductionErrors, reimbursements, fuelRefunds, workerType }), workerType };
@@ -692,7 +706,7 @@ export async function saveDraft(id: string, draft: Draft, workspaceId = currentW
   for (const [k, v] of Object.entries(draft.hours)) if (onStatement.has(k) && v.trim() !== "") hours[k] = v.trim();
   const adjustments = draft.adjustments.filter((r) => r.label.trim() !== "" || r.amount.trim() !== "").map((r) => ({ label: r.label.trim(), amount: r.amount.trim(), ...(isAdjustmentType(r.type) ? { type: r.type } : {}), ...(r.loadId ? { loadId: r.loadId } : {}) }));
   // Written only while it is still a draft: a statement finalized or discarded a moment ago (another tab, another person) is not overwritten with what was typed.
-  const offeredFuel = new Set(fuelOptions.map((f) => f.id));
+  const offeredFuel = deductible(fuelOptions);
   const fuelIds = (draft.fuel ?? []).filter((id) => offeredFuel.has(id));
   const changed = JSON.stringify([typedHours(s.hours), typedAdjustments(s.adjustments), typedFuelIds(s.fuelIds), typedChoices(s.deductionChoices), typedPercent(s.percentChoices)]) !== JSON.stringify([hours, adjustments, fuelIds, choices, percent]);
   const saved = await prisma.$transaction(async (tx) => {
@@ -729,7 +743,14 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
   if (s.status !== "draft") return { ok: false, error: s.status === "final" ? "This statement is already finalized." : "A voided statement cannot be finalized. Start a new one." };
   // Finalized from what this person typed only when nobody else saved the draft since they read it; otherwise what the other person saved would not be on it.
   if (isStale(draft, s)) return staleDraft(s.number);
-  const { statement } = await draftStatement(s, draft, prisma, now);
+  const { statement, fuelOptions } = await draftStatement(s, draft, prisma, now);
+  // A fuel purchase ticked on this draft that an open exception flag holds now is refused by name (Fuel review 1.4, Q4): it would otherwise drop off silently and change the total.
+  const heldPick = fuelOptions.filter((f) => f.held && (draft.fuel ?? []).includes(f.id));
+  if (heldPick.length > 0) {
+    const f = heldPick[0]!;
+    if (f.canada) return { ok: false, error: `The fuel purchase of ${f.on}${f.location ? ` at ${f.location}` : ""} (${money(f.amount)} as written) was bought in Canada: litres and Canadian dollars are not converted, so it never comes off by itself. Untick it, and add it as an adjustment in US dollars if it comes off.` };
+    return { ok: false, error: `The fuel purchase of ${f.on}${f.location ? ` at ${f.location}` : ""} (${money(f.amount)}) has an open flag: ${f.held}. Clear it on Fuel, or untick it, then finalize again.` };
+  }
   if (Object.keys(statement.errors).length > 0) return { ok: false, errors: statement.errors, error: statement.blockers[0] };
   if (statement.blockers.length > 0) return { ok: false, error: statement.blockers[0] };
   if (confirmedTotal != null && !new Prisma.Decimal(statement.total).toDecimalPlaces(2).equals(new Prisma.Decimal(confirmedTotal).toDecimalPlaces(2))) return { ok: false, error: `${s.number} now comes to ${money(statement.total)}, not the ${money(confirmedTotal)} you were looking at: a load or its pay changed. Review it, then finalize again.` };
@@ -1277,7 +1298,7 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     const [{ notes, release: releaseNote }, suggestions, payRates] = await Promise.all([statementNotes(prisma, workspaceId, { driverId: s.driverId, settlementId: s.id, loads, held, reimbursements, escrowHeldCents }, new Date()), suggestedExtras(prisma, workspaceId, loads), payItemRates(workspaceId)]);
     const toDecide = await payItems(workspaceId, { driverId: s.driverId });
     const escrowBack = s.driver.active ? null : escrowReturn(s.driver.leaseEndedOn ? ymd(s.driver.leaseEndedOn) : null, dallasDay(Date.now(), await workspaceTimezone(workspaceId)));
-    return { ...base, status: "draft", toDecide, adjustmentLoads, held, percent, notes, releaseNote, suggestions, payRates, workerType, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
+    return { ...base, status: "draft", toDecide, adjustmentLoads, held, percent, notes, releaseNote, suggestions, payRates, workerType, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id && !f.held)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];
   const adjustments = (Array.isArray(s.adjustments) ? s.adjustments : []) as unknown as Adjustment[];
@@ -1417,7 +1438,8 @@ async function resolveSettlementRows(rows: SettlementWithDriver[], workspaceId: 
     }
     // The fuel purchases picked on these drafts, read together: still available (not deducted elsewhere) and picked on that draft.
     const pickedIds = [...new Set(drafts.flatMap((d) => typedFuelIds(d.fuelIds)))];
-    const pickedFuel = pickedIds.length > 0 ? (await prisma.fuelTransaction.findMany({ where: { id: { in: pickedIds }, workspaceId, settlementId: null, status: "settled" }, include: { load: { select: { loadNumber: true } } } })).map(toFuelLine) : [];
+    const heldNow = await openFlagsFor(pickedIds, workspaceId);
+    const pickedFuel = pickedIds.length > 0 ? (await prisma.fuelTransaction.findMany({ where: { id: { in: pickedIds }, workspaceId, settlementId: null, status: "settled" }, include: { load: { select: { loadNumber: true } } } })).map(toFuelLine).filter((f) => !heldNow.has(f.id) && !f.canada) : [];
     // The deductions each draft is offered, against the ledger as it stands, read for all of them at once.
     const workerTypes = await resolvedWorkerTypes(workspaceId, drafts.map((d) => d.driverId));
     const offered = await draftDeductionOptions(prisma, workspaceId, drafts.map((d) => ({ driverId: d.driverId, start: ymd(d.periodStart), end: ymd(d.periodEnd), workerType: workerTypes.get(d.driverId) ?? null })));

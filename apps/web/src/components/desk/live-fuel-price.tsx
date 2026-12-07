@@ -32,7 +32,7 @@ export function LiveFuelPrice({ fuel, origin, destination, typed, onUse, idle, a
       const out = (await res.json()) as ({ ok: true } & Live) | { ok: false; reason: string };
       if (!out.ok) {
         if (byItself) return;
-        setShown({ kind: "none", text: out.reason === "no_key" ? "Live fuel prices are off: no EIA key is set on this machine." : "No fuel price could be read right now. Type one." });
+        setShown({ kind: "none", text: out.reason === "no_key" ? "Live fuel prices are off: no EIA key is set on this machine." : out.reason === "allowance" ? "Today's lookups for this desk are used up; type a price." : "No fuel price could be read right now. Type one." });
         return;
       }
       const price = out.pricePerGallon.toFixed(2);

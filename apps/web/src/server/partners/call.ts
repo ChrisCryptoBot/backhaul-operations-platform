@@ -29,7 +29,7 @@ export const PARTNER_CALL_TIMEOUT_MS = 15_000;
  * The capabilities whose calls are held to PARTNER_CALL_TIMEOUT_MS: payroll (pays drivers), factoring (sells and settles invoices) and accounting (QuickBooks), the calls that move or book
  * money (Invoices review Phase 5, finding 13). A hung socket there would hold a person's request, or a nightly sync, for as long as the company's server cared to wait.
  */
-export const TIMED_CAPABILITIES: ReadonlySet<string> = new Set(["payroll", "factoring", "accounting"]);
+export const TIMED_CAPABILITIES: ReadonlySet<string> = new Set(["payroll", "factoring", "accounting", "fuel_card"]);
 
 /** Races a call against `timeoutMs` (clearing the timer cleanly on settlement); a throw or the clock running out answers `failed()`. */
 export async function raceTimeout<T>(call: Promise<T>, failed: () => T, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<T> {
@@ -74,6 +74,8 @@ export type PurchaseOut = {
   taxPaid?: boolean;
   purchasedAt?: string | null;
   status?: FuelStatus;
+  /** The unit the company says the card is on, as it wrote it: how a read of a whole card account is shared out among its trucks (Fuel review 3.2). */
+  unit?: string | null;
 };
 
 /**
@@ -162,7 +164,12 @@ export type AdapterShapes = {
   };
   fuel_card: {
     /** `asOf` is the desk's clock (epoch ms): the simulator answers for it, so a purchase on the last day reads pending and later settled. A live adapter ignores it. */
-    in: { vehicleName: string | null; accountId: string; since: string | null; until: string | null; asOf?: number };
+    /** `zone` is the desk's time zone: a purchase's day (`on`) is the day on that clock, as a CSV's is (Fuel review 1.3). Left out, the company's own date is used. */
+    /**
+     * `vehicleNames`: read the whole card account once for these trucks (Fuel review 3.2): every unit's purchases on the account come back, each with its `unit`, and the desk shares them out.
+     * Left out, only `vehicleName`'s purchases come back (a trip's fuel).
+     */
+    in: { vehicleName: string | null; vehicleNames?: string[]; accountId: string; since: string | null; until: string | null; asOf?: number; zone?: string };
     /**
      * `amount` is what the card was charged, after the discount. `state` and `city` are where it was bought (state as a two-letter code), `product` and `status` the desk's words from
      * lib/fuel-normalize.ts, `purchasedAt` the moment (ISO) when the company gives one.

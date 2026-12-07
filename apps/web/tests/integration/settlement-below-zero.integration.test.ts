@@ -38,7 +38,8 @@ describe.skipIf(!run)("statements at or below zero", () => {
   let n = 0;
   const load = (driverId: string, day: string, pay: number) =>
     prisma.load.create({ data: { workspaceId: W, loadNumber: `SBZ-${++n}`, status: "completed", completedAt: noon(day), quotedRevenue: 1500, loadedMiles: 500, originAddress: "A", destinationAddress: "B", assignment: { create: { driverId, payKind: "flat", payRate: pay, status: "completed" } } } });
-  const fuel = (day: string, amount: number, vehicleId = truck) => prisma.fuelTransaction.create({ data: { workspaceId: W, provider: "wex", externalId: `SBZ-F${++n}`, vehicleId, postedAt: noon(day), amount, gallons: 10, status: "settled", location: "Pilot" } });
+  // A plain diesel purchase with its state and gallons that fit the charge: no exception flag holds it off pay (Fuel review 1.4).
+  const fuel = (day: string, amount: number, vehicleId = truck) => prisma.fuelTransaction.create({ data: { workspaceId: W, provider: "wex", externalId: `SBZ-F${++n}`, vehicleId, postedAt: noon(day), amount, gallons: Math.round((amount / 3.75) * 1000) / 1000, status: "settled", location: "Pilot, Dallas, TX", purchaseState: "TX", product: "road_diesel" } });
   const start = async (driverId: string, week = WEEK) => {
     const s = await startSettlement({ driverId, ...week }, now, W, null);
     if (!s.ok) throw new Error(JSON.stringify(s));

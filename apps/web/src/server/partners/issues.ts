@@ -19,6 +19,8 @@ import { readEvent } from "./webhook-core";
  * the same event id and body, which a receiver dedupes on. Every action is audited. Every function takes the workspace explicitly.
  */
 export const SIGN_IN_WARN_DAYS = 14;
+/** The sync cursor streams a fuel card read keeps per card account (fuel-store.ts `cardStream`). */
+const CARD_STREAM = "fuel_card:";
 
 const openInbound = (workspaceId: string, now: Date) => ({
   workspaceId,
@@ -47,12 +49,27 @@ export async function listIssues(workspaceId: string, now: Date = new Date()) {
     if (c.status === "error") syncs.push({ capability: c.capability, provider: c.provider, label: c.label, company: c.name, why: c.lastError ?? `${c.failures} calls in a row failed.`, lastSyncedAt: c.lastSyncedAt, canRetry: true });
     else if (c.overdue) syncs.push({ capability: c.capability, provider: c.provider, label: c.label, company: c.name, why: `Overdue: no answer on its rhythm (${c.rhythm})`, lastSyncedAt: c.lastSyncedAt, canRetry: true });
   }
+  // Failing cursors, one row a company (Fuel review 3.2): two card accounts that could not be read are one row naming both, not one row hiding the other.
+  const failing = new Map<string, typeof cursors>();
   for (const s of cursors) {
     // A cursor whose last run went fine after its error is not an issue any more.
     if (s.lastOkAt && s.lastRunAt && s.lastOkAt >= s.lastRunAt) continue;
-    const cap = connections.find((c) => c.provider === s.provider);
-    if (cap && syncs.some((x) => x.provider === s.provider)) continue;
-    syncs.push({ capability: (cap?.capability ?? "accounting") as Capability, provider: s.provider, label: cap?.label ?? s.provider, company: providerName(s.provider), why: `${s.stream}: ${s.lastError}`, lastSyncedAt: s.lastOkAt, canRetry: cap?.status === "connected" || cap?.status === "error" });
+    failing.set(s.provider, [...(failing.get(s.provider) ?? []), s]);
+  }
+  for (const [provider, list] of failing) {
+    const s = list[0]!;
+    const cap = connections.find((c) => c.provider === provider);
+    if (cap && syncs.some((x) => x.provider === provider)) continue;
+    const cards = list.filter((x) => x.stream.startsWith(CARD_STREAM));
+    const others = list.filter((x) => !x.stream.startsWith(CARD_STREAM));
+    const why = [
+      cards.length === 1 ? `Card account ${cards[0]!.lastError}` : cards.length > 1 ? `${cards.length} card accounts not reached: ${cards.map((x) => x.lastError).join("; ")}` : null,
+      ...others.map((x) => `${x.stream}: ${x.lastError}`)
+    ]
+      .filter((x): x is string => x != null)
+      .join("; ");
+    const lastOk = list.reduce<Date | null>((m, x) => (x.lastOkAt && (m == null || x.lastOkAt > m) ? x.lastOkAt : m), null);
+    syncs.push({ capability: (cap?.capability ?? (cards.length > 0 ? "fuel_card" : "accounting")) as Capability, provider: s.provider, label: cap?.label ?? s.provider, company: providerName(s.provider), why, lastSyncedAt: lastOk, canRetry: cap?.status === "connected" || cap?.status === "error" });
   }
   return {
     inbound: inbound.map((e): InboundIssue => ({ id: e.id, provider: e.provider, company: providerName(e.provider), kind: e.kind, outcome: e.outcome, detail: e.detail, receivedAt: e.receivedAt, attemptedAt: e.attemptedAt, canReplay: e.payload != null })),

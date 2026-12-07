@@ -6,9 +6,11 @@ import React from "react";
 import { commitFuelImportAction, previewFuelImportAction, removeFuelImportAction } from "@/app/(desk)/actions";
 import { gallons, usd } from "@/lib/desk-format";
 import { FUEL_FIELDS, FUEL_FIELD_OF, fuelImportTemplate, type FuelFieldKey } from "@/lib/fuel-csv";
+import { FLAG_LABEL } from "@/lib/fuel-exceptions";
 import { PRODUCT_LABEL, STATUS_LABEL, type FuelProduct, type FuelStatus } from "@/lib/fuel-normalize";
 import { problemsCsv } from "@/lib/import-csv";
 import type { FuelBatch, FuelImportPreview, FuelImportResult } from "@/server/partners/fuel-import";
+import { ConfirmDialog } from "./kit/modal";
 import { useToast } from "./kit/toast";
 
 /**
@@ -18,6 +20,9 @@ import { useToast } from "./kit/toast";
  */
 const PROBLEM_PAGE = 25;
 const n = (v: number) => v.toLocaleString("en-US");
+/** The import button's words: the new purchases, and the kept ones whose status the file moves on (Fuel review 1.2). */
+const importLabel = (fresh: number, moves: number) =>
+  fresh === 0 && moves > 0 ? `Take ${n(moves)} status ${moves === 1 ? "change" : "changes"}` : `Import ${n(fresh)} ${fresh === 1 ? "purchase" : "purchases"}${moves > 0 ? ` and take ${n(moves)} status ${moves === 1 ? "change" : "changes"}` : ""}`;
 
 function save(name: string, csv: string) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -41,6 +46,8 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
   const [busy, setBusy] = React.useState<"reading" | "importing" | null>(null);
   const [done, setDone] = React.useState<Extract<FuelImportResult, { ok: true }> | null>(null);
   const [page, setPage] = React.useState(1);
+  // Rows a card company already gave the desk are left out unless the person keeps them (Fuel review 1.3, Q5).
+  const [keepCard, setKeepCard] = React.useState(false);
   const input = React.useRef<HTMLInputElement>(null);
   const seq = React.useRef(0);
 
@@ -51,6 +58,7 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
     setError("");
     setDone(null);
     setPage(1);
+    setKeepCard(false);
     if (input.current) input.current.value = "";
   };
 
@@ -103,7 +111,7 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
     if (!file || !map) return;
     setBusy("importing");
     try {
-      const out = await commitFuelImportAction(file.text, map, file.name);
+      const out = await commitFuelImportAction(file.text, map, file.name, keepCard);
       if (out.ok) {
         setDone(out);
         toast({ text: `${n(out.created)} fuel ${out.created === 1 ? "purchase" : "purchases"} imported.`, tone: "ok" });
@@ -204,7 +212,7 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
             ) : (
               <>
                 <p className="fimp-count">
-                  <b>{n(preview.total)}</b> {preview.total === 1 ? "row" : "rows"} read · <b>{n(preview.ready)}</b> will be imported · <b>{n(preview.duplicates)}</b> already on the desk or twice in the file ·{" "}
+                  <b>{n(preview.total)}</b> {preview.total === 1 ? "row" : "rows"} read · <b>{n(preview.ready)}</b> will be imported · <b>{n(preview.duplicates)}</b> already on the desk or twice in the file{preview.moves > 0 ? <> (<b>{n(preview.moves)}</b> moved on: status and settled figures taken)</> : null} ·{" "}
                   <b className={preview.problemCount > 0 ? "neg" : undefined}>{n(preview.problemCount)}</b> left out for a problem
                 </p>
                 {preview.ready > 0 ? (
@@ -212,7 +220,33 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
                     <p className="tl-sub">
                       {n(preview.summary.purchases)} settled {preview.summary.purchases === 1 ? "purchase" : "purchases"}, {usd(preview.summary.charged, 2)} charged{split ? ` (${split})` : ""}, in {n(preview.summary.states)} {preview.summary.states === 1 ? "state" : "states"}, {preview.summary.first} to {preview.summary.last}.
                       {preview.summary.notCounted > 0 ? ` ${n(preview.summary.notCounted)} pending, declined or reversed: kept, not counted.` : ""}
+                      {preview.summary.canada.purchases > 0 ? ` ${n(preview.summary.canada.purchases)} bought in Canada (${usd(preview.summary.canada.charged, 2)} as written): kept and flagged, left out of totals and driver pay because litres and Canadian dollars are not converted.` : ""}
                     </p>
+                    {preview.onCard.count > 0 ? (
+                      <div className="tl-note warn">
+                        <p>
+                          {n(preview.onCard.count)} {preview.onCard.count === 1 ? "row is a fill" : "rows are fills"} already read from {preview.onCard.providers.join(", ")} (same truck, day, charge and gallons): left out so the purchase is not kept twice. {preview.onCard.count === 1 ? "Line" : "Lines"} {preview.onCard.lines.join(", ")}
+                          {preview.onCard.count > preview.onCard.lines.length ? " and more" : ""}.
+                        </p>
+                        <label>
+                          <input type="checkbox" checked={keepCard} onChange={(e) => setKeepCard(e.target.checked)} /> Import them anyway
+                        </label>
+                      </div>
+                    ) : null}
+                    {preview.flags.purchases > 0 ? (
+                      <p className="tl-note warn">
+                        {n(preview.flags.purchases)} {preview.flags.purchases === 1 ? "purchase" : "purchases"} will open a flag on Fuel:{" "}
+                        {preview.flags.byCode
+                          .map((b) => `${n(b.count)} ${FLAG_LABEL[b.code].toLowerCase()} (${b.lines.length === 1 ? "line" : "lines"} ${b.lines.join(", ")}${b.count > b.lines.length ? " and more" : ""})`)
+                          .join(" · ")}
+                        . They are imported; a flagged purchase is held off driver statements until someone clears it.
+                      </p>
+                    ) : null}
+                    {preview.filed.count > 0 ? (
+                      <p className="tl-note warn">
+                        {n(preview.filed.count)} {preview.filed.count === 1 ? "purchase falls" : "purchases fall"} in a filed quarter ({preview.filed.quarters.join(", ")}). {preview.filed.count === 1 ? "It" : "They"} will show as drift on that return.
+                      </p>
+                    ) : null}
                     {w && (w.noTruck > 0 || w.noState > 0 || w.noProduct > 0) ? (
                       <p className="tl-note warn">
                         Kept, but worth a look:{" "}
@@ -306,8 +340,8 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
               totals, on driver statements and for fuel tax. A purchase already on the desk is not added again. The whole import can be removed again from the list below.
             </p>
             <div className="tl-form-row">
-              <button type="button" className="tl-btn primary" disabled={blocked || preview.ready === 0 || busy != null} aria-busy={busy === "importing" || undefined} onClick={() => void importNow()}>
-                {busy === "importing" ? "Importing…" : `Import ${n(preview.ready)} ${preview.ready === 1 ? "purchase" : "purchases"}`}
+              <button type="button" className="tl-btn primary" disabled={blocked || preview.ready + (keepCard ? preview.onCard.count : 0) + preview.moves === 0 || busy != null} aria-busy={busy === "importing" || undefined} onClick={() => void importNow()}>
+                {busy === "importing" ? "Importing…" : importLabel(preview.ready + (keepCard ? preview.onCard.count : 0), preview.moves)}
               </button>
               {preview.problemCount > 0 ? (
                 <button type="button" className="tl-btn" onClick={() => save("fuel-left-out.csv", problemsCsv(preview.fileHeader, preview.problems))}>
@@ -328,6 +362,7 @@ export function FuelImportPanel({ recent }: { recent: FuelBatch[] }) {
           <p className="fimp-lead">
             {n(done.created)} fuel {done.created === 1 ? "purchase" : "purchases"} imported{done.duplicates > 0 ? `; ${n(done.duplicates)} already on the desk` : ""}
             {done.updated > 0 ? `; ${n(done.updated)} moved on (status)` : ""}
+            {done.onCard > 0 ? `; ${n(done.onCard)} already read from a card, left out` : ""}
             {done.skipped > 0 ? `; ${n(done.skipped)} left out` : ""}. One entry in the audit log records it.
           </p>
           <div className="tl-form-row">
@@ -352,13 +387,17 @@ function Earlier({ recent }: { recent: FuelBatch[] }) {
   const [busy, setBusy] = React.useState<string | null>(null);
   const [sure, setSure] = React.useState<string | null>(null);
   if (recent.length === 0) return null;
-  const remove = async (id: string) => {
+  const asked = recent.find((b) => b.batchId === sure) ?? null;
+  // Removing asks why (Fuel review 4.2, Chris 2026-12-07: required); the reason is kept per import on refresh (ConfirmDialog's draftKey) and let go once the removal goes through.
+  const remove = async (id: string, reason: string): Promise<boolean> => {
     setBusy(id);
     try {
-      const out = await removeFuelImportAction(id);
+      const out = await removeFuelImportAction(id, reason);
       toast({ text: out.ok ? `${n(out.removed)} fuel ${out.removed === 1 ? "purchase" : "purchases"} removed.` : out.error, tone: out.ok ? "ok" : "bad" });
+      if (!out.ok) return false;
       setSure(null);
       router.refresh();
+      return true;
     } finally {
       setBusy(null);
     }
@@ -371,6 +410,7 @@ function Earlier({ recent }: { recent: FuelBatch[] }) {
           <tr>
             <th scope="col">When</th>
             <th scope="col">What</th>
+            <th scope="col">By</th>
             <th scope="col" className="num">Purchases now</th>
             <th scope="col" />
           </tr>
@@ -378,31 +418,26 @@ function Earlier({ recent }: { recent: FuelBatch[] }) {
         <tbody>
           {recent.map((b) => (
             <tr key={b.batchId}>
-              <td>{b.at.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</td>
-              <td>
+              <td className="fimp-nowrap">{b.at.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</td>
+              <td className="fimp-what" title={b.summary}>
                 {b.summary}
-                <span className="sub">by {b.actor}</span>
               </td>
+              <td className="fimp-nowrap">{b.actor}</td>
               <td className="num">{n(b.rows)}</td>
-              <td>
+              <td className="fimp-nowrap">
                 {b.rows === 0 ? (
                   <span className="dim">{b.removed ? "removed" : "none left"}</span>
                 ) : b.deducted > 0 ? (
                   <span className="t-st" data-tone="warn">
                     {n(b.deducted)} on a driver statement
                   </span>
-                ) : sure === b.batchId ? (
-                  <>
-                    <button type="button" className="tl-btn sm" disabled={busy === b.batchId} onClick={() => void remove(b.batchId)}>
-                      {busy === b.batchId ? "Removing…" : `Remove ${n(b.rows)} purchases`}
-                    </button>{" "}
-                    <button type="button" className="tl-btn ghost sm" onClick={() => setSure(null)}>
-                      Keep
-                    </button>
-                  </>
+                ) : !b.canRemove ? (
+                  <span className="dim" title="It has purchases in other terminals: someone who covers them removes it.">
+                    Other terminals&apos;
+                  </span>
                 ) : (
-                  <button type="button" className="tl-btn ghost sm" onClick={() => setSure(b.batchId)}>
-                    Remove this import
+                  <button type="button" className="tl-btn ghost sm" disabled={busy === b.batchId} onClick={() => setSure(b.batchId)}>
+                    {busy === b.batchId ? "Removing…" : "Remove this import"}
                   </button>
                 )}
               </td>
@@ -410,7 +445,23 @@ function Earlier({ recent }: { recent: FuelBatch[] }) {
           ))}
         </tbody>
       </table>
-      <p className="tl-sub">Removing an import deletes its purchases from the desk. It is refused while one of them is deducted on a driver statement: void that statement first.</p>
+      <p className="tl-sub">Removing an import deletes its purchases from the desk. It is refused while one of them is deducted on a driver statement: void that statement first. An import with purchases in terminals you do not cover is removed by someone who covers them.</p>
+      <ConfirmDialog
+        open={asked != null}
+        onClose={() => setSure(null)}
+        onConfirm={(reason) => (asked ? remove(asked.batchId, reason) : undefined)}
+        eyebrow="Fuel import"
+        title="Remove this import?"
+        confirmLabel={asked ? `Remove ${n(asked.rows)} ${asked.rows === 1 ? "purchase" : "purchases"}` : "Remove"}
+        destructive
+        askReason
+        draftKey={asked ? `fuel-import-remove:${asked.batchId}` : undefined}>
+        {asked ? (
+          <p>
+            {asked.summary}. Its {n(asked.rows)} {asked.rows === 1 ? "purchase is" : "purchases are"} deleted from the desk, and the reason is kept in the audit log.
+          </p>
+        ) : null}
+      </ConfirmDialog>
     </section>
   );
 }

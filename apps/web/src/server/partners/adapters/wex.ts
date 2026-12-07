@@ -6,6 +6,7 @@ import { SANDBOX_HUBS } from "./motive";
 import { seedOf } from "./sandbox";
 import { NotLive, type Adapter, type ProviderAdapter } from "./types";
 import { productOf, stateCode, statusOf } from "@/lib/fuel-normalize";
+import { toCentralLocal } from "@/lib/zoned";
 
 /**
  * Fuel cards, modeled after WEX (Comdata is the same shape of thing): a card account's purchases, each with the merchant, the gallons, the posted price, the card's discount a gallon and what
@@ -53,14 +54,20 @@ const d2 = (n: number) => new Prisma.Decimal(n).toDecimalPlaces(2).toNumber();
  * amount is what the card was charged: the discount is already taken off.
  */
 export function normalizeWex(input: In, tx: WexTransactions): Out {
-  const unit = (input.vehicleName ?? "").trim().toLowerCase();
+  // A read for several trucks keeps every unit on the account, each purchase saying its unit (Fuel review 3.2); a read for one truck keeps that unit's.
+  const unit = input.vehicleNames != null ? "" : (input.vehicleName ?? "").trim().toLowerCase();
   const rows = tx.transactions.filter((t) => t.account === input.accountId && (unit === "" || t.unit.trim().toLowerCase() === unit));
+  // The purchase's day on the desk's clock (Fuel review 1.3): an evening fill in Dallas posted at 03:30 UTC is the evening's day, as the same fill in a CSV is. A moment that cannot be read keeps its own date.
+  const dayOf = (iso: string) => {
+    const ms = Date.parse(iso);
+    return input.zone && Number.isFinite(ms) ? toCentralLocal(ms, input.zone).slice(0, 10) : iso.slice(0, 10);
+  };
   return {
     purchases: rows
-      .filter((t) => (!input.since || t.posted_at.slice(0, 10) >= input.since) && (!input.until || t.posted_at.slice(0, 10) <= input.until))
+      .filter((t) => (!input.since || dayOf(t.posted_at) >= input.since) && (!input.until || dayOf(t.posted_at) <= input.until))
       .map((t) => ({
         id: t.transaction_id,
-        on: t.posted_at.slice(0, 10),
+        on: dayOf(t.posted_at),
         gallons: t.gallons,
         amount: d2(t.total),
         location: `${t.merchant.name}, ${t.merchant.city}, ${t.merchant.state}`,
@@ -71,7 +78,8 @@ export function normalizeWex(input: In, tx: WexTransactions): Out {
         city: t.merchant.city.trim() || null,
         product: productOf(t.product),
         purchasedAt: t.posted_at,
-        status: statusOf(t.status)
+        status: statusOf(t.status),
+        unit: t.unit.trim() || null
       }))
   };
 }
@@ -129,10 +137,11 @@ export function sandboxWexTransactions(input: In, now: Date): WexTransactions {
   return { transactions: out };
 }
 
-/** The simulator as a client: the company's one call, answered for the unit the desk is asking about (a real account holds every unit's cards; the normalizer picks this one's). */
-export const sandboxWexClient = (unit: string | null, now: Date): WexClient => ({
+/** The simulator as a client: the company's one call, answered for the units the desk is asking about (a real account holds every unit's cards; the desk shares them out or keeps one's). */
+export const sandboxWexClient = (units: string | null | readonly (string | null)[], now: Date): WexClient => ({
   async transactions(q) {
-    return sandboxWexTransactions({ vehicleName: unit, accountId: q.account, since: q.from, until: q.to }, now);
+    const list = Array.isArray(units) ? units : [units as string | null];
+    return { transactions: list.flatMap((unit) => sandboxWexTransactions({ vehicleName: unit, accountId: q.account, since: q.from, until: q.to }, now).transactions) };
   }
 });
 
@@ -148,6 +157,6 @@ async function run(client: WexClient, provider: string, input: In) {
 }
 
 const live: Adapter<In, Out> = ({ provider, input }) => run(liveWexClient, provider, input);
-const sandbox: Adapter<In, Out> = ({ provider, input }) => run(sandboxWexClient(input.vehicleName, input.asOf != null ? new Date(input.asOf) : new Date()), provider, input);
+const sandbox: Adapter<In, Out> = ({ provider, input }) => run(sandboxWexClient(input.vehicleNames ?? input.vehicleName, input.asOf != null ? new Date(input.asOf) : new Date()), provider, input);
 
 export const wexAdapter: ProviderAdapter<In, Out> = { live, sandbox };

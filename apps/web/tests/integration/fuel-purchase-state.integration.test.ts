@@ -75,7 +75,8 @@ describe.skipIf(!run)("fuel purchases: state, product and status", () => {
   });
 
   test("read again: pending settles with the settled figures, a settled one is only ever reversed, missing details fill in and nothing is overwritten", async () => {
-    expect(await storePurchases("wex", [P("pending", dayAgo(1), { status: "settled", amount: 310.25 })], { workspaceId: W, vehicleId: truckId })).toBe(0);
+    // The settled figures add up (82.733 gal at $4.00 less $0.25), so the purchase carries no "charge does not add up" flag that would hold it off pay (Fuel review 1.4).
+    expect(await storePurchases("wex", [P("pending", dayAgo(1), { status: "settled", amount: 310.25, gallons: 82.733, discount: 20.68 })], { workspaceId: W, vehicleId: truckId })).toBe(0);
     expect(await row("pending")).toMatchObject({ status: "settled" });
     expect(Number((await row("pending")).amount)).toBe(310.25);
 

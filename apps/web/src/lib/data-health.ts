@@ -346,6 +346,8 @@ export type FuelTaxInput = {
   noState: number;
   noTruck: number;
   unknownProduct: number;
+  /** Fuel card accounts whose last read failed and has not read since (their sync cursors, Fuel review 3.2): Partner Issues names them. */
+  cardsUnreached?: number;
   quarter: {
     quarter: string;
     dueDate: string;
@@ -369,6 +371,7 @@ export function fuelTaxCheck(i: FuelTaxInput): FuelTaxCheck {
   if (i.noState > 0) issues.push({ key: "fuel_no_state", label: "Settled fuel with no state (no fuel-tax credit can go to it)", count: i.noState, href: "/fuel?days=90" });
   if (i.noTruck > 0) issues.push({ key: "fuel_no_truck", label: "Settled fuel on no truck", count: i.noTruck, href: "/fuel?days=90" });
   if (i.unknownProduct > 0) issues.push({ key: "fuel_unknown_product", label: "Settled purchases that do not say what was pumped", count: i.unknownProduct, href: "/fuel?days=90" });
+  if ((i.cardsUnreached ?? 0) > 0) issues.push({ key: "fuel_card_unreached", label: "Fuel card accounts not reached on their last read (purchases may be missing)", count: i.cardsUnreached!, href: "/partners/issues" });
   const q = i.quarter;
   if (q && !q.filed && q.blockers.length > 0) issues.push({ key: "ifta_blocked", label: `${q.quarter} IFTA return not filed: ${q.blockers.length} ${q.blockers.length === 1 ? "thing blocks" : "things block"} it`, count: q.blockers.length, href: `/ifta?quarter=${q.quarter}` });
   if (q && q.filed && q.changedSinceFiled) issues.push({ key: "ifta_changed", label: `${q.quarter} IFTA return changed since it was filed`, count: 1, href: `/ifta?quarter=${q.quarter}` });

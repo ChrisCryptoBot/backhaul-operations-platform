@@ -5,6 +5,7 @@ import { termsFor, type LeakIntake } from "@/lib/leak-intake";
 import { LEAKS, NO_COVERAGE, buildLeakLedger, dwellForgone, loadLeaks, partnerLeaks, type LeakItem, type LeakLedger, type LedgerCoverage, type OpenDwell, type PartnerFuel, type PartnerIfta, type PartnerInvoice } from "@/lib/leaks";
 import { decimalCents } from "@/lib/money-integrity";
 import { iftaReturn } from "@/server/partners/ifta-return";
+import { NOT_CANADIAN } from "@/server/partners/fuel-scope";
 import { batchOfChannel } from "@/lib/load-import";
 import { dwell } from "@/lib/telematics";
 import { detentionOfLoad, supplementalDetentionByLoad, waivedDetentionLoads } from "./detention";
@@ -172,7 +173,8 @@ async function partnerItems(workspaceId: string, since: Date, terminals: readonl
       where: {
         workspaceId,
         status: "settled",
-        AND: [{ OR: [{ discount: 0 }, { discount: null, discountPerGallon: 0 }] }, { OR: [{ purchasedAt: { gte: since } }, { purchasedAt: null, postedAt: { gte: since } }] }]
+        // A fill bought in Canada is not a US network discount missed, and its money is Canadian dollars (Fuel review 2.1).
+        AND: [{ OR: [{ discount: 0 }, { discount: null, discountPerGallon: 0 }] }, { OR: [{ purchasedAt: { gte: since } }, { purchasedAt: null, postedAt: { gte: since } }] }, NOT_CANADIAN]
       },
       select: { id: true, location: true, purchasedAt: true, postedAt: true, vehicle: { select: { name: true, terminal: true } } },
       take: 50_000

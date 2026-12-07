@@ -1,4 +1,4 @@
-import type { FuelProduct } from "./fuel-normalize";
+import { isCanadian, type FuelProduct } from "./fuel-normalize";
 
 /**
  * Fuel exception flags (Wave 5 step 3): what about a fuel purchase deserves a person's look before it is paid, deducted or claimed for fuel tax. Worked out each time from the purchases in view,
@@ -9,12 +9,22 @@ import type { FuelProduct } from "./fuel-normalize";
  *   - A pending purchase is read like a settled one for those, so a doubled or overpriced fill is seen before it settles.
  *   - "No state" and "no truck" are flagged on settled purchases only, where they would block fuel tax or a driver statement: a settled road-diesel (or unsaid) purchase with no state cannot be
  *     credited to a jurisdiction, and a settled purchase with no truck is on nobody's statement or fuel-tax return.
+ *   - "Bought in Canada" (Fuel review 2.1) is flagged on a live purchase whose state is a province. Its gallons may be litres and its price Canadian dollars a litre, so the rules that read units
+ *     (over tank size, price high or low) are not run on it, and its price never joins the middle price US purchases are measured against. The unit-free rules still run.
  */
-export const FLAG_CODES = ["over_capacity", "duplicate", "price_high", "price_low", "charge_mismatch", "discount_over_price", "zero_amount", "non_diesel", "no_state", "no_truck"] as const;
+export const FLAG_CODES = ["canada", "over_capacity", "duplicate", "price_high", "price_low", "charge_mismatch", "discount_over_price", "zero_amount", "non_diesel", "no_state", "no_truck"] as const;
 export type FlagCode = (typeof FLAG_CODES)[number];
 export const isFlagCode = (v: unknown): v is FlagCode => typeof v === "string" && (FLAG_CODES as readonly string[]).includes(v);
+/**
+ * The flags a person clears one purchase at a time, receipt in hand, never several with one reason (Fuel review 4.1, Chris 2026-12-07): each holds money that may really be wrong (a second
+ * charge, more than the tank takes, a total that is not gallons times price, a charge of nothing). The rest (a missing state or truck, a price off the middle, not diesel, a discount over the
+ * price, bought in Canada) are often a whole week's card listing saying the same thing, and may be cleared together.
+ */
+export const ONE_AT_A_TIME: readonly FlagCode[] = ["duplicate", "over_capacity", "charge_mismatch", "zero_amount"];
+export const clearsTogether = (code: FlagCode) => !ONE_AT_A_TIME.includes(code);
 
 export const FLAG_LABEL: Record<FlagCode, string> = {
+  canada: "Bought in Canada",
   over_capacity: "Over tank size",
   duplicate: "Possible duplicate",
   price_high: "Price high",
@@ -87,13 +97,18 @@ export function fuelFlags(rows: readonly FlagRow[]): FlagResult {
   };
   let tankUnknown = 0;
 
-  // Middle prices a gallon: by product, and by product and state.
+  // Middle prices a gallon: by product, and by product and state. Pools grow in place (Fuel review 3.1: copying a pool for every row made 20,000 purchases take seconds).
   const byProduct = new Map<string, number[]>();
   const byState = new Map<string, number[]>();
+  const into = <T,>(m: Map<string, T[]>, k: string, v: T) => {
+    const list = m.get(k);
+    if (list) list.push(v);
+    else m.set(k, [v]);
+  };
   for (const r of rows) {
-    if (!live(r) || !isDiesel(r.product) || r.pricePerGallon == null || r.pricePerGallon <= 0) continue;
-    byProduct.set(r.product, [...(byProduct.get(r.product) ?? []), r.pricePerGallon]);
-    if (r.state) byState.set(`${r.product}|${r.state}`, [...(byState.get(`${r.product}|${r.state}`) ?? []), r.pricePerGallon]);
+    if (!live(r) || !isDiesel(r.product) || r.pricePerGallon == null || r.pricePerGallon <= 0 || isCanadian(r.state)) continue;
+    into(byProduct, r.product, r.pricePerGallon);
+    if (r.state) into(byState, `${r.product}|${r.state}`, r.pricePerGallon);
   }
   const middle = new Map<string, { value: number; where: string }>();
   for (const [k, v] of byProduct) if (v.length >= FLAG_RULES.priceMinSamples) middle.set(k, { value: median(v), where: "" });
@@ -105,11 +120,13 @@ export function fuelFlags(rows: readonly FlagRow[]): FlagResult {
       if (!r.vehicleId) add(r.id, { code: "no_truck", detail: "On no driver statement and no truck's fuel-tax record." });
     }
     if (!live(r)) continue;
+    const canada = isCanadian(r.state);
+    if (canada) add(r.id, { code: "canada", detail: "Litres and Canadian dollars are not converted: kept out of US totals, fuel-card sums and driver pay. Enter it by hand in US dollars where it belongs." });
 
     if (r.product === "gasoline" || r.product === "other") add(r.id, { code: "non_diesel", detail: r.product === "gasoline" ? "Gasoline on a diesel fleet's card." : "Not fuel the trucks burn (neither diesel, reefer nor DEF)." });
     if (cents(r.amount) <= 0) add(r.id, { code: "zero_amount", detail: "Nothing was charged." });
 
-    if (r.product === "road_diesel" && r.gallons != null && r.vehicleId) {
+    if (r.product === "road_diesel" && r.gallons != null && r.vehicleId && !canada) {
       if (r.tankGallons == null) tankUnknown += 1;
       else if (r.gallons > r.tankGallons * (1 + FLAG_RULES.tankTolerance)) add(r.id, { code: "over_capacity", detail: `${gal(r.gallons)} into tanks that hold ${gal(r.tankGallons)}.` });
     }
@@ -123,7 +140,7 @@ export function fuelFlags(rows: readonly FlagRow[]): FlagResult {
         const off = Math.abs(cents(r.amount) - expected);
         if (off > Math.max(FLAG_RULES.chargeCents, Math.round(expected * FLAG_RULES.chargeShare))) add(r.id, { code: "charge_mismatch", detail: `Charged ${money(cents(r.amount))}; the price, discount and gallons come to ${money(expected)}.` });
       }
-      if (isDiesel(r.product)) {
+      if (isDiesel(r.product) && !canada) {
         const m = (r.state ? middle.get(`${r.product}|${r.state}`) : undefined) ?? middle.get(r.product);
         if (m) {
           const share = (ppg - m.value) / m.value;
@@ -139,8 +156,7 @@ export function fuelFlags(rows: readonly FlagRow[]): FlagResult {
   const groups = new Map<string, FlagRow[]>();
   for (const r of rows) {
     if (!live(r) || !r.vehicleId) continue;
-    const k = `${r.vehicleId}|${r.product}`;
-    groups.set(k, [...(groups.get(k) ?? []), r]);
+    into(groups, `${r.vehicleId}|${r.product}`, r);
   }
   const DAY = 86_400_000;
   const when = (r: FlagRow) => r.at ?? Date.parse(`${r.day}T12:00:00Z`);

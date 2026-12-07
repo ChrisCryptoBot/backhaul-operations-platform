@@ -92,7 +92,9 @@ async function read(quarter: string, now: Date, workspaceId: string, detail: { v
   const flags = await readFlags(flagContextStart(from, now), workspaceId);
   const ids = fuel.map((f) => f.id);
   const open = countFlags(flags, ids);
-  const flagged = ids.filter((id) => (flags.byId.get(id)?.open.length ?? 0) > 0);
+  // "Bought in Canada" never blocks a return: IFTA sets Canadian fills aside itself (lib/ifta-return.ts), and that flag stays open until someone handles the purchase outside the desk
+  // (Fuel review 2.1). Any other open flag on the same purchase still blocks.
+  const flagged = ids.filter((id) => (flags.byId.get(id)?.open ?? []).some((f) => f.code !== "canada"));
 
   const truckIds = [...new Set([...chosen.keys(), ...fuel.flatMap((f) => (f.vehicleId ? [f.vehicleId] : []))])];
   const names = new Map((await prisma.vehicle.findMany({ where: { workspaceId, id: { in: truckIds } }, select: { id: true, name: true } })).map((v) => [v.id, v.name]));

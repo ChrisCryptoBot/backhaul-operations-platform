@@ -4,6 +4,7 @@ import { returnDrift } from "@/lib/ifta-return";
 import { decimalCents, MONEY_READ_CAP, moneyIntegrity, type MoneyFuelLine, type MoneyIntegrity, type MoneyInvoice, type MoneyStatement } from "@/lib/money-integrity";
 import { recentQuarters } from "@/lib/ifta-rates-csv";
 import { countFlags, flagContextStart, readFlags } from "@/server/partners/fuel-flags";
+import { CANADA_CODES } from "@/lib/fuel-normalize";
 import { iftaFiling } from "@/server/partners/ifta-filing";
 import { iftaReturn } from "@/server/partners/ifta-return";
 import { DAY_MS, periodWindow, type KpiPeriod, type TimeWindow } from "@/lib/kpi-periods";
@@ -151,7 +152,11 @@ async function fuelTaxRead(workspaceId: string, since: Date, terminals: readonly
     select: { id: true, vehicleId: true, purchaseState: true, product: true, status: true },
     take: UNIT_CAP * 5
   });
-  const flags = await readFlags(flagContextStart(since, now), workspaceId);
+  const [flags, cards] = await Promise.all([
+    readFlags(flagContextStart(since, now), workspaceId),
+    // Card accounts whose last read failed and that have not read since (fuel-store.ts keeps one cursor an account): the same test Partner Issues makes.
+    prisma.syncCursor.findMany({ where: { workspaceId, stream: { startsWith: "fuel_card:" }, lastError: { not: null } }, select: { lastRunAt: true, lastOkAt: true } })
+  ]);
   const counts = countFlags(flags, rows.map((r) => r.id));
   const settled = rows.filter((r) => r.status === "settled");
   const tax = settled.filter((r) => r.product === "road_diesel" || r.product === "unknown");
@@ -169,6 +174,7 @@ async function fuelTaxRead(workspaceId: string, since: Date, terminals: readonly
     noState: tax.filter((r) => r.purchaseState == null).length,
     noTruck: tax.filter((r) => r.vehicleId == null).length,
     unknownProduct: settled.filter((r) => r.product === "unknown").length,
+    cardsUnreached: cards.filter((s) => !(s.lastOkAt && s.lastRunAt && s.lastOkAt >= s.lastRunAt)).length,
     quarter
   });
 }
@@ -276,6 +282,8 @@ export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceI
     const since = new Date(windowStart);
     const scope = terminalSetSql(terminals, workspaceId);
     const here = terminals == null ? {} : { terminal: terminalFilter(terminals) };
+    // A card fill bought in Canada is litres and Canadian dollars, not converted: never part of a load's card fuel (Fuel review 2.1).
+    const canadaCodes = [...CANADA_CODES];
     const [raw, trucks, drivers, trailers, cardRows] = await Promise.all([
       prisma.$queryRaw<Raw[]>`
         select l.id, l.load_number, l.status, l.completed_at, l.broker_name, l.origin_address, l.destination_address,
@@ -287,8 +295,8 @@ export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceI
           exists (select 1 from load_documents d where d.load_id = l.id and d.kind = 'pod') as pod_doc,
           exists (select 1 from load_documents d where d.load_id = l.id and d.kind = 'rate_con') as ratecon_doc,
           a.driver_id, a.pay_rate::float8, a.pay_estimate::float8,
-          (select sum(f.amount)::float8 from fuel_transactions f where f.load_id = l.id and f.status = 'settled') as card_fuel,
-          (select sum(f.gallons)::float8 from fuel_transactions f where f.load_id = l.id and f.status = 'settled' and f.product <> 'def') as card_gallons
+          (select sum(f.amount)::float8 from fuel_transactions f where f.load_id = l.id and f.status = 'settled' and (f.purchase_state is null or not (f.purchase_state = any(${canadaCodes})))) as card_fuel,
+          (select sum(f.gallons)::float8 from fuel_transactions f where f.load_id = l.id and f.status = 'settled' and f.product <> 'def' and (f.purchase_state is null or not (f.purchase_state = any(${canadaCodes})))) as card_gallons
         from loads l left join vehicles v on v.id = l.vehicle_id left join assignments a on a.load_id = l.id
         where l.workspace_id = ${workspaceId} and l.deleted_at is null and l.status in ('completed', 'tonu') and coalesce(l.completed_at, l.updated_at) >= ${since}${scope}
         order by coalesce(l.completed_at, l.updated_at) desc limit ${MAX_HEALTH_LOADS + 1}`,
