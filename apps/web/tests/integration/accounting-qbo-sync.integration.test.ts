@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { invoiceLoad, issueCreditMemo, markLoadPaid, undoPaid, voidInvoice } from "@/server/tl/invoicing";
+import { invoiceLoad, issueCreditMemo, issueSupplemental, markLoadPaid, undoPaid, voidInvoice } from "@/server/tl/invoicing";
 import { saveFactoringTerms } from "@/server/partners/factoring-terms";
 import { applyFactoringUpdate, recordChargeback } from "@/server/partners/factoring";
 import { saveAccounts } from "@/server/partners/accounting";
@@ -220,6 +220,31 @@ describe.skipIf(!run)("the QuickBooks sync, against the simulator", () => {
     // The reserve payment covers only what was still open ($800); a $1,000 one would be refused (6000).
     expect(await syncAccounting({}, later(11.9), W)).toMatchObject({ ok: true, problems: [] });
     expect(byDoc("Invoice", "QINV-H").map((i) => i.Balance)).toEqual([0]);
+  });
+
+  test("Invoices review 1.1: a payment entered in QuickBooks on a supplemental lands on that supplemental, never on its parent, open or paid", async () => {
+    const l = await prisma.load.create({ data: { workspaceId: W, loadNumber: "Q-S", brokerName: "Harbor Freight Co", status: "completed", completedAt: T0, quotedRevenue: 1000, podNote: "Signed" } as never });
+    expect(await invoiceLoad(l.id, { form: { ...FORM, number: "QINV-S" } }, T0, W)).toMatchObject({ ok: true });
+    const parent = await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W, number: "QINV-S" } });
+    const s1 = await issueSupplemental(parent.id, [{ kind: "lumper", label: "Lumper", amount: 75 }], {}, later(11.91), W);
+    expect(s1).toMatchObject({ ok: true, number: "QINV-S-S1" });
+    expect(await syncAccounting({}, later(11.92), W)).toMatchObject({ ok: true, problems: [] });
+    const qboS1 = (await refOf("quickbooks", "invoice", (s1 as { id: string }).id, W))!.externalId;
+    sandboxRecordPayment(SANDBOX_REALM, W, { invoiceId: qboS1, amount: 7500, txnDate: "2026-11-21", at: later(11.93).toISOString() });
+    expect(await syncAccounting({}, later(11.94), W)).toMatchObject({ ok: true, pulled: 1, problems: [] });
+    // Before: the $75 went onto QINV-S (its lead load's invoice) and S1 stayed open.
+    const [p1, sup1] = await Promise.all([prisma.invoice.findUniqueOrThrow({ where: { id: parent.id } }), prisma.invoice.findFirstOrThrow({ where: { workspaceId: W, number: "QINV-S-S1" } })]);
+    expect([p1.status, Number(p1.paidTotal), sup1.status, Number(sup1.paidTotal)]).toEqual(["open", 0, "paid", 75]);
+
+    // With the parent paid on the desk, a payment on a second supplemental still lands on it (before: "already paid", a sync problem, and recorded nowhere).
+    expect(await markLoadPaid(l.id, later(11.941), { source: "desk" }, W)).toMatchObject({ ok: true });
+    const s2 = await issueSupplemental(parent.id, [{ kind: "lumper", label: "Second lumper", amount: 40 }], {}, later(11.942), W);
+    expect(await syncAccounting({}, later(11.943), W)).toMatchObject({ ok: true, problems: [] });
+    const qboS2 = (await refOf("quickbooks", "invoice", (s2 as { id: string }).id, W))!.externalId;
+    sandboxRecordPayment(SANDBOX_REALM, W, { invoiceId: qboS2, amount: 4000, txnDate: "2026-11-21", at: later(11.944).toISOString() });
+    expect(await syncAccounting({}, later(11.945), W)).toMatchObject({ ok: true, pulled: 1, problems: [] });
+    expect((await prisma.invoice.findFirstOrThrow({ where: { workspaceId: W, number: "QINV-S-S2" } })).status).toBe("paid");
+    expect(Number((await prisma.invoice.findUniqueOrThrow({ where: { id: parent.id } })).paidTotal)).toBe(1000);
   });
 
   test("gap 6, rule 2: a quick-pay fee taken short goes to Factoring Fees in QuickBooks, as in the journal; the chargeback is dated by its own day", async () => {

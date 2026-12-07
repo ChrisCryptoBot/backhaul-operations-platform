@@ -72,6 +72,7 @@ Without a schedule the Dispatch queue still looks on the link itself while it is
 | `RESEND_API_KEY` | for email | yes | Email through Resend. Dark until this, `NOTIFY_FROM_EMAIL` and `NOTIFY_TO_EMAIL` are all set. |
 | `NOTIFY_FROM_EMAIL` | for email | no | The sender address Resend sends from (a domain verified on Resend). |
 | `NOTIFY_TO_EMAIL` | for email | no | Who the email goes to: one address or several, separated by commas. |
+| `INVOICE_FROM_EMAIL` | for invoice email | no | The address invoices are emailed from (a domain verified on Resend), bare or as `Name <address>`. With `RESEND_API_KEY` it turns on Email invoice on the invoice sheet (Invoices review 2.3); replies go to the company email on Settings. Unset: the sheet offers the PDF and the person's own email instead. `NOTIFY_TO_EMAIL` plays no part. Capped by `resend_invoice` in `lib/spend.ts`; `DESK_SERVICES_OFF=resend_invoice` switches it off. |
 | `SLACK_WEBHOOK_URL` | for Slack without n8n | yes | A Slack incoming webhook (`https://hooks.slack.com/...`, no other host is accepted). |
 
 ## Partner companies (docs/platform/PARTNER_API_READINESS.md; each is off until its keys are set and a fleet connects it)

@@ -37,6 +37,27 @@ async function existingFor(numbers: string[], workspaceId: string, db: Pick<type
   return out;
 }
 
+/** Of these invoice numbers, the ones already on an invoice on the desk that is not void (a void invoice's number is free again: the unique index covers live ones only). Exact, as stored. */
+async function takenNumbersFor(numbers: string[], workspaceId: string, db: Pick<typeof prisma, "invoice"> = prisma): Promise<Set<string>> {
+  const unique = [...new Set(numbers.filter((n) => n !== ""))];
+  const out = new Set<string>();
+  for (let i = 0; i < unique.length; i += 5_000) {
+    const rows = await db.invoice.findMany({ where: { workspaceId, number: { in: unique.slice(i, i + 5_000) }, status: { not: "void" } }, select: { number: true } });
+    for (const r of rows) out.add(r.number);
+  }
+  return out;
+}
+
+/**
+ * The number an imported invoice is kept under (Invoices review 2.5, Chris Q-2B): the file's own when it has one; else IMP- and the load number, so the record can be credited, paid and
+ * found; else (that is already taken, on the desk or by another row of this file) IMP- and the load's id, which nothing else holds.
+ */
+export function importInvoiceNumber(d: { invoiceNumber: string | null; loadNumber: string }, loadId: string, taken: ReadonlySet<string>): string {
+  if (d.invoiceNumber) return d.invoiceNumber;
+  const mine = `IMP-${d.loadNumber}`;
+  return taken.has(mine) ? `IMP-${loadId}` : mine;
+}
+
 async function read(text: string, mapping: LoadImportMap | null, workspaceId: string): Promise<{ ok: false; error: string } | ({ ok: true } & Context)> {
   const table = parseCsv(text);
   if (table.length === 0 || (table[0] ?? []).every((c) => c.trim() === "")) return { ok: false, error: "That file is empty. It needs a header row and one row per load." };
@@ -45,13 +66,15 @@ async function read(text: string, mapping: LoadImportMap | null, workspaceId: st
   const noCheck: LoadCheck = { total: 0, good: [], problems: [], problemCount: 0, duplicates: 0, tooMany: false, summary: { revenue: 0, miles: 0, first: null, last: null, invoiced: 0, paid: 0, withTruck: 0, truckNames: 0, withWaits: 0, arrivalOnly: 0 } };
   if (missingFields(map).length > 0) return { ok: true, table, map, check: noCheck };
   const numberAt = map.loadNumber!;
-  const [existing, trucks, zone] = await Promise.all([
+  const invoiceAt = map.invoiceNumber;
+  const [existing, trucks, zone, takenNumbers] = await Promise.all([
     existingFor(table.slice(1).map((r) => (r[numberAt] ?? "").trim()), workspaceId),
     prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { name: true } }),
-    workspaceTimezone(workspaceId)
+    workspaceTimezone(workspaceId),
+    invoiceAt == null ? Promise.resolve(new Set<string>()) : takenNumbersFor(table.slice(1).map((r) => (r[invoiceAt] ?? "").trim().replace(/\s+/g, " ")), workspaceId)
   ]);
   // The times in a file are the carrier's own wall clock, so they are read on the workspace's zone (stored on the workspace, never a cookie).
-  const check = checkLoadRows(table, map, { existing, trucks: new Set(trucks.flatMap((t) => (t.name ? [t.name.toLowerCase()] : []))), zone });
+  const check = checkLoadRows(table, map, { existing, trucks: new Set(trucks.flatMap((t) => (t.name ? [t.name.toLowerCase()] : []))), zone, takenNumbers });
   return { ok: true, table, map, check };
 }
 
@@ -131,8 +154,13 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
         const h = existing.get(n.toLowerCase());
         return h != null && (h.has("") || customer == null || h.has(customer.toLowerCase()));
       };
-      const rows = r.check.good.filter((g) => !held(g.item.loadNumber, g.item.customer));
+      // The invoice numbers too (Invoices review 2.5): a file's own number taken since the preview leaves its row out with the other late arrivals; IMP- numbers step around one.
+      const imp = r.check.good.filter((g) => !g.item.invoiceNumber && paymentOf(g.item).status != null).map((g) => `IMP-${g.item.loadNumber}`);
+      const taken = await takenNumbersFor([...r.check.good.flatMap((g) => (g.item.invoiceNumber ? [g.item.invoiceNumber] : [])), ...imp], workspaceId, tx);
+      const rows = r.check.good.filter((g) => !held(g.item.loadNumber, g.item.customer) && !(g.item.invoiceNumber && taken.has(g.item.invoiceNumber)));
       const raced = r.check.good.length - rows.length;
+      // The file's own numbers are this file's now: an IMP- number may not land on one of them, nor on another row's IMP- number.
+      for (const g of rows) if (g.item.invoiceNumber) taken.add(g.item.invoiceNumber);
       // Everything in the file landed first through another click: nothing to write, and nothing to say it was written.
       if (rows.length === 0) return null;
       let withoutTruck = 0;
@@ -145,6 +173,8 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
         const vehicleId = d.truck ? (truckOf.get(d.truck.toLowerCase()) ?? null) : null;
         if (d.truck && !vehicleId) withoutTruck += 1;
         const id = randomUUID();
+        const invoiceNumber = pay.status ? importInvoiceNumber(d, id, taken) : null;
+        if (invoiceNumber) taken.add(invoiceNumber);
         // No coordinates and no time window: an import spends no map allowance, and a stop with no window is never on-time or late.
         for (const s of d.stops) stops.push({ loadId: id, stopSequence: s.role === "pickup" ? 1 : 2, addressString: s.address, stopType: s.role, stopRole: s.role, arrivedAt: s.arrivedAt, waitMinutes: s.waitMinutes });
         return {
@@ -169,6 +199,7 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
           vehicleId,
           channel: mark,
           paymentStatus: pay.status,
+          invoiceNumber,
           invoicedAt: pay.invoicedAt,
           invoicedAmount: pay.invoicedAmount,
           paidAt: pay.paidAt,
@@ -177,7 +208,7 @@ export async function commitLoadImport(text: string, mapping: LoadImportMap | nu
       });
       for (let i = 0; i < data.length; i += LOAD_IMPORT_CHUNK) await tx.load.createMany({ data: data.slice(i, i + LOAD_IMPORT_CHUNK) });
       for (let i = 0; i < stops.length; i += LOAD_IMPORT_CHUNK * 2) await tx.stop.createMany({ data: stops.slice(i, i + LOAD_IMPORT_CHUNK * 2) });
-      // Invoices written in bulk get their records too (a row with no invoice number has none yet: docs/MONEY_PLAN.md, gap 16).
+      // Invoices written in bulk get their records too, under the file's number or IMP- (Invoices review 2.5), so an imported invoice can be paid, credited and chased like any other.
       await ensureInvoiceRecords(tx, workspaceId);
       const n = data.length;
       const dup = r.check.duplicates + raced;

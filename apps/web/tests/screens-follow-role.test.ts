@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ROLES, can, type Capability } from "@/lib/roles";
+import { NAV } from "@/lib/nav";
+import { alertsFor, type Alert } from "@/lib/alerts";
 
 const src = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8").replace(/\r\n/g, "\n");
 
@@ -28,6 +30,7 @@ const GATED: Array<{ page: string; uses: string[]; caps: Capability[] }> = [
   { page: "src/app/(desk)/messages/page.tsx", uses: ["<Composer"], caps: ["dispatch", "bill"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<CustomerForm", "<CheckAuthorityButton"], caps: ["dispatch", "billing_details"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<MergeCustomer"], caps: ["admin"] },
+  { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<CreditTermsForm", "<RefundCredit"], caps: ["bill"] },
   { page: "src/app/(desk)/loads/page.tsx", uses: ["<RestoreLoadButton"], caps: ["dispatch"] },
   { page: "src/app/(desk)/signals/page.tsx", uses: ["<AcknowledgeSignalButton"], caps: ["dispatch"] },
   { page: "src/app/(desk)/detention/[loadId]/page.tsx", uses: ["<EvidenceDecide"], caps: ["figures"] }
@@ -153,5 +156,32 @@ describe("screens switch off the controls a role cannot use", () => {
     const page = src("src/app/(desk)/dispatch/page.tsx");
     expect(page).toContain('checkAccess("dispatch")');
     expect(page).not.toMatch(/<Row[^>]* assign \/>/);
+  });
+
+  it("invoice money follows figures: a viewer and a driver manager see no invoice, no amount owed and no overdue count anywhere (Invoices review 1.7, Q-1A)", () => {
+    expect(ROLES.filter((r) => can(r, [], "figures"))).toEqual(["dispatcher", "accounting", "admin"]);
+    const rail = NAV.flatMap((g) => g.items).find((i) => i.href === "/invoices")!;
+    expect(rail.roles?.slice().sort()).toEqual(["accounting", "admin", "dispatcher"]);
+    for (const page of ["src/app/(desk)/invoices/page.tsx", "src/app/(desk)/invoices/[id]/page.tsx", "src/app/(desk)/invoices/factoring/page.tsx"]) expect(src(page), page).toContain('await requirePage("figures")');
+    expect(src("src/app/(desk)/invoices/[id]/page.tsx")).toMatch(/generateMetadata[\s\S]{0,200}checkAccess\("figures"\)/);
+    expect(src("src/app/(desk)/invoices/[id]/pdf/route.ts")).toContain('guardRoute("figures")');
+    expect(src("src/app/(desk)/export/[kind]/route.ts")).toMatch(/params\.kind === "invoices"\) \{\n\s+const noFigures = await guardRoute\("figures"\)/);
+    expect(src("src/server/tl/shell.ts")).toContain('(await checkAccess("figures")).ok ? owed.overdueCount : 0');
+    expect(src("src/app/(desk)/kpi/page.tsx")).toMatch(/\{arAccess\.ok \? \(\s*<li>\s*<Link href="\/invoices">Still out/);
+    expect(src("src/app/(desk)/kpi/report/page.tsx")).toContain("{!arAccess.ok ? null : <h2>Money owed</h2>}");
+    expect(src("src/app/(desk)/customers/[id]/page.tsx")).toContain('{arAccess.ok ? <Stat label="Still out"');
+    expect(src("src/app/(desk)/alerts/page.tsx")).toContain("alertsFor(all.alerts, figures.ok)");
+    const drawer = src("src/components/desk/load-view.tsx");
+    expect(drawer).toContain('const seesAr = may("figures")');
+    expect(drawer).toContain('{seesAr ? gate(invoiceSec, "bill") : null}');
+    expect(drawer).toContain("{load.paymentStatus && seesAr ? (");
+    expect(drawer).toContain("alertsFor(byLoad.get(id) ?? [], seesAr)");
+  });
+
+  it("an overdue invoice is not an alert for someone without figures; every other alert is", () => {
+    const a = (code: Alert["code"]): Alert => ({ key: code, code, level: "warn", loadId: "L", loadNumber: null, message: "" });
+    const all = [a("INVOICE_OVERDUE"), a("READY_TO_INVOICE")];
+    expect(alertsFor(all, true).map((x) => x.code)).toEqual(["INVOICE_OVERDUE", "READY_TO_INVOICE"]);
+    expect(alertsFor(all, false).map((x) => x.code)).toEqual(["READY_TO_INVOICE"]);
   });
 });

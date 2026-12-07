@@ -26,7 +26,7 @@ const inv = (o: Partial<MoneyInvoice> & { id: string }): MoneyInvoice => ({
   inQbo: true,
   ...o
 });
-const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] }, escrow: [], phone: [] };
+const base: MoneyInput = { invoices: [], statements: [], fuelLines: [], qbo: { connected: true, lastSyncAt: T.getTime() + 1 }, truncated: false, payroll: { now: T.getTime(), sent: [] }, escrow: [], phone: [], credits: { credits: [], payments: [] } };
 const run = (o: Partial<MoneyInput>) => moneyIntegrity({ ...base, ...o });
 const check = (o: Partial<MoneyInput>, key: string) => run(o).checks.find((c) => c.key === key)!;
 
@@ -40,8 +40,8 @@ describe("the day a lease ended", () => {
 });
 
 describe("money integrity", () => {
-  it("has the eleven checks, in order, each with a label and a reason", () => {
-    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck", "escrow_due_back", "phone_pay_not_delivered"]);
+  it("has the twelve checks, in order, each with a label and a reason", () => {
+    expect(MONEY_CHECKS.map((c) => c.key)).toEqual(["invoice_lines_total", "payments_over_total", "load_projection", "settled_load_voided", "fuel_deducted_twice", "fuel_voided_after_deduction", "qbo_mismatch", "factor_mismatch", "payroll_run_stuck", "escrow_due_back", "phone_pay_not_delivered", "customer_credit_balance"]);
     expect(run({}).checks.map((c) => c.key)).toEqual(MONEY_CHECKS.map((c) => c.key));
     expect(run({}).checks.every((c) => c.label && c.why)).toBe(true);
   });
@@ -202,5 +202,24 @@ describe("phone_pay_not_delivered (settlements plan 5.3, N-30)", () => {
     expect([c.failed, c.examples[0]!.label, c.examples[0]!.detail, c.examples[0]!.href]).toEqual([1, "ST-0042", "Pat Lee: the phone bridge refused it (lines check)", "/settlements/s1"]);
     expect(check({ phone: [] }, "phone_pay_not_delivered").failed).toBe(0);
     expect(check({ phone: undefined }, "phone_pay_not_delivered").state).toBe("not_checked");
+  });
+});
+
+describe("customer_credit_balance (Invoices review 3.2)", () => {
+  const credit = (o: Partial<{ amountCents: number; status: string; uses: Array<{ kind: string; cents: number; paymentRef: string | null }> }> = {}) => ({ id: "k1", customerId: "c1", customer: "Acme", amountCents: 10_000, status: "open", uses: [], ...o });
+  it("passes a credit partly spent, with its payment matched to the cent", () => {
+    const c = check({ credits: { credits: [credit({ uses: [{ kind: "applied", cents: 4_000, paymentRef: "cb:1" }] })], payments: [{ ref: "cb:1", cents: 4_000, invoiceId: "i1", invoiceNumber: "INV-1" }] } }, "customer_credit_balance");
+    expect([c.checked, c.failed]).toEqual([2, 0]);
+  });
+  it("fails a credit used past its amount, a wrong state, and a payment from credit with no use behind it", () => {
+    const over = check({ credits: { credits: [credit({ status: "applied", uses: [{ kind: "applied", cents: 12_000, paymentRef: "cb:1" }] })], payments: [] } }, "customer_credit_balance");
+    expect(over.failed).toBe(1);
+    const state = check({ credits: { credits: [credit({ status: "applied" })], payments: [] } }, "customer_credit_balance");
+    expect(state.examples[0]!.detail).toContain("used up");
+    const orphan = check({ credits: { credits: [], payments: [{ ref: "cb:9", cents: 500, invoiceId: "i2", invoiceNumber: "INV-2" }] } }, "customer_credit_balance");
+    expect(orphan.examples[0]!.href).toBe("/invoices/i2");
+  });
+  it("is not checked when credits were not read", () => {
+    expect(check({ credits: undefined }, "customer_credit_balance").state).toBe("not_checked");
   });
 });

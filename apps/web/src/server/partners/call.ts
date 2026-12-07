@@ -25,10 +25,16 @@ export { notImplemented };
 /** Maximum wait for a synchronous partner call that may move money, so a hung socket releases and becomes unconfirmed rather than tying up the request. */
 export const PARTNER_CALL_TIMEOUT_MS = 15_000;
 
-/** Races an in-flight partner adapter call against `timeoutMs` (clearing the timer cleanly on settlement) and converts throws/timeouts into `upstream_error`. */
-export async function withPartnerTimeout<T>(call: Promise<PartnerResult<T>>, provider: string, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<PartnerResult<T>> {
+/**
+ * The capabilities whose calls are held to PARTNER_CALL_TIMEOUT_MS: payroll (pays drivers), factoring (sells and settles invoices) and accounting (QuickBooks), the calls that move or book
+ * money (Invoices review Phase 5, finding 13). A hung socket there would hold a person's request, or a nightly sync, for as long as the company's server cared to wait.
+ */
+export const TIMED_CAPABILITIES: ReadonlySet<string> = new Set(["payroll", "factoring", "accounting"]);
+
+/** Races a call against `timeoutMs` (clearing the timer cleanly on settlement); a throw or the clock running out answers `failed()`. */
+export async function raceTimeout<T>(call: Promise<T>, failed: () => T, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Prevent unhandled rejection if the underlying adapter rejects after the timeout has already won the race.
+  // Prevent unhandled rejection if the underlying call rejects after the timeout has already won the race.
   void call.catch(() => {});
   try {
     const timedOut = new Promise<never>((_, reject) => {
@@ -36,10 +42,15 @@ export async function withPartnerTimeout<T>(call: Promise<PartnerResult<T>>, pro
     });
     return await Promise.race([call, timedOut]);
   } catch {
-    return err("upstream_error", `${providerName(provider)} did not answer.`);
+    return failed();
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/** Races an in-flight partner adapter call against `timeoutMs` and converts throws/timeouts into `upstream_error`. */
+export async function withPartnerTimeout<T>(call: Promise<PartnerResult<T>>, provider: string, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<PartnerResult<T>> {
+  return raceTimeout(call, () => err("upstream_error", `${providerName(provider)} did not answer.`), timeoutMs);
 }
 
 const stub: Adapter<never, never> = async ({ provider }) => notImplemented(provider);
@@ -239,7 +250,7 @@ export async function callPartner<K extends Capability>(capability: K, requested
     if (!gate.ok) return { provider, result: err("not_configured", gate.error) };
   }
   let result: PartnerResult<AdapterShapes[K]["out"]>;
-  if (capability === "payroll") {
+  if (TIMED_CAPABILITIES.has(capability)) {
     result = await withPartnerTimeout((partnerAdapters[capability] as Adapter<AdapterShapes[K]["in"], AdapterShapes[K]["out"]>)({ provider, input, secret: reader }), provider);
   } else {
     try {

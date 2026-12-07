@@ -129,8 +129,28 @@ export function projectToLoads(i: ProjectionInput): LoadProjection[] {
   });
 }
 
+/**
+ * The external id an overpayment's supplemental payment carries: this prefix and the id of the payment it came in with (Invoices review Phase 1.2). It ties the two so taking the first
+ * back takes the second back too. It is the desk's own link, not a partner's id, so the audit never shows it as one.
+ */
+export const OVERPAY_LINK = "over-of:";
+export const isOverpayLink = (externalId: string | null | undefined): boolean => !!externalId && externalId.startsWith(OVERPAY_LINK);
+
 /** Who recorded a payment, in words, for the audit entry. */
-const SOURCE_LABEL: Record<string, string> = { desk: "Typed on the desk", factor: "Factor's status", accounting: "Accounting system", import: "Imported", credit: "Credit memo", legacy: "Before payments were kept one by one" };
+const SOURCE_LABEL: Record<string, string> = { desk: "Typed on the desk", factor: "Factor's status", accounting: "Accounting system", import: "Imported", credit: "Credit memo", credit_balance: "Customer credit", legacy: "Before payments were kept one by one" };
+
+/** The external id a payment made from a customer credit carries (Invoices review 3.2): its use rows name it, so taking the payment back puts the money back on the credit. */
+export const CREDIT_PAY_PREFIX = "cb:";
+
+/**
+ * A payment's id in a partner's own system (a QuickBooks payment, a factor's line), or null when the row carries one of the desk's own ties instead: an overpayment's link to the payment it
+ * came in with, a customer credit's, or a credit memo's id. The read API names only a partner's id as `external_id` (Invoices review Phase 5), as the audit names only it as "Partner id".
+ */
+export const partnerPaymentId = (p: { source: string; externalId: string | null }): string | null => {
+  const id = p.externalId?.trim() ?? "";
+  if (id === "" || isOverpayLink(id) || id.startsWith(CREDIT_PAY_PREFIX) || p.source === "credit" || p.source === "credit_balance") return null;
+  return id;
+};
 
 /**
  * Everything a payment row said, as the fields of an audit entry, for when the row is taken back and its row goes (a bounced check, a payment on the wrong invoice): its amount, the day it
@@ -147,7 +167,8 @@ export function paymentAuditFields(
   if (p.reference?.trim()) out.Reference = p.reference.trim();
   if (p.payer?.trim()) out.Payer = p.payer.trim();
   if (p.source) out["Recorded from"] = SOURCE_LABEL[p.source] ?? p.source;
-  if (p.externalId?.trim()) out["Partner id"] = p.externalId.trim();
+  if (p.externalId?.trim() && !isOverpayLink(p.externalId) && !p.externalId.startsWith(CREDIT_PAY_PREFIX)) out["Partner id"] = p.externalId.trim();
+  else if (isOverpayLink(p.externalId)) out["Came in with"] = "The payment on the invoice it was billed over";
   if (p.note?.trim()) out.Note = p.note.trim();
   return out;
 }

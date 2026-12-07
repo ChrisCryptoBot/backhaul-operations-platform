@@ -47,6 +47,15 @@ export function amountOf(text: string): number | null | "bad" {
   return Number.parseInt(whole!, 10) + Number.parseInt(cents.padEnd(2, "0"), 10) / 100;
 }
 
+/** Whether an amount in a factor's file is written as a negative: "-300", "$-300", "-$300" or "(300.00)". amountOf reads its size; this keeps the sign it drops. */
+export function isNegativeAmount(text: string): boolean {
+  const t = text.trim().replace(/[$,\s]/g, "");
+  return t.startsWith("-") || (t.startsWith("(") && t.endsWith(")"));
+}
+
+/** The statuses whose amount is money that came in (an advance, a customer's payment): a negative there is a mistake in the file, never a figure to record (Invoices review Phase 5). */
+const MONEY_IN: ReadonlySet<FactorStatus> = new Set(["funded", "paid"]);
+
 export type StatusRow = {
   /** The line in the file (the header is line 1). */
   line: number;
@@ -83,6 +92,8 @@ export function readFactorStatus(text: string): StatusFile {
     if (!invoice && !reference) errors.push("No invoice number or reference.");
     if (!status) errors.push(statusText ? `"${statusText}" is not a status the desk knows (funded, rejected, paid, chargeback).` : "No status.");
     if (amount === "bad") errors.push(`"${cell(r, col.amount)}" is not an amount.`);
+    // A charge back is often written as a negative, and is read by its size; an advance or a payment never is (finding 14: "paid -300" was read as 300 paid).
+    else if (amount != null && status && MONEY_IN.has(status) && isNegativeAmount(cell(r, col.amount))) errors.push(`"${cell(r, col.amount)}" is a negative amount: a ${status} line is money that came in, so it cannot be below zero. Check this line with the factor.`);
     return { line: n + 2, invoice, reference, status, statusText, amount: amount === "bad" ? null : amount, reason: cell(r, col.reason).slice(0, 200) || null, date: cell(r, col.date).slice(0, 20) || null, errors };
   });
   const found = (Object.keys(col) as Array<keyof typeof col>).filter((k) => col[k] >= 0);

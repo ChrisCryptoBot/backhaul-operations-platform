@@ -2,7 +2,7 @@ import { terminalFilter, type Terminals } from "@/lib/scope";
 import { Prisma } from "@prisma/client";
 import { grossOf } from "@/lib/load-gross";
 import { dueAt, isOverdue } from "@/lib/overdue";
-import { customerTermsMap } from "./customers";
+import { customerTermsMap, termsIn } from "./customers";
 import { prisma } from "@/lib/db";
 import { defaultInvoiceNumber, invoiceBasis, invoiceReadiness, owedOf, parseBilledExtras, revisedInvoiceNumber, type AlreadyBilled } from "@/lib/invoicing";
 import { billedOf } from "@/lib/billed";
@@ -12,7 +12,7 @@ import { notQuote } from "@/lib/quote-status";
 import { toAnalyticsInput, num, numOrNull } from "./convert";
 import { detentionOfLoad } from "./detention";
 import { podStopsMissing } from "./documents";
-import { alreadyBilledFor, openSupplementalBalanceByLoad, voidedInvoiceNumbers } from "./invoicing";
+import { alreadyBilledFor, openSupplementalBalanceByLoad, podRequiredFor, voidedInvoiceNumbers } from "./invoicing";
 import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
@@ -176,7 +176,8 @@ export const agingFor = agingSummary;
 import { pickerOptions, rankDrivers, withoutPay } from "./driver-rank";
 import { currentTerminal } from "./terminal";
 import { allowedFor, currentAllowed } from "./scope";
-import { inTerminal } from "./terminal-sql";
+import { inTerminal, terminalSetSql } from "./terminal-sql";
+import { centralMidnight, centralParts } from "@/lib/zoned";
 import { agingSummary } from "./aging";
 import { rateConTotal } from "@/lib/pay";
 import { openHandoffByLoad } from "./relay";
@@ -274,8 +275,9 @@ const invoiceSearch = (q?: string) => {
 };
 
 /** A filter on the invoices that are out: late (on the desk's calendar), part paid, or gone to a factor. */
-export type InvoiceShow = "overdue" | "part" | "factored";
+export type InvoiceShow = "overdue" | "part" | "factored" | "unsent";
 export const INVOICE_SHOWS: Array<{ key: InvoiceShow; label: string }> = [
+  { key: "unsent", label: "Not sent" },
   { key: "overdue", label: "Overdue" },
   { key: "part", label: "Part paid" },
   { key: "factored", label: "With a factor" }
@@ -288,62 +290,144 @@ export const INVOICE_SORT_KEYS = ["sent", "customer", "broker", "invoice", "amou
 
 type InvoiceFilters = { q?: string; terminal?: Terminals; show?: InvoiceShow | null };
 
+/**
+ * Which of these loads the person may reach, for a list that must not link to an invoice they cannot open (Invoices review 1.4, all or nothing). Null when they are not limited
+ * (everything is theirs), so the caller asks nothing.
+ */
+async function loadsInside(ids: string[], workspaceId: string, allowed: Terminals): Promise<Set<string> | null> {
+  if (allowed == null) return null;
+  const want = [...new Set(ids)];
+  const inside = new Set<string>();
+  for (let i = 0; i < want.length; i += 1000) {
+    for (const r of await prisma.load.findMany({ where: { id: { in: want.slice(i, i + 1000) }, workspaceId, ...inTerminal(allowed) }, select: { id: true } })) inside.add(r.id);
+  }
+  return inside;
+}
+
 /** An invoice that carries several loads (docs/MONEY_PLAN.md, rule G), with its own money. */
 export type SharedInvoice = { id: string; number: string; total: number; paidTotal: number; status: string; paidAt: Date | null; loadIds: string[] };
 
+/** An invoice that counts: not void, not a credit memo, not a supplemental (each of those is listed its own way). */
+const LIVE_INVOICE = { kind: "invoice", supplementOfId: null, status: { not: "void" } };
+const LIVE_INVOICE_SQL = (alias: string) => Prisma.sql`${Prisma.raw(alias)}.kind = 'invoice' and ${Prisma.raw(alias)}.supplement_of_id is null and ${Prisma.raw(alias)}.status <> 'void'`;
+
 /**
- * The invoices of several loads, so a list shows each of them once. The lead load stands for the invoice in a list and carries the invoice's own money; the others are left out of the
- * list. The lead is the first load in line order: the order projectToLoads (lib/invoice-records.ts, rule A) shares money out in, so a part payment always reaches the lead first. Few invoices
- * are shared, so this is one small read.
+ * The invoices of several loads among the given loads, read for the rows on one page only (Invoices review 4.1: once the whole workspace's shared invoices were read on every list,
+ * up to four times a list). A load listed for such an invoice is its lead (invoice_loads.is_lead, kept by the database, 4.2): the invoice's own money and every load on it, in line
+ * order (the order projectToLoads shares money out in, so a part payment always reaches the lead first). One array parameter, however long the history.
  */
-export async function sharedInvoices(workspaceId: string): Promise<{ lead: Map<string, SharedInvoice>; others: Map<string, string> }> {
-  const rows = await prisma.$queryRaw<Array<{ id: string; number: string; total: string; paid_total: string; status: string; paid_at: Date | null; load_ids: string[] }>>`
-    select i.id, i.number, i.total::text as total, i.paid_total::text as paid_total, i.status, i.paid_at, array_agg(il.load_id order by (select min(x.sort) from invoice_lines x where x.invoice_id = i.id and x.load_id = il.load_id) nulls last, il.load_id) as load_ids
-    from invoices i join invoice_loads il on il.invoice_id = i.id
-    where i.workspace_id = ${workspaceId} and i.kind = 'invoice' and i.supplement_of_id is null and i.status <> 'void'
-    group by i.id having count(*) > 1`;
+export async function sharedInvoicesOf(loadIds: string[], workspaceId: string): Promise<Map<string, SharedInvoice>> {
   const lead = new Map<string, SharedInvoice>();
-  const others = new Map<string, string>();
+  if (loadIds.length === 0) return lead;
+  const rows = await prisma.$queryRaw<Array<{ id: string; number: string; total: string; paid_total: string; status: string; paid_at: Date | null; load_ids: string[] }>>`
+    select i.id, i.number, i.total::text as total, i.paid_total::text as paid_total, i.status, i.paid_at,
+      array_agg(il.load_id order by il.is_lead desc, (select min(x.sort) from invoice_lines x where x.invoice_id = i.id and x.load_id = il.load_id) nulls last, il.load_id) as load_ids
+    from invoices i join invoice_loads il on il.invoice_id = i.id
+    where i.workspace_id = ${workspaceId} and ${LIVE_INVOICE_SQL("i")}
+      and exists (select 1 from invoice_loads z where z.invoice_id = i.id and z.is_lead and z.load_id = any(${[...new Set(loadIds)]}))
+    group by i.id having count(*) > 1`;
   for (const r of rows) {
-    const leadId = r.load_ids[0]!;
-    lead.set(leadId, { id: r.id, number: r.number, total: new Prisma.Decimal(r.total).toNumber(), paidTotal: new Prisma.Decimal(r.paid_total).toNumber(), status: r.status, paidAt: r.paid_at, loadIds: r.load_ids });
-    for (const id of r.load_ids.slice(1)) others.set(id, leadId);
+    lead.set(r.load_ids[0]!, { id: r.id, number: r.number, total: new Prisma.Decimal(r.total).toNumber(), paidTotal: new Prisma.Decimal(r.paid_total).toNumber(), status: r.status, paidAt: r.paid_at, loadIds: r.load_ids });
   }
-  return { lead, others };
+  return lead;
 }
 
-/** The loads an invoice list is made of: the scope, the search, the terminal and the filter. "Overdue" is worked out on the desk's calendar by the database and comes back as the loads it names. */
+/** The local midnight that starts the day `days` before `now`'s day, on the desk's calendar, as an instant. */
+function localDayStart(now: Date, days: number, tz: string): Date {
+  const p = centralParts(now.getTime(), tz);
+  const d = new Date(Date.UTC(p.y, p.m0, p.d - days));
+  return new Date(centralMidnight(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), tz));
+}
+
+/**
+ * Overdue as a condition on the loads themselves (Invoices review 4.2): due is the invoice's day on the desk's calendar plus its terms, and it is late once that day has passed. For
+ * terms of t days that is "invoiced before the local midnight t days before today", so the filter is one bound per terms value in use (a handful), never the list of late loads
+ * (31,364 ids at 100,000 invoices before).
+ */
+async function overdueWhere(workspaceId: string, now: Date): Promise<object> {
+  const tz = await workspaceTimezone(workspaceId);
+  const terms = await prisma.load.groupBy({ by: ["payTermsDays"], where: { workspaceId, deletedAt: null, paymentStatus: "invoiced", invoicedAt: { not: null } } });
+  const bounds = terms.map((t) => ({ payTermsDays: t.payTermsDays, invoicedAt: { lt: localDayStart(now, t.payTermsDays ?? 0, tz) } }));
+  return { paymentStatus: "invoiced", OR: bounds.length > 0 ? bounds : [{ id: { in: [] } }] };
+}
+
+/** The loads an invoice list is made of: the scope, the search, the terminal and the filter. */
 async function invoiceWhere(scope: InvoiceScope, workspaceId: string, f: InvoiceFilters, now = new Date()) {
   const and: object[] = [INVOICEABLE, inTerminal(f.terminal ?? null)];
   const search = invoiceSearch(f.q);
   if (scope === "ready") and.push(search);
   else {
-    // An invoice of several loads shows once, as its lead load. A search for any of its loads (or its number) finds it.
-    const shared = await sharedInvoices(workspaceId);
-    if (shared.others.size === 0) and.push(search);
-    else {
-      const otherIds = [...shared.others.keys()];
-      const text = (f.q ?? "").trim();
-      const viaOthers = text ? (await prisma.load.findMany({ where: { id: { in: otherIds }, deletedAt: null, ...invoiceSearch(text) }, select: { id: true } })).map((x) => shared.others.get(x.id)!) : [];
-      and.push(viaOthers.length > 0 ? { OR: [search, { id: { in: viaOthers } }] } : search);
-      and.push({ id: { notIn: otherIds } });
-    }
+    // An invoice of several loads shows once, as its lead load: a load that is on a live invoice and is not its lead is left out. A search for any of its loads (or its number) finds
+    // the lead. Both are conditions on invoice_loads.is_lead, so nothing here grows with history (4.2).
+    const text = (f.q ?? "").trim();
+    and.push(text ? { OR: [search, { invoiceLoads: { some: { isLead: true, invoice: { ...LIVE_INVOICE, loads: { some: { load: { deletedAt: null, ...search } } } } } } }] } : search);
+    and.push({ invoiceLoads: { none: { isLead: false, invoice: LIVE_INVOICE } } });
   }
-  if (f.show === "part") {
-    // An invoice of several loads is part paid when the invoice is (its own paid total), not when its lead load happens to show a share.
-    const partLeads = scope === "ready" ? [] : [...(await sharedInvoices(workspaceId)).lead.entries()].filter(([, inv]) => inv.paidTotal > 0).map(([id]) => id);
-    and.push(partLeads.length > 0 ? { OR: [{ paidAmount: { gt: 0 } }, { id: { in: partLeads } }] } : { paidAmount: { gt: 0 } });
-  }
+  // An invoice of several loads is part paid when the invoice is (its own paid total), not when its lead load happens to show a share.
+  if (f.show === "part") and.push(scope === "ready" ? { paidAmount: { gt: 0 } } : { OR: [{ paidAmount: { gt: 0 } }, { invoiceLoads: { some: { isLead: true, invoice: { ...LIVE_INVOICE, paidTotal: { gt: 0 }, loads: { some: { isLead: false } } } } } }] });
   if (f.show === "factored") and.push({ factoringStatus: { not: "none" } });
+  // Not sent yet (Invoices review 2.2): an invoice record with no send on it. Imported history with no record is not listed: it went out before the desk.
+  if (f.show === "unsent") and.push({ invoiceLoads: { some: { invoice: { ...LIVE_INVOICE, sentAt: null } } } });
+  if (f.show === "overdue") and.push(await overdueWhere(workspaceId, now));
+  return { workspaceId, deletedAt: null, ...SCOPE_WHERE[scope], AND: and };
+}
+
+/** A search word for ILIKE, the way Prisma's `contains` sends it: not escaped, so a _ or % in it is a LIKE wildcard in both forms (the agreement test holds them to that). */
+const likeWord = (t: string) => `%${t}%`;
+const searchSql = (alias: string, q?: string) => {
+  const terms = (q ?? "").split(/\s+/).filter(Boolean).slice(0, 6);
+  const a = Prisma.raw(alias);
+  return terms.length === 0
+    ? Prisma.sql`true`
+    : Prisma.join(
+        terms.map((t) => {
+          const w = likeWord(t);
+          return Prisma.sql`(${a}.invoice_number ilike ${w} or ${a}.load_number ilike ${w} or ${a}.rate_con_number ilike ${w} or ${a}.pro_number ilike ${w} or ${a}.po_number ilike ${w} or ${a}.bol_number ilike ${w} or ${a}.broker_name ilike ${w})`;
+        }),
+        " and "
+      );
+};
+
+/**
+ * The same list as `invoiceWhere`, in SQL over `loads l`, for the two orders the database works out from more than one column (Due and Amount, 4.3). Kept in step with it by
+ * tests/integration/invoices-r5-phase4.integration.test.ts, which compares the two over every scope, filter and a search.
+ */
+async function invoiceWhereSql(scope: InvoiceScope, workspaceId: string, f: InvoiceFilters, now = new Date()): Promise<Prisma.Sql> {
+  const parts: Prisma.Sql[] = [
+    Prisma.sql`l.workspace_id = ${workspaceId} and l.deleted_at is null`,
+    scope === "ready" ? Prisma.sql`l.payment_status is null` : scope === "out" ? Prisma.sql`l.payment_status = 'invoiced'` : scope === "paid" ? Prisma.sql`l.payment_status = 'paid'` : Prisma.sql`true`,
+    Prisma.sql`(l.status = 'completed' or (l.status = 'tonu' and l.tonu_revenue > 0))`
+  ];
+  const terminal = terminalSetSql(f.terminal ?? null, workspaceId);
+  if (terminal !== Prisma.empty) parts.push(Prisma.sql`true ${terminal}`);
+  const text = (f.q ?? "").trim();
+  if (scope === "ready" || !text) parts.push(searchSql("l", f.q));
+  else
+    parts.push(Prisma.sql`(${searchSql("l", f.q)} or exists (select 1 from invoice_loads sa join invoices si on si.id = sa.invoice_id and ${LIVE_INVOICE_SQL("si")}
+      where sa.load_id = l.id and sa.is_lead and exists (select 1 from invoice_loads sb join loads o on o.id = sb.load_id where sb.invoice_id = si.id and o.deleted_at is null and ${searchSql("o", f.q)})))`);
+  if (scope !== "ready") parts.push(Prisma.sql`not exists (select 1 from invoice_loads nx join invoices ni on ni.id = nx.invoice_id and ${LIVE_INVOICE_SQL("ni")} where nx.load_id = l.id and not nx.is_lead)`);
+  if (f.show === "part")
+    parts.push(
+      scope === "ready"
+        ? Prisma.sql`l.paid_amount > 0`
+        : Prisma.sql`(l.paid_amount > 0 or exists (select 1 from invoice_loads pa join invoices pi on pi.id = pa.invoice_id and ${LIVE_INVOICE_SQL("pi")}
+            where pa.load_id = l.id and pa.is_lead and pi.paid_total > 0 and exists (select 1 from invoice_loads pb where pb.invoice_id = pi.id and not pb.is_lead)))`
+    );
+  if (f.show === "factored") parts.push(Prisma.sql`l.factoring_status <> 'none'`);
+  if (f.show === "unsent") parts.push(Prisma.sql`exists (select 1 from invoice_loads ua join invoices ui on ui.id = ua.invoice_id and ${LIVE_INVOICE_SQL("ui")} where ua.load_id = l.id and ui.sent_at is null)`);
   if (f.show === "overdue") {
     const tz = await workspaceTimezone(workspaceId);
-    const late = await prisma.$queryRaw<Array<{ id: string }>>`
-      select l.id from loads l
-      where l.workspace_id = ${workspaceId} and l.deleted_at is null and l.payment_status = 'invoiced' and l.invoiced_at is not null
-        and ((l.invoiced_at at time zone 'UTC') at time zone ${tz})::date + coalesce(l.pay_terms_days, 0) < (${now}::timestamp at time zone 'UTC' at time zone ${tz})::date`;
-    and.push({ id: { in: late.map((r) => r.id) } });
+    parts.push(Prisma.sql`(l.payment_status = 'invoiced' and l.invoiced_at is not null
+      and ((l.invoiced_at at time zone 'UTC') at time zone ${tz})::date + coalesce(l.pay_terms_days, 0) < (${now}::timestamp at time zone 'UTC' at time zone ${tz})::date)`);
   }
-  return { workspaceId, deletedAt: null, ...SCOPE_WHERE[scope], AND: and };
+  return Prisma.join(parts, " and ");
+}
+
+/** For the agreement test only: the ids each form of the list's where picks. */
+export async function invoiceWhereBothForTest(scope: InvoiceScope, workspaceId: string, f: InvoiceFilters, now = new Date()) {
+  const viaPrisma = (await prisma.load.findMany({ where: await invoiceWhere(scope, workspaceId, f, now), select: { id: true } })).map((r) => r.id).sort();
+  const viaSql = (await prisma.$queryRaw<Array<{ id: string }>>`select l.id from loads l where ${await invoiceWhereSql(scope, workspaceId, f, now)}`).map((r) => r.id).sort();
+  return { viaPrisma, viaSql };
 }
 
 export async function countInvoices(scope: InvoiceScope, workspaceId = currentWorkspaceId(), q?: string, terminal: Terminals = null, show: InvoiceShow | null = null) {
@@ -375,55 +459,41 @@ const orderFor = (scope: InvoiceScope, sort: InvoiceSort): Prisma.LoadOrderByWit
   return [field[sort.key]!, { id: "asc" }];
 };
 
-export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: { scope?: InvoiceScope; skip?: number; take?: number; q?: string; terminal?: Terminals; show?: InvoiceShow | null; sort?: InvoiceSort; lean?: boolean } = {}) {
+export async function listInvoiceRows(
+  workspaceId = currentWorkspaceId(),
+  opts: { scope?: InvoiceScope; skip?: number; take?: number; q?: string; terminal?: Terminals; show?: InvoiceShow | null; sort?: InvoiceSort; lean?: boolean; /** The person's own terminals (not the header's choice): what they may open. */ allowed?: Terminals } = {}
+) {
   const scope = opts.scope ?? "all";
   const light = scope === "paid" || scope === "out";
-  const where = await invoiceWhere(scope, workspaceId, { q: opts.q, terminal: opts.terminal, show: opts.show });
   const loadRows = async () => {
     if (opts.sort?.key === "due" || opts.sort?.key === "amount") {
-      const dir = opts.sort.dir === "asc" ? 1 : -1;
-      const sortKey = opts.sort.key;
-      // A shared invoice's lead row shows the invoice's own money, so it sorts by that too, not by the lead load's share.
-      const sharedForSort = sortKey === "amount" && scope !== "ready" ? await sharedInvoices(workspaceId) : null;
-      const pairs: Array<{ id: string; v: number | null }> =
-        sortKey === "due"
-          ? (await prisma.load.findMany({ where, select: { id: true, invoicedAt: true, payTermsDays: true } })).map((m) => ({
-              id: m.id,
-              v: dueAt(m.invoicedAt, m.payTermsDays)?.getTime() ?? null
-            }))
-          : (await prisma.load.findMany({
-              where,
-              select: { id: true, status: true, invoicedAmount: true, paidAmount: true, quotedRevenue: true, fuelSurcharge: true, tonuRevenue: true }
-            })).map((m) => {
-              if (scope === "ready") {
-                const b = invoiceBasis({ status: m.status, quotedRevenue: num(m.quotedRevenue), fuelSurcharge: num(m.fuelSurcharge), tonuRevenue: numOrNull(m.tonuRevenue) });
-                return { id: m.id, v: new Prisma.Decimal(b.rate).plus(b.surcharge).toNumber() };
-              }
-              const inv = sharedForSort?.lead.get(m.id);
-              if (inv) {
-                if (scope === "paid") return { id: m.id, v: inv.paidTotal > 0 ? inv.paidTotal : inv.total };
-                const left = new Prisma.Decimal(inv.total).minus(inv.paidTotal);
-                return { id: m.id, v: left.isNegative() ? 0 : left.toNumber() };
-              }
-              const billed =
-                m.invoicedAmount != null
-                  ? num(m.invoicedAmount)
-                  : billedOf({ invoicedAmount: null, status: m.status, quotedRevenue: num(m.quotedRevenue), fuelSurcharge: numOrNull(m.fuelSurcharge), tonuRevenue: numOrNull(m.tonuRevenue) });
-              if (scope === "paid") return { id: m.id, v: m.paidAmount != null ? num(m.paidAmount) : billed };
-              const paid = m.paidAmount != null ? num(m.paidAmount) : null;
-              return { id: m.id, v: paid != null ? (owedOf(billed, paid) ?? billed) : billed };
-            });
-      pairs.sort((a, b) => {
-        const va = a.v;
-        const vb = b.v;
-        if (va == null && vb == null) return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-        if (va == null) return 1;
-        if (vb == null) return -1;
-        if (va !== vb) return (va - vb) * dir;
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-      });
-      const from = opts.skip ?? 0;
-      const ids = (opts.take ? pairs.slice(from, from + opts.take) : pairs.slice(from)).map((m) => m.id);
+      // Ordered and cut to the page by the database (Invoices review 4.3): once every matching load was read and sorted here, 3 to 4 seconds at 100,000 invoices.
+      const dir = opts.sort.dir === "asc" ? Prisma.sql`asc` : Prisma.sql`desc`;
+      const tz = await workspaceTimezone(workspaceId);
+      // Due: the day it was invoiced on the desk's calendar plus its terms, at the same time of day (lib/overdue.ts dueAt).
+      const due = Prisma.sql`(((l.invoiced_at at time zone 'UTC') at time zone ${tz}) + make_interval(days => coalesce(l.pay_terms_days, 0))) at time zone ${tz}`;
+      const billed = Prisma.sql`coalesce(l.invoiced_amount, case when l.status = 'tonu' then coalesce(l.tonu_revenue, 0) else l.quoted_revenue + coalesce(l.fuel_surcharge, 0) end)`;
+      // Amount, as the row shows it: to invoice, the rate and surcharge; paid, what came in (else what was billed); out, what is still owed. A shared invoice's lead row shows the
+      // invoice's own money, so it sorts by that, not by the lead load's share.
+      const amount =
+        scope === "ready"
+          ? Prisma.sql`case when l.status = 'tonu' then coalesce(l.tonu_revenue, 0) else l.quoted_revenue + coalesce(l.fuel_surcharge, 0) end`
+          : scope === "paid"
+            ? Prisma.sql`case when sh.total is not null then (case when sh.paid_total > 0 then sh.paid_total else sh.total end) else coalesce(l.paid_amount, ${billed}) end`
+            : Prisma.sql`case when sh.total is not null then greatest(sh.total - sh.paid_total, 0) else (case when l.paid_amount is null then ${billed} else greatest(${billed} - l.paid_amount, 0) end) end`;
+      const shared =
+        opts.sort.key === "amount" && scope !== "ready"
+          ? // The workspace's shared invoices, read once and joined by their lead load (a load is on one live invoice at most), not looked up row by row: at 100,000 invoices a
+            // per-row lookup took Paid by Amount to 2.9 s.
+            Prisma.sql`left join (select sa.load_id, si.total, si.paid_total from invoice_loads sa join invoices si on si.id = sa.invoice_id and ${LIVE_INVOICE_SQL("si")}
+              where si.workspace_id = ${workspaceId} and sa.is_lead and exists (select 1 from invoice_loads sb where sb.invoice_id = si.id and not sb.is_lead)) sh on sh.load_id = l.id`
+          : Prisma.empty;
+      const key = opts.sort.key === "due" ? due : amount;
+      const page = opts.take ? Prisma.sql`limit ${opts.take} offset ${opts.skip ?? 0}` : Prisma.sql`offset ${opts.skip ?? 0}`;
+      const ids = (
+        await prisma.$queryRaw<Array<{ id: string }>>`select l.id from loads l ${shared} where ${await invoiceWhereSql(scope, workspaceId, { q: opts.q, terminal: opts.terminal, show: opts.show })}
+          order by ${key} ${dir} nulls last, l.id collate "C" asc ${page}`
+      ).map((r) => r.id);
       if (ids.length === 0) return [];
       const found = light
         ? await prisma.load.findMany({ where: { id: { in: ids } } })
@@ -431,6 +501,8 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
       const byId = new Map(found.map((l) => [l.id, l]));
       return ids.map((id) => byId.get(id)).filter((l): l is NonNullable<typeof l> => l != null);
     }
+    // Built only here: the Due and Amount orders above use its SQL form, and Overdue's bounds cost a query.
+    const where = await invoiceWhere(scope, workspaceId, { q: opts.q, terminal: opts.terminal, show: opts.show });
     return light
       ? prisma.load.findMany({
           where,
@@ -454,10 +526,10 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
   type FullLoad = Prisma.LoadGetPayload<{ include: { stops: true; vehicle: { include: { costProfile: true } } } }>;
   const loads: FullLoad[] = light ? rawLoads.map((l) => ({ ...l, stops: [], vehicle: null })) : (rawLoads as FullLoad[]);
   // Only a load waiting to be invoiced is offered a number, and one that was invoiced and taken back is offered the next revision of it.
-  const [voidedNumbers, missingPods, billedTwice] =
+  const [voidedNumbers, missingPods, billedTwice, podRequired] =
     scope === "ready"
-      ? await Promise.all([voidedInvoiceNumbers(loads.map((l) => l.id), workspaceId), podStopsMissing(loads.map((l) => l.id), workspaceId), alreadyBilledFor(loads, workspaceId)])
-      : [new Map<string, Set<string>>(), new Map<string, number>(), new Map<string, AlreadyBilled>()];
+      ? await Promise.all([voidedInvoiceNumbers(loads.map((l) => l.id), workspaceId), podStopsMissing(loads.map((l) => l.id), workspaceId), alreadyBilledFor(loads, workspaceId), podRequiredFor(workspaceId)])
+      : [new Map<string, Set<string>>(), new Map<string, number>(), new Map<string, AlreadyBilled>(), false];
   // When each out invoice was last chased, from its history (one read for the page).
   const chased = new Map<string, Date>();
   if (!opts.lean && (scope === "out" || scope === "all") && loads.length > 0) {
@@ -468,17 +540,25 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
     }
   }
   // Each row says whether it stands for an invoice of several loads (the invoice's own money and every load number), and whether it is an invoice with no record (imported history).
-  const sharedAll = scope === "ready" ? null : await sharedInvoices(workspaceId);
+  const sharedAll = scope === "ready" ? null : { lead: await sharedInvoicesOf(loads.map((l) => l.id), workspaceId) };
   const otherNumbers = new Map<string, string>();
   if (sharedAll && sharedAll.lead.size > 0) {
     const need = loads.flatMap((l) => sharedAll.lead.get(l.id)?.loadIds.slice(1) ?? []);
     if (need.length > 0) for (const x of await prisma.load.findMany({ where: { id: { in: need } }, select: { id: true, loadNumber: true } })) otherNumbers.set(x.id, x.loadNumber ?? "");
   }
+  // An invoice of several loads with one outside the person's terminals is listed by its lead, but is not theirs to open (all or nothing, Invoices review 1.4).
+  const inside = sharedAll ? await loadsInside(loads.flatMap((l) => sharedAll.lead.get(l.id)?.loadIds ?? []), workspaceId, opts.allowed ?? null) : null;
   const withRecord = new Set<string>();
+  // Who each invoice was billed to, as its record kept it (accounts payable when the customer has one): the chase goes there, not to the rate con's contact (Invoices review 1.5).
+  const billedTo = new Map<string, { email: string | null; phone: string | null; recordId: string; sentAt: Date | null; sentVia: string | null }>();
   const suppOpen = scope === "ready" || loads.length === 0 ? new Map<string, number>() : await openSupplementalBalanceByLoad(loads.map((l) => l.id), workspaceId);
   if (scope !== "ready" && loads.length > 0) {
     const ids = loads.filter((l) => l.paymentStatus !== null).map((l) => l.id);
-    if (ids.length > 0) for (const r of await prisma.invoiceLoad.findMany({ where: { loadId: { in: ids }, invoice: { kind: "invoice", supplementOfId: null, status: { not: "void" } } }, select: { loadId: true } })) withRecord.add(r.loadId);
+    const recs = ids.length > 0 ? await prisma.invoiceLoad.findMany({ where: { loadId: { in: ids }, invoice: { kind: "invoice", supplementOfId: null, status: { not: "void" } } }, select: { loadId: true, invoice: { select: { id: true, billToEmail: true, billToPhone: true, sentAt: true, sentVia: true } } } }) : [];
+    for (const r of recs) {
+      withRecord.add(r.loadId);
+      billedTo.set(r.loadId, { email: r.invoice.billToEmail, phone: r.invoice.billToPhone, recordId: r.invoice.id, sentAt: r.invoice.sentAt, sentVia: r.invoice.sentVia });
+    }
   }
   return loads.map((l) => {
     const basis = invoiceBasis({ status: l.status, quotedRevenue: num(l.quotedRevenue), fuelSurcharge: num(l.fuelSurcharge), tonuRevenue: numOrNull(l.tonuRevenue) });
@@ -497,14 +577,20 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
       poNumber: l.poNumber,
       broker: l.brokerName,
       brokerMc: l.brokerMcNumber,
+      /** The customer record it is linked to (Invoices review 3.1: one invoice bills one record). */
+      customerId: l.customerId,
       origin: l.originAddress,
       destination: l.destinationAddress,
       lane: `${l.originAddress ?? "?"} → ${l.destinationAddress ?? "?"}`,
       completedAt: l.completedAt,
       invoiceNumber: l.invoiceNumber,
-      brokerEmail: l.brokerEmail,
-      brokerPhone: l.brokerPhone,
+      brokerEmail: billedTo.get(l.id)?.email || l.brokerEmail,
+      brokerPhone: billedTo.get(l.id)?.phone || l.brokerPhone,
       lastChasedAt: chased.get(l.id) ?? null,
+      /** The invoice record and when it went to the customer (2.2); null record for imported history and a load not invoiced yet. */
+      recordId: billedTo.get(l.id)?.recordId ?? null,
+      sentAt: billedTo.get(l.id)?.sentAt ?? null,
+      sentVia: billedTo.get(l.id)?.sentVia ?? null,
       factoringStatus: l.factoringStatus,
       invoicedAt: l.invoicedAt,
       paidAt: l.paidAt,
@@ -528,17 +614,19 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
         surcharge: basis.surcharge,
         detention: billable,
         rateLabel: basis.label,
-        defaultTerms: l.payTermsDays ?? customerTerms.get((l.brokerName ?? "").trim().toLowerCase()) ?? thresholds.defaultPayTermsDays,
+        defaultTerms: l.payTermsDays ?? termsIn(customerTerms, l) ?? thresholds.defaultPayTermsDays,
         ...(billedExtras.length > 0 ? { billedExtras: billedExtras.map((e) => ({ label: e.label, amount: e.amount })) } : {})
       },
       defaultNumber: revisedInvoiceNumber(defaultInvoiceNumber(l.loadNumber, l.id), voidedNumbers.get(l.id) ?? new Set()),
-      readiness: invoiceReadiness({ ...l, quotedRevenue: rate, paidLinehaul: numOrNull(l.actualRevenue), podStopsMissing: missingPods.get(l.id) ?? null, alreadyBilled: billedTwice.get(l.id) ?? null }),
+      readiness: invoiceReadiness({ ...l, quotedRevenue: rate, paidLinehaul: numOrNull(l.actualRevenue), podStopsMissing: missingPods.get(l.id) ?? null, alreadyBilled: billedTwice.get(l.id) ?? null, podRequired }),
       /** More than one load on this invoice: the row stands for the whole invoice and carries its money. */
       loadsOnInvoice: 1,
       /** The invoice's record id, when the row is an invoice with a record. */
       invoiceId: null as string | null,
       /** An invoice (or payment) on the load with no invoice record behind it: imported history that carried no invoice number (docs/MONEY_PLAN.md, gap 16). */
-      imported: scope !== "ready" && l.paymentStatus !== null && !withRecord.has(l.id)
+      imported: scope !== "ready" && l.paymentStatus !== null && !withRecord.has(l.id),
+      /** The invoice carries a load outside the person's terminals: listed, with no link to open it (Invoices review 1.4). */
+      sharedOutside: false
     };
     const inv = sharedAll?.lead.get(l.id);
     if (!inv) return row;
@@ -557,7 +645,8 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
       paidDifference: l.paymentStatus === "paid" && inv.paidTotal > 0 ? new Prisma.Decimal(inv.paidTotal).minus(inv.total).toDecimalPlaces(2).toNumber() : null,
       loadsOnInvoice: inv.loadIds.length,
       invoiceId: inv.id,
-      imported: false
+      imported: false,
+      sharedOutside: inside != null && !inv.loadIds.every((id) => inside.has(id))
     };
   });
 }
@@ -566,12 +655,16 @@ export async function listInvoiceRows(workspaceId = currentWorkspaceId(), opts: 
 export type SupplementalOutRow = {
   id: string;
   number: string;
+  /** Its parent carries a load outside the person's terminals, so it is not theirs to open (Invoices review 1.4): listed, with no link. */
+  sharedOutside: boolean;
   parentId: string;
   parentNumber: string;
   /** The parent's lead load: where the load page and the chase memory point. */
   loadId: string | null;
   loadNumbers: string;
   customer: string | null;
+  /** The customer record it bills (3.1), null when its parent's loads are linked to none. */
+  customerId: string | null;
   email: string | null;
   phone: string | null;
   poNumber: string | null;
@@ -584,6 +677,9 @@ export type SupplementalOutRow = {
   balance: number;
   factoringStatus: string;
   lastChasedAt: Date | null;
+  /** When it went to the customer and how (2.2), null when not sent yet. */
+  sentAt: Date | null;
+  sentVia: string | null;
 };
 
 /** At most this many open supplementals are read for one screen; the count beside them is for all of them. Supplementals are few (one per late charge). */
@@ -593,7 +689,7 @@ export const SUPPLEMENTAL_OUT_CAP = 200;
  * The open supplemental invoices, narrowed the way the Out list is (the search, the header's terminal, and the Overdue / Part paid / With a factor filter), oldest due first. The terminal rule is
  * the aging's (server/tl/aging.ts): a supplemental belongs where its parent's loads are, so the Overdue tab, the tile and the rail count the same invoices.
  */
-export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), opts: { q?: string; terminal?: Terminals; show?: InvoiceShow | null; now?: Date } = {}): Promise<{ rows: SupplementalOutRow[]; total: number }> {
+export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), opts: { q?: string; terminal?: Terminals; show?: InvoiceShow | null; now?: Date; /** The person's own terminals (not the header's choice): what they may open. */ allowed?: Terminals } = {}): Promise<{ rows: SupplementalOutRow[]; total: number }> {
   const now = opts.now ?? new Date();
   const terminal = opts.terminal ?? null;
   const placed = { supplementOf: { loads: { some: { load: { deletedAt: null, ...inTerminal(terminal) } } } } };
@@ -606,6 +702,7 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
       terminal == null ? { OR: [placed, { supplementOf: { loads: { none: {} } } }] } : placed,
       ...(opts.show === "part" ? [{ paidTotal: { gt: 0 } }] : []),
       ...(opts.show === "factored" ? [{ factoringStatus: { not: "none" } }] : []),
+      ...(opts.show === "unsent" ? [{ sentAt: null }] : []),
       ...(opts.q ?? "")
         .split(/\s+/)
         .filter(Boolean)
@@ -642,6 +739,7 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
     const g = await prisma.auditEvent.groupBy({ by: ["entityId"], where: { workspaceId, action: "invoice_chased", entityId: { in: kept.map((s) => s.id) } }, _max: { createdAt: true } });
     for (const r of g) if (r.entityId && r._max.createdAt) chased.set(r.entityId, r._max.createdAt);
   }
+  const inside = await loadsInside(kept.flatMap((s) => s.supplementOf!.loads.map((l) => l.loadId)), workspaceId, opts.allowed ?? null);
   const rows = kept.map((s): SupplementalOutRow => {
     const p = s.supplementOf!;
     const leadId = p.lines.find((l) => l.loadId != null)?.loadId ?? p.loads[0]?.loadId ?? null;
@@ -650,11 +748,13 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
     return {
       id: s.id,
       number: s.number,
+      sharedOutside: inside != null && !(p.loads.length > 0 && p.loads.every((l) => inside.has(l.loadId))),
       parentId: p.id,
       parentNumber: p.number,
       loadId: leadId,
       loadNumbers: p.loads.map((l) => l.load.loadNumber).filter(Boolean).join(", "),
       customer: s.billToName,
+      customerId: s.customerId,
       email: s.billToEmail ?? lead?.brokerEmail ?? null,
       phone: s.billToPhone ?? lead?.brokerPhone ?? null,
       poNumber: lead?.poNumber ?? null,
@@ -666,7 +766,9 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
       paidTotal: s.paidTotal.toNumber(),
       balance: balance.isNegative() ? 0 : balance.toDecimalPlaces(2).toNumber(),
       factoringStatus: s.factoringStatus,
-      lastChasedAt: chased.get(s.id) ?? null
+      lastChasedAt: chased.get(s.id) ?? null,
+      sentAt: s.sentAt,
+      sentVia: s.sentVia
     };
   });
   const total = found.length < SUPPLEMENTAL_OUT_CAP ? rows.length : opts.show === "overdue" ? rows.length : await prisma.invoice.count({ where });
@@ -674,7 +776,18 @@ export async function listOpenSupplementals(workspaceId = currentWorkspaceId(), 
 }
 
 /** An invoice that can take a share of one payment: a load's invoice (or an invoice of several loads, by its lead load) or a supplemental, with what it still owes on its own. */
-export type PayableInvoice = { key: string; loadId: string | null; invoiceId: string | null; number: string; customer: string | null; loads: string; due: string | null; owing: number };
+export type PayableInvoice = {
+  key: string;
+  loadId: string | null;
+  invoiceId: string | null;
+  number: string;
+  customer: string | null;
+  /** The customer record it bills, when linked (3.2: whose credit a remainder becomes, and which invoices a customer's credit may be spent on). */
+  customerId: string | null;
+  loads: string;
+  due: string | null;
+  owing: number;
+};
 
 /** How many invoices one search offers in the payment dialog. */
 export const PAYABLE_PAGE = 40;
@@ -692,11 +805,12 @@ export async function payableInvoices(q: string, workspaceId = currentWorkspaceI
       invoiceId: null,
       number: r.invoiceNumber ?? r.loadNumber ?? "Invoice",
       customer: r.broker,
+      customerId: r.customerId ?? null,
       loads: r.loadNumber ?? "",
       due: dueAt(r.invoicedAt, r.payTermsDays)?.toISOString() ?? null,
       owing: Math.max(0, new Prisma.Decimal(r.balance).minus(r.supplementalOpen).toDecimalPlaces(2).toNumber())
     })),
-    ...supps.rows.map((s) => ({ key: `inv:${s.id}`, loadId: null, invoiceId: s.id, number: s.number, customer: s.customer, loads: s.loadNumbers, due: dueAt(s.issuedAt, s.termsDays)?.toISOString() ?? null, owing: s.balance }))
+    ...supps.rows.map((s) => ({ key: `inv:${s.id}`, loadId: null, invoiceId: s.id, number: s.number, customer: s.customer, customerId: s.customerId, loads: s.loadNumbers, due: dueAt(s.issuedAt, s.termsDays)?.toISOString() ?? null, owing: s.balance }))
   ];
   return out
     .filter((p) => p.owing > 0)

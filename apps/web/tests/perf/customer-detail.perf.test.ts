@@ -11,9 +11,10 @@ import { clearKpiCache } from "@/server/tl/kpi";
  */
 const run = process.env.RUN_SCALE === "true";
 const WS = "demo-workspace";
-// 10,000, not 15,000: past about 16,000 invoiced loads on the desk the KPI's supplemental-invoice query (invoicing.ts fetchSupplementalsForLoads) sends one bind
-// variable per load twice and passes Postgres's 32,767 limit. Found here 2026-12-06; it belongs to the Invoices review (row 5). Raise this once that is fixed.
-const N = Number(process.env.CUSTOMER_PERF_LOADS ?? 10_000);
+// 20,000 since the Invoices review (row 5, Phase 1.3, 2026-12-06): past about 16,000 invoiced loads the KPI's supplemental-invoice queries (invoicing.ts
+// fetchSupplementalsForLoads, detention.ts supplementalDetentionByLoad) sent each load id twice and passed Postgres's 32,767 bind variables ("received 47291" at this size,
+// before the fix). They now read 1,000 loads at a time. This run is the proof: at 20,000 it failed before and passes after.
+const N = Number(process.env.CUSTOMER_PERF_LOADS ?? 20_000);
 const NAME = `Perf Big Customer ${Date.now()}`;
 const DAY = 86_400_000;
 
@@ -79,8 +80,12 @@ describe.skipIf(!run)("one big customer's page, on the scale database", () => {
     expect(d!.scorecard.paid).toBeGreaterThan(0);
     // Budgets from the measurement (2026-12-06, 10,000 loads on a 14,000-load desk), about twice what a laptop run took. Before 3b: cold 2,035 ms, warm 1,086 ms (every column of
     // every load). After: cold 2,052 ms, warm 142 ms. Cold is the whole desk's KPI being built (kept afterwards, and shared with the Customers list; the KPI review owns it).
-    expect(cold).toBeLessThan(5_000);
-    expect(warm).toBeLessThan(300);
-    expect(byName).toBeLessThan(300);
+    // The warm budgets are per 10,000 loads and grow with the size asked for (Invoices Phase 1.3, 20,000 loads: warm 279, 286 and 406 ms).
+    // Cold is printed above and not held to a budget (Chris, 2026-12-06): it is the whole desk's KPI build, which reads every invoiced load (20,000 loads: cold 5,984, 6,170 and
+    // 9,970 ms; the two supplemental reads take about 0.7 s of that, 1,000 ids at a time). Making the cold build cheaper is the KPI review's (row 20).
+    const per = Math.max(1, N / 10_000);
+    expect(cold).toBeGreaterThan(0);
+    expect(warm).toBeLessThan(300 * per);
+    expect(byName).toBeLessThan(300 * per);
   }, 300_000);
 });

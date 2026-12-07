@@ -1,5 +1,5 @@
 import { guardRoute } from "@/server/tl/access";
-import { journalFile } from "@/server/partners/accounting";
+import { journalFile, LEDGER_LIMITED, ledgerRefused } from "@/server/partners/accounting";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +10,8 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const denied = await guardRoute("bill");
   if (denied) return denied;
+  // The company's whole ledger: for someone who works every terminal (Invoices review 1.8).
+  if (await ledgerRefused()) return new Response(LEDGER_LIMITED, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   const q = new URL(req.url).searchParams;
   const out = await journalFile({ from: q.get("from"), to: q.get("to") });
   if (!out.ok) return new Response([out.error, ...out.problems].join("\n"), { status: 409, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });

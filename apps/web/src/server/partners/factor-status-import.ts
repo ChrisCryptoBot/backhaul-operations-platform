@@ -3,8 +3,11 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { FACTOR_STATUS_LABEL, readFactorStatus, type FactorStatus, type StatusRow } from "@/lib/factor-status";
 import { recordAudit } from "@/server/tl/audit";
-import { markLoadPaid } from "@/server/tl/invoicing";
+import { payInvoiceById } from "@/server/tl/invoicing";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import type { Terminals } from "@/lib/scope";
+import { allowedFor } from "@/server/tl/scope";
+import { inTerminal } from "@/server/tl/terminal-sql";
 import { applyFactoringUpdate, recordChargeback } from "./factoring";
 import { getFactoringTerms } from "./factoring-terms";
 
@@ -14,7 +17,8 @@ import { getFactoringTerms } from "./factoring-terms";
  *   - submitted, funded, rejected go through applyFactoringUpdate (funded works out the advance, fee and reserve from the factoring terms; an amount on the line is the advance the factor
  *     actually paid, and replaces the worked-out one);
  *   - chargeback goes through recordChargeback (an amount on the line is what was charged back);
- *   - paid is the customer paying the invoice, so it goes through markLoadPaid like any payment (source "factor"): that closes the invoice and releases the reserve less the fee.
+ *   - paid is the customer paying the invoice, so it goes through payInvoiceById like any payment (source "factor"), on the invoice the line names: that closes it and releases the
+ *     reserve less the fee. A paid amount above what is owed is refused (a person decides what the extra is), in the check as in applying.
  * A check (dry run) writes nothing and says what each line would do. Applying runs the same plan. A line that is already true ("already") does nothing, so importing the same file again
  * changes nothing. Lines for the same invoice are planned in file order, each seeing what the line before it would have done.
  */
@@ -24,7 +28,7 @@ export type ImportResult =
   | { ok: true; applied: boolean; rows: PlannedRow[]; counts: Record<RowAction, number>; fingerprint: string }
   | { ok: false; error: string };
 
-type Inv = { id: string; number: string; status: string; factoringStatus: string; factoringChargeback: Prisma.Decimal | null; total: Prisma.Decimal; paidTotal: Prisma.Decimal; loadIds: string[] };
+type Inv = { id: string; number: string; status: string; factoringStatus: string; factoringChargeback: Prisma.Decimal | null; total: Prisma.Decimal; paidTotal: Prisma.Decimal; loadIds: string[]; supplemental: boolean };
 
 /** Where an invoice stands while a file is planned: each line sees what the lines before it for the same invoice would have done (paidTotal included, so two part payments add up). */
 type PlanState = { factoring: string; invoice: string; charged: boolean; paidTotal: Prisma.Decimal };
@@ -65,12 +69,14 @@ function plan(row: StatusRow, inv: Inv, f: PlanState): { action: RowAction; deta
   if (!(with_ || f.factoring === "funded")) return { action: "error", detail: "This invoice is not with a factor. Record the customer's payment on the invoice itself." };
   const owing = inv.total.minus(f.paidTotal);
   const amount = row.amount != null ? new Prisma.Decimal(row.amount) : owing;
+  // More than is owed is never recorded as paid over: the check says so as applying would (Invoices review 1.2), and a person records what is owed and decides the rest.
+  if (amount.gt(owing)) return { action: "error", detail: `Paid $${amount.toFixed(2)}, but only $${owing.toFixed(2)} is owed. Record what is owed on the invoice, and decide what the extra is.` };
   const part = amount.lt(owing);
   const detail = part ? `Paid $${amount.toFixed(2)} of $${owing.toFixed(2)}; the rest stays owed.` : `Paid in full ($${amount.toFixed(2)}); the invoice closes${f.factoring === "funded" ? " and the reserve, less the fee, is released" : ""}.`;
   return { action: "apply", detail, next: { ...f, invoice: part ? "open" : "paid", factoring: part ? f.factoring : "paid", paidTotal: f.paidTotal.plus(amount) } };
 }
 
-export async function importFactorStatus(text: string, opts: { apply: boolean; who?: string }, now = new Date(), workspaceId = currentWorkspaceId()): Promise<ImportResult> {
+export async function importFactorStatus(text: string, opts: { apply: boolean; who?: string }, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<ImportResult> {
   if (text.length > 2_000_000) return { ok: false, error: "That file is over 2 MB. Split it." };
   const file = readFactorStatus(text);
   if (!file.ok) return { ok: false, error: file.error };
@@ -79,13 +85,22 @@ export async function importFactorStatus(text: string, opts: { apply: boolean; w
   // The invoices the lines can name: by number, and by the factor's reference (only when it names one invoice: a batch number names many).
   const numbers = [...new Set(file.rows.map((r) => r.invoice).filter((x): x is string => !!x))];
   const refs = [...new Set(file.rows.map((r) => r.reference).filter((x): x is string => !!x))];
-  const found = await prisma.invoice.findMany({
+  const named = await prisma.invoice.findMany({
     where: { workspaceId, kind: "invoice", status: { not: "void" }, OR: [{ number: { in: numbers, mode: "insensitive" } }, { factoringReferenceId: { in: refs } }] },
     include: { loads: true, lines: { select: { loadId: true, sort: true } } }
   });
+  // Only invoices whose every load the person may reach (Invoices review 1.4): any other reads as not on this desk, as everywhere else. No request is not limited.
+  const scope = await allowedFor(workspaceId, allowed);
+  const loadsOf = (i: (typeof named)[number]) => [...new Set([...i.loads.map((l) => l.loadId), ...i.lines.map((l) => l.loadId).filter((id): id is string => !!id)])];
+  let found = named;
+  if (scope != null) {
+    const all = [...new Set(named.flatMap(loadsOf))];
+    const inside = new Set((await prisma.load.findMany({ where: { id: { in: all }, workspaceId, ...inTerminal(scope) }, select: { id: true } })).map((r) => r.id));
+    found = named.filter((i) => loadsOf(i).length > 0 && loadsOf(i).every((id) => inside.has(id)));
+  }
   const toInv = (i: (typeof found)[number]): Inv => {
     const ordered = [...i.lines].sort((a, b) => a.sort - b.sort).map((l) => l.loadId).filter((id): id is string => !!id);
-    return { id: i.id, number: i.number, status: i.status, factoringStatus: i.factoringStatus, factoringChargeback: i.factoringChargeback, total: i.total, paidTotal: i.paidTotal, loadIds: [...new Set([...ordered, ...i.loads.map((l) => l.loadId)])] };
+    return { id: i.id, number: i.number, status: i.status, factoringStatus: i.factoringStatus, factoringChargeback: i.factoringChargeback, total: i.total, paidTotal: i.paidTotal, loadIds: [...new Set([...ordered, ...i.loads.map((l) => l.loadId)])], supplemental: i.supplementOfId != null };
   };
   const byNumber = new Map(found.map((i) => [i.number.toLowerCase(), toInv(i)]));
   const byRef = new Map<string, Inv[]>();
@@ -102,6 +117,7 @@ export async function importFactorStatus(text: string, opts: { apply: boolean; w
       inv = named[0];
     }
     if (!inv) return { ...base, action: "error" as const, detail: row.invoice ? `No invoice ${row.invoice} on this desk.` : `No invoice with reference ${row.reference}.` };
+    if (inv.supplemental) return { ...base, invoice: inv.number, action: "error" as const, detail: `${inv.number} is a supplemental invoice. Supplementals are not sent to a factor, so the factor's file cannot move it. Record the customer's payment on ${inv.number} itself.` };
     const now0 = state.get(inv.id) ?? { factoring: inv.factoringStatus, invoice: inv.status, charged: inv.factoringChargeback != null, paidTotal: inv.paidTotal };
     const p = plan(row, inv, now0);
     if (p.next) state.set(inv.id, p.next);
@@ -117,16 +133,13 @@ export async function importFactorStatus(text: string, opts: { apply: boolean; w
       const st = p.row.status;
       try {
         if (st === "submitted" || st === "funded" || st === "rejected") {
-          const moved = await applyFactoringUpdate(lead, st, p.row.reference && st !== "rejected" ? p.row.reference : null, now, workspaceId);
+          // The advance the factor actually paid, when the line says it, is written with the move, in its transaction and audit entry: the reserve is what is left of the invoice.
+          const reported = st === "funded" && p.row.amount != null ? { advance: new Prisma.Decimal(p.row.amount).toDecimalPlaces(2) } : undefined;
+          const moved = await applyFactoringUpdate(lead, st, p.row.reference && st !== "rejected" ? p.row.reference : null, now, workspaceId, undefined, reported);
           if (!moved) {
             p.action = "error";
             p.detail = "It changed on the desk while the file was read. Check the file again.";
             continue;
-          }
-          // The advance the factor actually paid, when the line says it: the reserve is what is left of the invoice.
-          if (st === "funded" && p.row.amount != null) {
-            const advance = new Prisma.Decimal(p.row.amount).toDecimalPlaces(2);
-            await prisma.invoice.update({ where: { id: p.inv.id }, data: { factoringAdvance: advance, factoringReserve: p.inv.total.minus(advance) } });
           }
         } else if (st === "chargeback") {
           const out = await recordChargeback(lead, p.row.reason ?? "Charged back, per the factor's status file", now, workspaceId, p.row.amount ?? undefined);
@@ -135,7 +148,7 @@ export async function importFactorStatus(text: string, opts: { apply: boolean; w
             p.detail = out.error;
           }
         } else {
-          const out = await markLoadPaid(lead, now, { amount: p.row.amount ?? undefined, payer, reference: p.row.reference ?? undefined, source: "factor", shortAction: "balance" }, workspaceId);
+          const out = await payInvoiceById(p.inv.id, now, { amount: p.row.amount ?? undefined, payer, reference: p.row.reference ?? undefined, source: "factor", shortAction: "balance" }, workspaceId);
           if (!out.ok) {
             p.action = "error";
             p.detail = out.error ?? "The payment could not be recorded.";

@@ -28,6 +28,8 @@ model Workspace {
 
   /// Hold a contractor's pay for a load delivered with no proof of delivery until one is in (settlements plan 4.6): off until an admin turns it on.
   podHold       Boolean @default(false) @map("pod_hold")
+  /// Invoice only a load with its proof of delivery on file (Invoices review 2.1): off until an admin turns it on. A TONU is exempt; "Invoice without POD" with a reason overrides it, audited.
+  podToInvoice  Boolean @default(false) @map("pod_to_invoice")
   /// The billed charges a percent of the load covers besides the rate and the fuel surcharge, comma separated ("" = none).
   percentCovers String  @default("") @map("percent_covers")
 
@@ -144,6 +146,8 @@ model Workspace {
   payItemRates          PayItemRate[]
   driverReceipts        DriverReceipt[]
   customers             Customer[]
+  customerCredits       CustomerCredit[]
+  customerCreditUses    CustomerCreditUse[]
   invoices              Invoice[]
   factoringTerms        FactoringTerms?
   factoringBatches      FactoringBatch[]
@@ -177,12 +181,20 @@ model Customer {
   authorityCheckedAt  DateTime? @map("authority_checked_at")
   /// Used for an invoice to this customer when the load names no terms of its own.
   defaultPayTermsDays Int?     @map("default_pay_terms_days")
+  /// How much this customer may owe at once, open invoices plus loads booked and not yet invoiced (Invoices review 3.3). Null = no limit. Passing it is a caution that
+  /// someone who bills (or an admin) can book past, with a reason (audited credit_limit_override). Written only by someone who bills, through its own action.
+  creditLimit         Decimal? @map("credit_limit") @db.Decimal(12, 2)
+  /// Credit hold: no new load is booked for this customer; only an admin can book past it, with a reason. The reason the hold was put on is kept beside it.
+  creditHold          Boolean  @default(false) @map("credit_hold")
+  creditHoldReason    String?  @map("credit_hold_reason")
   notes               String?
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   loads     Load[]
+  invoices  Invoice[]
+  credits   CustomerCredit[]
 
   @@index([workspaceId])
   @@map("customers")
@@ -2372,6 +2384,15 @@ model Invoice {
   voidReason                 String?   @map("void_reason")
   /// Where it stands with a factor: none | requested | submitted | funded | rejected | paid (the same words as the load's factoring_status).
   factoringStatus            String    @default("none") @map("factoring_status")
+  /// The customer record it bills (Invoices review 3.1): set at issue from its lead load's link, copied to its supplementals and credit memos. Null on history from before the link,
+  /// which is then matched by name and MC. Moved with a customer merge.
+  customerId                 String?   @map("customer_id")
+  /// When the invoice went to the customer, how (email | portal | factor | mail | other) and to whom (Invoices review 2.2). Null = not sent yet; aging still runs from issued_at.
+  sentAt                     DateTime? @map("sent_at")
+  sentVia                    String?   @map("sent_via")
+  sentTo                     String?   @map("sent_to")
+  /// How many times it was emailed from the desk: part of the email's idempotency key, so a deliberate resend goes and a double click does not (2.3).
+  emailCount                 Int       @default(0) @map("email_count")
   factoringReferenceId       String?   @map("factoring_reference_id")
   factoringUpdatedAt         DateTime? @map("factoring_updated_at")
   /// What the factor advanced, charged and held on this invoice, and what came back (docs/MONEY_PLAN.md, Wave 2).
@@ -2392,6 +2413,7 @@ model Invoice {
   updatedAt                  DateTime  @updatedAt @map("updated_at")
 
   workspace     Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer      Customer?               @relation(fields: [customerId], references: [id], onDelete: SetNull)
   creditOf      Invoice?                @relation("CreditMemo", fields: [creditOfId], references: [id], onDelete: SetNull)
   credits       Invoice[]               @relation("CreditMemo")
   supplementOf  Invoice?                @relation("SupplementalInvoice", fields: [supplementOfId], references: [id], onDelete: SetNull)
@@ -2401,11 +2423,73 @@ model Invoice {
   payments      InvoicePayment[]
   batches       FactoringBatchInvoice[]
 
-  @@unique([workspaceId, number])
+  /// A number is unique among the workspace's invoices that are not void (a partial unique index in raw SQL, migration 20270127000000): a void number can be issued again, as an imported number kept verbatim may need (Invoices review 2.5).
+  @@index([workspaceId, number])
   @@index([workspaceId, status, issuedAt])
   @@index([workspaceId, kind])
   @@index([workspaceId, supplementOfId])
+  @@index([workspaceId, customerId, status])
   @@map("invoices")
+}
+
+/// Money a customer paid that no invoice owes (Invoices review 3.2; Chris 2026-11-26: an overpayment is a credit or a supplemental line, refused otherwise): kept as the customer's
+/// credit, to spend on their later invoices (a payment with source credit_balance) or to mark refunded (recorded only; the desk moves no money). The books: the cash counts the day
+/// it came in, against a Customer credits liability; the liability drops when the credit is applied, so cash is counted once (Q-3B). `paymentId` is the invoice payment it came in
+/// with: taking that payment back voids the credit while none of it is used, and is refused once any is.
+model CustomerCredit {
+  id          String    @id @default(cuid())
+  workspaceId String    @map("workspace_id")
+  customerId  String    @map("customer_id")
+  amount      Decimal   @db.Decimal(12, 2)
+  /// overpayment (more came in than one invoice owed) | remittance (left over from one payment applied to several invoices).
+  source      String
+  /// The day the money came in, how, the check or ACH reference and who paid: the cash side of the books is dated by it.
+  receivedAt  DateTime  @map("received_at")
+  method      String?
+  reference   String?
+  payer       String?
+  /// The invoice it came in over, and the invoice payment it came in with (no foreign key: a payment row is removed when taken back, after this is voided).
+  invoiceId   String?   @map("invoice_id")
+  paymentId   String?   @map("payment_id")
+  /// open (some left to use) | applied (all spent on invoices) | refunded (all used, some given back) | void (its payment was taken back).
+  status      String    @default("open")
+  voidedAt    DateTime? @map("voided_at")
+  voidReason  String?   @map("void_reason")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  workspace Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customer  Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  uses      CustomerCreditUse[]
+
+  @@index([workspaceId, customerId, status])
+  @@index([workspaceId, paymentId])
+  @@map("customer_credits")
+}
+
+/// One use of a customer credit: applied to an invoice (the invoice payment it made carries `paymentRef` as its external id, source credit_balance) or marked refunded with a reason.
+/// Taking that invoice payment back removes its use rows, so the credit is open again.
+model CustomerCreditUse {
+  id          String   @id @default(cuid())
+  workspaceId String   @map("workspace_id")
+  creditId    String   @map("credit_id")
+  /// applied | refunded
+  kind        String
+  amount      Decimal  @db.Decimal(12, 2)
+  /// applied: the invoice it went to, and the external id of the invoice payment it made.
+  invoiceId   String?  @map("invoice_id")
+  paymentRef  String?  @map("payment_ref")
+  /// refunded: why, and the day it was given back.
+  reason      String?
+  usedAt      DateTime @map("used_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  credit    CustomerCredit @relation(fields: [creditId], references: [id], onDelete: Cascade)
+
+  @@index([creditId])
+  @@index([workspaceId, paymentRef])
+  @@map("customer_credit_uses")
 }
 
 /// One line of an invoice, typed so a report or a partner can tell detention from lumper without reading the label.
@@ -2431,6 +2515,8 @@ model InvoiceLine {
 model InvoiceLoad {
   invoiceId String @map("invoice_id")
   loadId    String @map("load_id")
+  /// The load that stands for the invoice in a list (the first in line order). Kept by the database's triggers (migration 20270130000000): never written by the desk.
+  isLead    Boolean @default(false) @map("is_lead")
 
   invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   load    Load    @relation(fields: [loadId], references: [id], onDelete: Cascade)
@@ -2454,7 +2540,7 @@ model InvoicePayment {
   /// Who paid it, when not the customer billed (a factor, a quick-pay service).
   payer       String?
   note        String?
-  /// desk | factor | accounting | import | legacy: who recorded it.
+  /// desk | factor | accounting | import | legacy | credit (a credit memo applied) | credit_balance (spent from a customer credit, Invoices review 3.2): who recorded it.
   source      String   @default("desk")
   /// The partner's own id for this payment, so reading the same payment twice never doubles it.
   externalId  String?  @map("external_id")

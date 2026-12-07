@@ -3,9 +3,10 @@
 import { useRouter } from "next/navigation";
 import React from "react";
 import { invoiceLoadsAction } from "@/app/(desk)/actions";
-import { customerKey, MAX_LOADS_PER_INVOICE } from "@/lib/customer-key";
+import { MAX_LOADS_PER_INVOICE, sameCustomer } from "@/lib/customer-key";
 import { shortDate, usd } from "@/lib/desk-format";
 import { termsLabel } from "@/lib/invoicing";
+import { readWhole } from "@/lib/numbers";
 import { dueAt } from "@/lib/overdue";
 import { parseCentralLocal, toCentralLocal } from "@/lib/zoned";
 import { DateInput } from "./date-input";
@@ -16,7 +17,8 @@ import { DraftNote, useDraft } from "./kit/use-draft";
 
 /**
  * "Invoice these loads together" (docs/MONEY_PLAN.md, rule G). Each row of the ready-to-invoice list gets a checkbox; once two or more are ticked a bar says what is chosen and the
- * button opens one invoice for all of them. Every load on one invoice must bill the same customer (the same name and MC): when the ticked loads do not, the button is off and
+ * button opens one invoice for all of them. Every load on one invoice must bill the same customer (one customer record, or for loads not linked to one, the same name and MC;
+ * Invoices review 3.1): when the ticked loads do not, the button is off and
  * says why. The server checks the same rule again; this only explains it before the click.
  */
 export type TogetherLoad = {
@@ -24,6 +26,8 @@ export type TogetherLoad = {
   loadNumber: string | null;
   customer: string | null;
   mc: string | null;
+  /** The customer record it is linked to, when it is (Invoices review 3.1). */
+  customerId?: string | null;
   /** Line haul plus fuel surcharge in cents (detention is added on a load's own invoice, not here). */
   cents: number;
   /** The number the load's own invoice would start from. */
@@ -38,11 +42,12 @@ const TogetherContext = React.createContext<Ctx | null>(null);
 
 export function TogetherProvider({ loads, canPick, children }: { loads: TogetherLoad[]; canPick: boolean; children: React.ReactNode }) {
   const map = React.useMemo(() => new Map(loads.map((l) => [l.id, l])), [loads]);
-  const [picked, setPicked] = React.useState<string[]>([]);
+  // The ticks are kept like typed fields (Invoices review Phase 5): a refresh or a look at another module does not drop a half-made choice. Invoicing them, or Clear, lets them go.
+  const [picked, setPicked] = useDraft<string[]>("invoice-together:picked", []);
   // A page of the list that no longer shows a ticked load (it was invoiced, or the page changed) drops it from the choice.
   React.useEffect(() => {
     setPicked((p) => (p.every((id) => map.has(id)) ? p : p.filter((id) => map.has(id))));
-  }, [map]);
+  }, [map, setPicked]);
   const value = React.useMemo<Ctx>(
     () => ({
       loads: map,
@@ -51,7 +56,7 @@ export function TogetherProvider({ loads, canPick, children }: { loads: Together
       toggle: (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= MAX_LOADS_PER_INVOICE ? p : [...p, id])),
       clear: () => setPicked([])
     }),
-    [map, picked, canPick]
+    [map, picked, canPick, setPicked]
   );
   return <TogetherContext.Provider value={value}>{children}</TogetherContext.Provider>;
 }
@@ -81,9 +86,14 @@ export function togetherProblem(chosen: TogetherLoad[]): string | null {
   const blocked = chosen.find((l) => l.blocked);
   if (blocked) return `${blocked.loadNumber ?? "A load"} cannot be invoiced yet: ${blocked.blocked}`;
   const first = chosen[0]!;
-  const key = customerKey({ brokerName: first.customer, brokerMcNumber: first.mc });
-  const other = chosen.find((l) => customerKey({ brokerName: l.customer, brokerMcNumber: l.mc }) !== key);
-  if (other) return `One invoice bills one customer: ${first.loadNumber ?? "the first load"} is for ${first.customer ?? "no customer"} and ${other.loadNumber ?? "another"} is for ${other.customer ?? "no customer"}${first.customer && other.customer && first.customer.trim().toLowerCase() === other.customer.trim().toLowerCase() ? " (a different MC number)" : ""}.`;
+  const billed = (l: TogetherLoad) => ({ brokerName: l.customer, brokerMcNumber: l.mc, customerId: l.customerId ?? null });
+  const pair = chosen.flatMap((a, i) => chosen.slice(i + 1).map((b) => [a, b] as const)).find(([a, b]) => !sameCustomer(billed(a), billed(b)));
+  if (pair) {
+    const [a, b] = pair;
+    const sameName = !!a.customer && !!b.customer && a.customer.trim().toLowerCase() === b.customer.trim().toLowerCase();
+    const why = sameName ? (a.customerId && b.customerId ? " (two customer records with that name)" : " (a different MC number)") : "";
+    return `One invoice bills one customer: ${a.loadNumber ?? "one load"} is for ${a.customer ?? "no customer"} and ${b.loadNumber ?? "another"} is for ${b.customer ?? "no customer"}${why}.`;
+  }
   return null;
 }
 
@@ -142,12 +152,14 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
   const toast = useToast();
   const ids = chosen.map((l) => l.id);
   const first = chosen[0]!;
-  const [f, setF, kept] = useDraft<{ number: string; terms: string; date?: string }>(`invoice-together:${setKey(ids)}`, { number: first.defaultNumber, terms: "", date: "" });
+  const [f, setF, kept] = useDraft<{ number: string; terms: string; date?: string; podReason?: string }>(`invoice-together:${setKey(ids)}`, { number: first.defaultNumber, terms: "", date: "", podReason: "" });
+  // The loads the desk's POD rule stops (Invoices review 2.1), as the server named them: one reason invoices them all without it, audited on each.
+  const [needsPod, setNeedsPod] = React.useState<string[] | null>(null);
   const [errors, setErrors] = React.useState<{ number?: string; terms?: string; date?: string }>({});
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const total = chosen.reduce((s, l) => s + l.cents, 0);
-  const termsDays = f.terms.trim() === "" ? first.defaultTerms : /^\d{1,3}$/.test(f.terms.trim()) ? Number.parseInt(f.terms.trim(), 10) : NaN;
+  const termsDays = readWhole(f.terms) ?? first.defaultTerms;
   const typedDay = (f.date ?? "").trim() ? parseCentralLocal(`${(f.date ?? "").trim()}T12:00`) : null;
   const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(typedDay != null ? new Date(typedDay) : new Date(), termsDays) : null;
 
@@ -155,8 +167,9 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
     setErrors({});
     setMessage(null);
     if (f.number.trim().length < 3) return setErrors({ number: "Give the invoice a number." });
+    if (needsPod && (f.podReason ?? "").trim().length < 3) return setMessage("Say why these are invoiced without the proof of delivery.");
     setBusy(true);
-    const got = await tried(() => invoiceLoadsAction(ids, { number: f.number, terms: f.terms, date: f.date ?? "" }));
+    const got = await tried(() => invoiceLoadsAction(ids, { number: f.number, terms: f.terms, date: f.date ?? "", podOverride: needsPod ? (f.podReason ?? "") : null }));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;
@@ -167,6 +180,7 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
       toast({ text: `${out.number} created for ${usd(out.total ?? 0, 2)} across ${chosen.length} loads.`, tone: "ok" });
       router.push(`/invoices/${first.id}`);
     } else {
+      if (out.needsPod) setNeedsPod(out.needsPod);
       setErrors(out.errors ?? {});
       setMessage(out.error ?? "Fix what is marked.");
     }
@@ -185,7 +199,7 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
             Back
           </button>
           <button type="button" className="tl-btn primary" disabled={busy} onClick={() => void create()}>
-            Create invoice
+            {needsPod ? "Invoice without POD" : "Create invoice"}
           </button>
         </>
       }>
@@ -207,6 +221,11 @@ export function TogetherDialog({ chosen, onClose, onDone }: { chosen: TogetherLo
             <input inputMode="numeric" value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} />
           </Fld>
         </div>
+        {needsPod ? (
+          <Fld label={`Why invoice ${needsPod.join(", ")} without the POD?`} hint="Recorded in the audit trail on each of those loads. Add the POD instead when you have it.">
+            <input value={f.podReason ?? ""} onChange={(e) => setF({ ...f, podReason: e.target.value })} maxLength={300} placeholder="Customer takes the POD by portal" />
+          </Fld>
+        ) : null}
         <Fld label="Invoice date" error={errors.date} hint="Only when it went to the customer before today. Never before the last delivery.">
           <DateInput type="date" value={f.date ?? ""} max={toCentralLocal(Date.now()).slice(0, 10)} onChange={(e) => setF({ ...f, date: e.target.value })} />
         </Fld>

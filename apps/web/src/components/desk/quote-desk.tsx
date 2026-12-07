@@ -54,8 +54,8 @@ type Initial = { id: string | null; values: QuoteValues; vehicleId: string | nul
 
 /** What the form held before Clear or a swap, kept for a few seconds behind an Undo. */
 /** What is typed into the booking, pass and quick-paste dialogs, and which truck was picked: kept with the quote, like its fields. */
-type QuoteAsk = { reason: string; notes: string; passReason: string; passNotes: string; pasteText: string; selected: string | null; hosReason?: string; pastOk?: boolean; customerKind?: string; authorityReason?: string; saferChecked?: boolean };
-const BLANK_ASK: QuoteAsk = { reason: "", notes: "", passReason: "", passNotes: "", pasteText: "", selected: null, hosReason: "", pastOk: false, customerKind: "", authorityReason: "", saferChecked: false };
+type QuoteAsk = { reason: string; notes: string; passReason: string; passNotes: string; pasteText: string; selected: string | null; hosReason?: string; pastOk?: boolean; customerKind?: string; authorityReason?: string; saferChecked?: boolean; creditReason?: string };
+const BLANK_ASK: QuoteAsk = { reason: "", notes: "", passReason: "", passNotes: "", pasteText: "", selected: null, hosReason: "", pastOk: false, customerKind: "", authorityReason: "", saferChecked: false, creditReason: "" };
 /** How long past a pickup can be before booking asks (the server's own line, server/tl/quote.ts). */
 const PAST_PICKUP_MS = 24 * 3_600_000;
 
@@ -217,6 +217,10 @@ export function QuoteDesk({
   const setSaferChecked = React.useCallback((v: boolean) => setAsk((a) => ({ ...a, saferChecked: v })), [setAsk]);
   // What FMCSA said about the MC when booking was asked for, when it needs a reason (no active authority, or no one with that MC).
   const [authorityAsk, setAuthorityAsk] = React.useState<{ mc: string; label: string; name: string | null } | null>(null);
+  // The customer's credit hold or limit, when booking met it (Invoices review 3.3): the words, and whether this person may book past it with a reason.
+  const [creditAsk, setCreditAsk] = React.useState<{ customer: string; kind: "hold" | "limit"; message: string; canPass: boolean } | null>(null);
+  const creditReason = ask.creditReason ?? "";
+  const setCreditReason = React.useCallback((v: string) => setAsk((a) => ({ ...a, creditReason: v })), [setAsk]);
   const [quoteId, setQuoteId] = React.useState<string | null>(initial?.id ?? null);
   // The saved quote's version as this form last saw it: sent with a save or a booking so someone else's newer change is never written over.
   const [version, setVersion] = React.useState<string | null>(initial?.version ?? null);
@@ -607,7 +611,7 @@ export function QuoteDesk({
     if (!row) return;
     setBusy(true);
     setMessage(null);
-    const out = await reach(() => bookQuoteAction(values, { vehicleId: row.truckId, driverId: row.driverId }, override, quoteId, { version, pastOk, hosReason: row.driverId && row.hos.needsReason ? hosReason : null, customerKind: newCustomer && newCustomer.name.trim().toLowerCase() === values.broker.trim().toLowerCase() ? customerKind : null, authorityReason: authorityAsk ? authorityReason : null, saferChecked }));
+    const out = await reach(() => bookQuoteAction(values, { vehicleId: row.truckId, driverId: row.driverId }, override, quoteId, { version, pastOk, hosReason: row.driverId && row.hos.needsReason ? hosReason : null, customerKind: newCustomer && newCustomer.name.trim().toLowerCase() === values.broker.trim().toLowerCase() ? customerKind : null, authorityReason: authorityAsk ? authorityReason : null, saferChecked, creditReason: creditAsk ? creditReason : null }));
     if (!out) return;
     setBusy(false);
     if (out.ok) {
@@ -646,10 +650,11 @@ export function QuoteDesk({
     // The server asks for what the form had not: a reason for the verdict, for the driver's hours, or a yes to a pickup already past. The dialog shows each one it needs.
     if (out.newCustomer) setNewCustomer(out.newCustomer);
     if (out.authority) setAuthorityAsk({ mc: out.authority.mc, label: out.authority.label, name: out.authority.name });
-    if (out.gate || out.hos || out.pastPickup || out.newCustomer || out.authority) setAsking(true);
-    // The new-customer question says it all in the dialog; the server's sentence would only repeat it.
-    setMessage((out.newCustomer || out.authority) && !out.gate && !out.hos && !out.pastPickup ? null : (out.error ?? (out.errors ? "Fix what is marked, then book it." : null)));
-  }, [row, values, quoteId, draft, askDraft, router, version, pastOk, hosReason, fileKey, rateConMeta?.isRealFile, newCustomer, customerKind, authorityAsk, authorityReason, saferChecked]);
+    if (out.credit) setCreditAsk({ customer: out.credit.stop.customer, kind: out.credit.stop.kind, message: out.credit.message, canPass: out.credit.canPass });
+    if (out.gate || out.hos || out.pastPickup || out.newCustomer || out.authority || out.credit) setAsking(true);
+    // The new-customer, authority and credit questions say it all in the dialog; the server's sentence would only repeat it.
+    setMessage((out.newCustomer || out.authority || out.credit) && !out.gate && !out.hos && !out.pastPickup ? null : (out.error ?? (out.errors ? "Fix what is marked, then book it." : null)));
+  }, [row, values, quoteId, draft, askDraft, router, version, pastOk, hosReason, fileKey, rateConMeta?.isRealFile, newCustomer, customerKind, authorityAsk, authorityReason, saferChecked, creditAsk, creditReason]);
 
   // What booking this row asks for before it goes: a reason for the verdict, a reason for the driver's hours, a yes to a pickup more than a day past.
   const pickupMs = readQuote(zoned)?.stops[0]?.appointment ?? null;
@@ -660,9 +665,11 @@ export function QuoteDesk({
     // Only while the customer box still holds the name the server asked about: picking a close spelling instead answers it.
     customer: newCustomer && newCustomer.name.trim().toLowerCase() === values.broker.trim().toLowerCase() ? newCustomer : null,
     // Only while the MC box still holds the number FMCSA was asked about.
-    authority: authorityAsk && authorityAsk.mc === values.brokerMc.replace(/\D/g, "") ? authorityAsk : null
+    authority: authorityAsk && authorityAsk.mc === values.brokerMc.replace(/\D/g, "") ? authorityAsk : null,
+    // Only while the customer box still names the customer whose credit stopped it.
+    credit: creditAsk && creditAsk.customer.trim().toLowerCase() === values.broker.trim().toLowerCase() ? creditAsk : null
   };
-  const needsReady = (!needs.gate || (reason !== "" && (reason !== "Other" || notes.trim().length >= 3))) && (!needs.hos || hosReason.trim().length >= 3) && (!needs.past || pastOk) && (!needs.customer || customerKind !== "") && (!needs.authority || authorityReason.trim().length >= 3);
+  const needsReady = (!needs.gate || (reason !== "" && (reason !== "Other" || notes.trim().length >= 3))) && (!needs.hos || hosReason.trim().length >= 3) && (!needs.past || pastOk) && (!needs.customer || customerKind !== "") && (!needs.authority || authorityReason.trim().length >= 3) && (!needs.credit || (needs.credit.canPass && creditReason.trim().length >= 3));
 
   const onBook = React.useCallback(() => {
     // Nothing is booked from a row that cannot take it, or by someone who may only look, whichever way it was asked for (the button, Enter, a shortcut).
@@ -2341,7 +2348,7 @@ export function QuoteDesk({
       </div>
 
       {/* ── Ask Reason Modal ───────────────────────────────────────────────────── */}
-      <Modal open={asking} onClose={() => setAsking(false)} eyebrow="Before booking" title={needs.gate ? gateTitle(needs.gate, benchmark) : needs.hos ? "Put this driver on it with the hours they have?" : needs.past ? "Book a pickup that has already passed?" : needs.customer ? `New customer: ${needs.customer.name}` : needs.authority ? "Book it without active authority on file?" : "Book it?"}>
+      <Modal open={asking} onClose={() => setAsking(false)} eyebrow="Before booking" title={needs.gate ? gateTitle(needs.gate, benchmark) : needs.hos ? "Put this driver on it with the hours they have?" : needs.past ? "Book a pickup that has already passed?" : needs.customer ? `New customer: ${needs.customer.name}` : needs.authority ? "Book it without active authority on file?" : needs.credit ? (needs.credit.kind === "hold" ? "Book for a customer on credit hold?" : "Book it past the credit limit?") : "Book it?"}>
         <div className="dlg-form">
           <p className="tl-note">What you say here is kept with the decision and in the audit log.</p>
           {needs.gate ? (
@@ -2404,6 +2411,13 @@ export function QuoteDesk({
             <label className="tl-field">
               Why book it anyway?
               <textarea value={authorityReason} onChange={(e) => setAuthorityReason(e.target.value)} placeholder="For example: authority reinstated today, confirmed with the customer by phone" />
+            </label>
+          ) : null}
+          {needs.credit ? <p className="tl-note warn">{needs.credit.message}</p> : null}
+          {needs.credit?.canPass ? (
+            <label className="tl-field">
+              Why book it anyway?
+              <textarea value={creditReason} onChange={(e) => setCreditReason(e.target.value)} placeholder="For example: they paid by wire this morning; the remittance is not in yet" />
             </label>
           ) : null}
           {needs.past ? (

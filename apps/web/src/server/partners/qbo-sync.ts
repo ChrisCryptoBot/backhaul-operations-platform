@@ -6,10 +6,11 @@ import { advanceCreditKey, dayIn, factoringWindow, releasedAt, ROW_ACCOUNT_DESCR
 import { advanceLabel, CARRIED_METHOD } from "@/lib/deductions";
 import { normName, sameCompany } from "@/lib/name-match";
 import { recordAudit } from "@/server/tl/audit";
-import { markLoadPaid } from "@/server/tl/invoicing";
+import { payInvoiceById } from "@/server/tl/invoicing";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
-import { centsOf, requireMapped } from "./accounting";
+import { centsOf, LEDGER_LIMITED, ledgerRefused, requireMapped } from "./accounting";
+import type { Terminals } from "@/lib/scope";
 import { toQboBill, toQboCustomer, toQboItem, toQboJournalEntry, toQboPayment, toQboSalesDoc, toQboVendor, type JeLine, type QboAnswer, type QboBody, type QboEntity, type QboRecord, type QboRequest } from "./adapters/quickbooks";
 import { callPartner } from "./call";
 import { advanceCursor, contentHash, cursorFailed, linkRef, readCursor, refByExternal, refOf, unlinkRef, type RefEntity } from "./external-refs";
@@ -60,7 +61,8 @@ async function lock(workspaceId: string, now: Date): Promise<boolean> {
 }
 const unlock = (workspaceId: string) => prisma.syncCursor.updateMany({ where: { workspaceId, provider: P, stream: LOCK }, data: { cursor: null } });
 
-export async function syncAccounting(opts: { who?: string | null } = {}, now = new Date(), workspaceId = currentWorkspaceId()): Promise<AccountingSyncResult> {
+export async function syncAccounting(opts: { who?: string | null; /** The person's own terminals; anyone limited is refused (Invoices review 1.8). */ allowed?: Terminals } = {}, now = new Date(), workspaceId = currentWorkspaceId()): Promise<AccountingSyncResult> {
+  if (await ledgerRefused(workspaceId, opts.allowed)) return { ok: false, error: LEDGER_LIMITED, problems: [], unmapped: [] };
   const token = await accessTokenFor(P, now, workspaceId);
   if (!token.ok) return { ok: false, error: token.error, problems: [], unmapped: [] };
   if (!(await lock(workspaceId, now))) return { ok: false, error: "A QuickBooks sync is already running for this fleet. Try again in a few minutes.", problems: [], unmapped: [] };
@@ -77,6 +79,8 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
   const auth = { accessToken: token.accessToken, realmId: token.accountId, tenant: workspaceId };
   const call = async (request: QboRequest) => (await callPartner("accounting", P, { auth, at, request }, workspaceId)).result;
   const problems: string[] = [];
+  /** Invoices with a payment from a customer's credit: not sent (3.2), said once. */
+  const creditSpent: string[] = [];
   const counts: SyncCounts = { created: 0, matched: 0, updated: 0, unchanged: 0, voided: 0, skipped: 0, pulled: 0 };
 
   // ── 1. The desk's records, and the documents QuickBooks should hold ──
@@ -149,6 +153,12 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
       if (p.source === "accounting") {
         if (f.fundedAt && p.paidAt < f.fundedAt) appliedBeforeFunding += amount; // entered in QuickBooks before funding: not sold
         keep.add(p.id); // pulled from QuickBooks: it is already there
+        continue;
+      }
+      if (p.source === "credit_balance") {
+        // Spent from the customer's credit (Invoices review 3.2). Not sent: how QuickBooks books customer credit (a credit memo, an unapplied payment, a liability account) is the
+        // accountant's call (Chris Q-3B), so the desk does not guess it. Said below, once.
+        creditSpent.push(inv.number);
         continue;
       }
       if (p.source === "credit") {
@@ -291,6 +301,11 @@ async function run(token: { accessToken: string; accountId: string }, opts: { wh
       if (chargedAt) docs.push(je(`factoring_chargeback:${inv.id}`, `${inv.number}-CB`, day(chargedAt), [["Debit", "factor_reserve", advance, "Charged back"], ["Credit", "cash", advance, "Advance returned to the factor"]]));
     }
   }
+
+  // Customer credit is not sent yet (Q-3B: the QuickBooks mapping waits on the accountant): said, so the books there are put right by hand meanwhile.
+  if (creditSpent.length > 0) problems.push(`${creditSpent.length} ${creditSpent.length === 1 ? "payment was" : "payments were"} made from a customer's credit (${[...new Set(creditSpent)].slice(0, 5).join(", ")}${creditSpent.length > 5 ? ", ..." : ""}). The desk does not send customer credit to QuickBooks yet; how it is booked there waits on your accountant. Record ${creditSpent.length === 1 ? "it" : "them"} there by hand.`);
+  const creditsKept = await prisma.customerCredit.count({ where: { workspaceId, status: { not: "void" } } });
+  if (creditsKept > 0) problems.push(`${creditsKept} ${creditsKept === 1 ? "customer credit (money paid over, kept for the customer) is" : "customer credits (money paid over, kept for the customer) are"} on the desk. They are not sent to QuickBooks yet; how they are booked there waits on your accountant. The journal export books them to Customer Credits.`);
 
   for (const s of settlements) {
     // A voided statement is not wanted: a bill pushed for it before is deleted below, with everything else the desk no longer has.
@@ -541,15 +556,16 @@ async function pullPayments(feed: QboAnswer, c: { now: Date; workspaceId: string
       if (!inv) continue; // not one of the desk's invoices
       const externalId = `${rec.id}#${link.id}`;
       if ((await prisma.invoicePayment.count({ where: { workspaceId: c.workspaceId, source: "accounting", externalId } })) > 0) continue;
-      const record = await prisma.invoice.findFirst({ where: { id: inv.localId, workspaceId: c.workspaceId }, include: { lines: { orderBy: { sort: "asc" }, select: { loadId: true } }, loads: { select: { loadId: true } } } });
-      const lead = record?.lines.find((l) => l.loadId)?.loadId ?? record?.loads[0]?.loadId;
-      if (!record || !lead) continue;
+      // The invoice QuickBooks names is the one paid (a supplemental too, which has no load of its own): never another invoice of the same load (Invoices review 1.1).
+      const record = await prisma.invoice.findFirst({ where: { id: inv.localId, workspaceId: c.workspaceId }, select: { id: true, number: true, status: true } });
+      if (!record) continue;
       if (record.status !== "open") {
         c.problems.push(`${record.number}: QuickBooks has a payment on it (${rec.id}) but the desk already has it ${record.status === "paid" ? "paid" : record.status}. Check both.`);
         continue;
       }
       const today = c.today;
-      const out = await markLoadPaid(lead, c.now, { amount: dollarsOf(link.amount), paidOn: rec.txnDate && rec.txnDate <= today ? rec.txnDate : undefined, source: "accounting", externalId, reference: `QuickBooks payment ${rec.id}`, shortAction: "balance" }, c.workspaceId);
+      // An amount above what is owed is refused and reported (no `over`): a person decides what the extra is.
+      const out = await payInvoiceById(record.id, c.now, { amount: dollarsOf(link.amount), paidOn: rec.txnDate && rec.txnDate <= today ? rec.txnDate : undefined, source: "accounting", externalId, reference: `QuickBooks payment ${rec.id}`, shortAction: "balance" }, c.workspaceId);
       if (!out.ok) {
         c.problems.push(`${record.number}: the payment entered in QuickBooks (${rec.id}) could not be recorded: ${out.error ?? "it was refused"}`);
         continue;

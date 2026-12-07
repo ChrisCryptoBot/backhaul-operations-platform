@@ -31,9 +31,9 @@ import { moneyState } from "@/lib/money-state";
 import { daysPastDue } from "@/lib/overdue";
 import { canInvoiceStatus, defaultInvoiceNumber, invoiceBasis, invoiceReadiness, revisedInvoiceNumber } from "@/lib/invoicing";
 import { podStopsMissing } from "@/server/tl/documents";
-import { customerTermsMap } from "@/server/tl/customers";
+import { customerTermsMap, termsIn } from "@/server/tl/customers";
 import { getThresholds } from "@/server/tl/thresholds";
-import { voidedInvoiceNumbers } from "@/server/tl/invoicing";
+import { podRequiredFor, voidedInvoiceNumbers } from "@/server/tl/invoicing";
 import { CanGate } from "@/components/desk/kit/can-gate";
 
 export const metadata = { title: "Loads · TrueLane" };
@@ -245,14 +245,15 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
     const togetherMap = new Map<string, TogetherLoad>();
     if (mayBill && invoiceCandidates.length > 0) {
       const ids = invoiceCandidates.map((r) => r.id);
-      const [voided, missingPods, thresholds, customerTerms, extras] = await Promise.all([
+      const [podRequired, voided, missingPods, thresholds, customerTerms, extras] = await Promise.all([
+        podRequiredFor(),
         voidedInvoiceNumbers(ids),
         podStopsMissing(ids),
         getThresholds(),
         customerTermsMap(),
         (await import("@/lib/db")).prisma.load.findMany({
           where: { id: { in: ids } },
-          select: { id: true, fuelSurcharge: true, brokerEmail: true, brokerPhone: true, closedWithoutPod: true, podNote: true, actualRevenue: true }
+          select: { id: true, fuelSurcharge: true, brokerEmail: true, brokerPhone: true, closedWithoutPod: true, podNote: true, actualRevenue: true, customerId: true }
         })
       ]);
       const extraById = new Map(extras.map((e) => [e.id, e]));
@@ -271,7 +272,8 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
           podNote: ex?.podNote ?? null,
           podStopsMissing: missingPods.get(r.id) ?? null,
           quotedRevenue: basis.rate,
-          paidLinehaul: paidLh
+          paidLinehaul: paidLh,
+          podRequired
         });
         const cents = new Prisma.Decimal(basis.rate)
           .plus(basis.surcharge)
@@ -284,9 +286,10 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
           loadNumber: r.loadNumber,
           customer: r.brokerName,
           mc: r.brokerMc,
+          customerId: ex?.customerId ?? null,
           cents,
           defaultNumber: revisedInvoiceNumber(defaultInvoiceNumber(r.loadNumber, r.id), voided.get(r.id) ?? new Set()),
-          defaultTerms: r.payTermsDays ?? customerTerms.get((r.brokerName ?? "").trim().toLowerCase()) ?? thresholds.defaultPayTermsDays,
+          defaultTerms: r.payTermsDays ?? termsIn(customerTerms, { customerId: ex?.customerId ?? null, brokerName: r.brokerName }) ?? thresholds.defaultPayTermsDays,
           blocked: readiness.blockers[0] ?? null
         });
       }

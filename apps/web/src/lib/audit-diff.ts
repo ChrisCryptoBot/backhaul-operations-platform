@@ -102,6 +102,9 @@ export type AuditAction =
   | "statement_question_answered"
   | "statement_saved"
   | "invoice_chased"
+  | "invoice_sent"
+  | "invoice_pod_override"
+  | "invoice_settings_changed"
   | "credit_memo_issued"
   | "credit_memo_voided"
   | "supplemental_issued"
@@ -126,6 +129,11 @@ export type AuditAction =
   | "customer_changed"
   | "customer_authority_checked"
   | "customer_merged"
+  | "customer_credit_set"
+  | "customer_credit_kept"
+  | "customer_credit_refunded"
+  | "customer_credit_voided"
+  | "credit_limit_override"
   | "driver_added"
   | "driver_changed"
   | "driver_tax_changed"
@@ -291,6 +299,9 @@ export const ACTION_LABEL: Record<string, string> = {
   statement_question_answered: "Driver's question answered",
   statement_saved: "Statement saved",
   invoice_chased: "Customer chased",
+  invoice_sent: "Invoice sent",
+  invoice_pod_override: "Invoiced without POD",
+  invoice_settings_changed: "Invoicing rules changed",
   credit_memo_issued: "Credit memo",
   credit_memo_voided: "Credit memo taken back",
   supplemental_issued: "Supplemental invoice issued",
@@ -315,6 +326,11 @@ export const ACTION_LABEL: Record<string, string> = {
   customer_changed: "Customer changed",
   customer_authority_checked: "Customer authority checked",
   customer_merged: "Customers merged",
+  customer_credit_set: "Credit limit or hold changed",
+  customer_credit_kept: "Kept as customer credit",
+  customer_credit_refunded: "Customer credit refunded",
+  customer_credit_voided: "Customer credit voided",
+  credit_limit_override: "Booked past credit limit or hold",
   driver_added: "Driver added",
   driver_changed: "Driver changed",
   driver_tax_changed: "Driver tax profile changed",
@@ -471,8 +487,12 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   statement_discarded: "muted",
   statement_saved: "muted",
   invoice_chased: "muted",
+  invoice_sent: "muted",
+  invoice_pod_override: "warn",
   credit_memo_issued: "warn",
   credit_memo_voided: "warn",
+  supplemental_issued: "info",
+  supplemental_voided: "warn",
   detention_waived: "muted",
   detention_unwaived: "muted",
   detention_evidence_confirmed: "ok",
@@ -485,6 +505,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   pod_override: "warn",
   load_released: "warn",
   thresholds_changed: "muted",
+  invoice_settings_changed: "muted",
   company_changed: "muted",
   who_files_1099_set: "muted",
   escrow_rate_set: "muted",
@@ -492,6 +513,11 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   customer_changed: "muted",
   customer_authority_checked: "muted",
   customer_merged: "warn",
+  customer_credit_set: "warn",
+  customer_credit_kept: "info",
+  customer_credit_refunded: "warn",
+  customer_credit_voided: "warn",
+  credit_limit_override: "warn",
   driver_added: "info",
   driver_changed: "muted",
   driver_tax_changed: "muted",
@@ -596,11 +622,11 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
 /** The filter chips on the audit page: which actions belong to which group. */
 export const AUDIT_GROUPS: Array<{ key: string; label: string; actions: string[] }> = [
   { key: "dispatch", label: "Dispatch", actions: ["booked", "quote_saved", "quote_passed", "quote_discarded", "load_edited", "trip_started", "stop_event", "trip_undone", "delivered", "trip_reopened", "trip_corrected", "load_reopened", "assigned", "reassigned", "handoff_dropped", "handoff_received", "handoff_disputed", "handoff_acknowledged", "unassigned", "sent", "accepted", "declined", "cancelled", "deleted", "restored", "tonu", "rescheduled", "signal_acknowledged"] },
-  { key: "money", label: "Money", actions: ["expenses_changed", "invoiced", "invoice_chased", "detention_waived", "detention_unwaived", "detention_evidence_confirmed", "detention_evidence_dismissed", "invoice_voided", "credit_memo_issued", "credit_memo_voided", "paid", "payment_part", "payment_undone", "statement_started", "statement_saved", "statement_paid", "tin_override_allowed", "load_settled", "load_released", "leg_miles_recorded", "pay_decided", "pod_override", "statement_finalized", "statement_voided", "statement_discarded", "statement_question_asked", "statement_question_answered"] },
+  { key: "money", label: "Money", actions: ["expenses_changed", "invoiced", "invoice_chased", "invoice_sent", "invoice_pod_override", "detention_waived", "detention_unwaived", "detention_evidence_confirmed", "detention_evidence_dismissed", "invoice_voided", "credit_memo_issued", "credit_memo_voided", "supplemental_issued", "supplemental_voided", "paid", "payment_part", "payment_undone", "statement_started", "statement_saved", "statement_paid", "tin_override_allowed", "load_settled", "load_released", "leg_miles_recorded", "pay_decided", "pod_override", "statement_finalized", "statement_voided", "statement_discarded", "statement_question_asked", "statement_question_answered"] },
   { key: "intake", label: "Intake", actions: ["rate_con_saved", "rate_con_read", "rate_con_read_failed", "document_added", "document_removed", "document_shared", "loads_import_completed", "loads_import_removed", "history_import_completed", "history_import_removed"] },
   { key: "team", label: "Team", actions: ["member_added", "member_role_changed", "member_removed", "member_scope_changed"] },
   { key: "fleet", label: "Fleet", actions: ["driver_link_code_made", "driver_linked", "driver_unlinked", "driver_added", "driver_changed", "driver_tax_changed", "deduction_added", "deduction_changed", "deduction_started", "deduction_stopped", "advance_given", "advance_paused", "advance_resumed", "driver_deactivated", "driver_reactivated", "schedule_changed", "time_off_added", "time_off_removed", "terminal_added", "terminal_renamed", "terminal_archived", "driver_home_set", "driver_code_changed", "region_added", "region_renamed", "region_archived", "terminal_region_set", "check_call", "check_call_removed", "truck_added", "truck_changed", "truck_archived", "truck_restored", "import_completed", "cost_profile_changed", "trailer_added", "trailer_changed", "trailer_archived", "trailer_restored", "trailer_hooked", "trailer_unhooked", "trailer_assigned", "dwell_adjusted", "dwell_waived", "dwell_reset"] },
-  { key: "customers", label: "Customers", actions: ["customer_added", "customer_changed", "customer_authority_checked", "customer_merged"] },
+  { key: "customers", label: "Customers", actions: ["customer_added", "customer_changed", "customer_authority_checked", "customer_merged", "customer_credit_set", "customer_credit_kept", "customer_credit_refunded", "customer_credit_voided", "credit_limit_override"] },
   { key: "partners", label: "Partners", actions: ["factoring_requested", "factoring_updated", "factoring_terms_saved", "factoring_chargeback", "factoring_batch_sent", "factoring_batch_failed", "factoring_batch_cancelled", "factoring_status_imported", "accounting_accounts_saved", "accounting_synced", "eld_linked", "hos_synced", "eld_fleet_imported", "fuel_imported", "fuel_csv_imported", "fuel_csv_removed", "fuel_flag_cleared", "fuel_flag_reopened", "ifta_rates_imported", "ifta_rates_sample_loaded", "ifta_rates_cleared", "ifta_miles_synced", "ifta_miles_routed", "ifta_return_filed", "ifta_return_amended", "ifta_return_reopened", "carrier_vetted", "payroll_sent", "payroll_unconfirmed", "payroll_status_resolved", "partner_connected", "money_moving_switched", "api_key_created", "api_key_revoked", "webhook_endpoint_created", "webhook_secret_rotated", "webhook_endpoint_switched", "webhook_test_sent", "partner_event_replayed", "webhook_delivery_retried", "partner_sync_retried", "partner_issue_resolved", "partner_credentials_saved", "partner_event", "driver_link_flag"] },
-  { key: "settings", label: "Settings", actions: ["thresholds_changed", "company_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
+  { key: "settings", label: "Settings", actions: ["thresholds_changed", "invoice_settings_changed", "company_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
 ];

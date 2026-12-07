@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { amountOf, readFactorStatus, statusOf, STATUS_FILE_MAX_ROWS } from "@/lib/factor-status";
+import { amountOf, isNegativeAmount, readFactorStatus, statusOf, STATUS_FILE_MAX_ROWS } from "@/lib/factor-status";
 import { reconcile, type ReconRow } from "@/lib/factoring-reconciliation";
 
 describe("a factor's status file, read", () => {
@@ -41,6 +41,16 @@ describe("a factor's status file, read", () => {
     expect(readFactorStatus("Status,Amount\nfunded,5")).toMatchObject({ ok: false, error: expect.stringContaining("Invoice") });
     expect(readFactorStatus("Invoice,Status\n")).toMatchObject({ ok: false });
     expect(readFactorStatus(`Invoice,Status\n${"I,funded\n".repeat(STATUS_FILE_MAX_ROWS + 1)}`)).toMatchObject({ ok: false, error: expect.stringContaining("Split it") });
+  });
+
+  test("a negative on a paid or funded line is refused; on a charge back it is read by its size (Invoices review Phase 5)", () => {
+    expect(["-300", "$-300", "-$300", "(300.00)", "($300)", " - 300 "].map(isNegativeAmount)).toEqual([true, true, true, true, true, true]);
+    expect(["300", "$1,250.00", "", "abc"].map(isNegativeAmount)).toEqual([false, false, false, false]);
+    const r = readFactorStatus('Invoice,Status,Amount\nINV-1,paid,-300\nINV-2,funded,(950.00)\nINV-3,chargeback,(950.00)\nINV-4,paid,300\nINV-5,rejected,-1\n');
+    if (!r.ok) throw new Error(r.error);
+    expect(r.rows.map((x) => x.errors.length)).toEqual([1, 1, 0, 0, 0]);
+    expect(r.rows[0]!.errors[0]).toContain("negative");
+    expect(r.rows[2]!.amount).toBe(950);
   });
 });
 

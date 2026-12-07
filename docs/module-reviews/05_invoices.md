@@ -110,6 +110,7 @@ Memory notes for this module (leads, re-check every claim): invoices-module-stat
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\module-under-review-invoices-swirling-balloon-of-21bdc5d2-99ff-422a-b4c7-501e012e7c97.md
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
+  - C:\Users\14698\.claude\plans\hazy-skipping-quilt-of-b0f54c84-8e8d-40ec-97cf-ea6603da1146.md
 Desk docs (dispatch-desk/docs): INVOICES_MODULE_STATUS.md, MONEY_PLAN.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Money.dc.html
 

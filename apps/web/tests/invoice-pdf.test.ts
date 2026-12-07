@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, test } from "vitest";
 import { buildInvoicePdf, noticeOfAssignment, pdfSafe, usdText, type InvoicePdfData } from "../src/lib/invoice-pdf";
@@ -24,6 +25,29 @@ const base: InvoicePdfData = {
 async function textOf(bytes: Uint8Array): Promise<{ pages: number; raw: string }> {
   const doc = await PDFDocument.load(bytes);
   return { pages: doc.getPageCount(), raw: Buffer.from(await PDFDocument.load(bytes).then((d) => d.save({ useObjectStreams: false }))).toString("latin1") };
+}
+
+/** The words drawn on every page: the content streams inflated, and each hex string a Tj shows decoded (pdf-lib writes standard-font text as hex). */
+async function drawnText(bytes: Uint8Array): Promise<string> {
+  const raw = Buffer.from(await PDFDocument.load(bytes).then((d) => d.save({ useObjectStreams: false })));
+  const out: string[] = [];
+  let at = 0;
+  for (;;) {
+    const s = raw.indexOf("stream", at, "latin1");
+    if (s < 0) break;
+    const start = raw[s + 6] === 0x0d ? s + 8 : s + 7;
+    const end = raw.indexOf("endstream", start, "latin1");
+    if (end < 0) break;
+    let body: Buffer = raw.subarray(start, end);
+    try {
+      body = inflateSync(body);
+    } catch {
+      // not compressed
+    }
+    for (const m of body.toString("latin1").matchAll(/<([0-9A-Fa-f]*)>\s*Tj/g)) out.push(Buffer.from(m[1]!, "hex").toString("latin1"));
+    at = end + 9;
+  }
+  return out.join("\n");
 }
 
 describe("the invoice PDF (rule H)", () => {
@@ -55,6 +79,26 @@ describe("the invoice PDF (rule H)", () => {
     const plain = await buildInvoicePdf(base);
     const factored = await buildInvoicePdf({ ...base, factoring: { factor: "TriumphPay", reference: "TP-1", remitTo: null } });
     expect(factored.length).toBeGreaterThan(plain.length);
+  });
+
+  test("a void invoice reads VOID with its reason, and gives no due date and no remit-to (Invoices review 1.6)", async () => {
+    const open = await drawnText(await buildInvoicePdf(base));
+    expect(open).toContain("INVOICE");
+    expect(open).toContain("REMIT TO");
+    expect(open).toContain("Dec 12, 2026");
+    expect(open).not.toContain("VOID");
+    const voided = await drawnText(await buildInvoicePdf({ ...base, status: "Void", balance: 0, voidReason: "Billed the wrong customer" }));
+    expect(voided).toContain("VOID INVOICE");
+    expect(voided).toContain("not payable");
+    expect(voided).toContain("Billed the wrong customer");
+    expect(voided).not.toContain("REMIT TO");
+    expect(voided).not.toContain("PO Box 1");
+    expect(voided).not.toContain("ACH preferred");
+    expect(voided).not.toContain("Dec 12, 2026");
+    // Not the factor's either: a void copy is not a request to pay anyone.
+    const factored = await drawnText(await buildInvoicePdf({ ...base, status: "Void", balance: 0, voidReason: null, factoring: { factor: "TriumphPay", reference: "TP-1", remitTo: "PO Box 9" } }));
+    expect(factored).not.toContain("NOTICE OF ASSIGNMENT");
+    expect(factored).not.toContain("PO Box 9");
   });
 
   test("money reads as dollars and cents, credits negative", () => {

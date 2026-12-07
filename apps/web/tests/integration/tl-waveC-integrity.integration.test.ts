@@ -271,8 +271,11 @@ describe.skipIf(!run)("Part C: integrity of loads, money and documents", () => {
 
     const over = await mkLoad({ status: "completed", completedAt: day(-2), quotedRevenue: 500, actualRevenue: 500 }, -4);
     await invoiceLoad(over.id, {}, new Date(), W);
-    expect(await markLoadPaid(over.id, new Date(), { amount: 520 }, W)).toEqual({ ok: true, difference: 20 });
+    // Invoices review 1.2: never "paid over". Refused until the extra is named, then billed as a supplemental line and paid with it; the invoice takes only what it is owed.
+    expect(await markLoadPaid(over.id, new Date(), { amount: 520 }, W)).toMatchObject({ ok: false, needsOver: true, over: 20 });
     expect(await markLoadPaid(over.id, new Date(), { amount: 10.005 }, W)).toMatchObject({ ok: false });
+    expect(await markLoadPaid(over.id, new Date(), { amount: 520, over: { label: "Detention paid by the customer" } }, W)).toMatchObject({ ok: true, difference: 20, supplemental: expect.stringMatching(/-S1$/) });
+    expect(Number((await prisma.load.findUniqueOrThrow({ where: { id: over.id } })).paidAmount)).toBe(500);
   });
 
   test("an invoice can be taken back with a reason; not a paid one, not one the factor has, and the load can be invoiced again", async () => {

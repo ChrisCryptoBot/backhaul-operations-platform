@@ -107,6 +107,38 @@ describe("forms keep their fields", () => {
     for (const [file, patterns] of Object.entries(wipes)) for (const re of patterns) expect(re.test(source(join(SRC, file))), `${file} wipes a kept field on open: ${re}`).toBe(false);
   });
 
+  test("a reason asked by one of Invoices' confirms is kept through a refresh (Invoices review Phase 5)", () => {
+    // Invoices' own files only. components/desk/settlement-forms.tsx has the same gap and is Settlements' to close (plan R11, "Needs from other modules"). In load-view.tsx only the
+    // invoice dialogs (eyebrow Invoice or Payment) are Invoices'; its trip and load confirms belong to Loads.
+    const own: Record<string, { counts: number; mine: (tag: string) => boolean }> = {
+      "components/desk/waive-detention.tsx": { counts: 2, mine: () => true },
+      "components/desk/kit/confirm-form.tsx": { counts: 1, mine: () => true },
+      "components/desk/load-view.tsx": { counts: 2, mine: (tag) => /eyebrow="(Invoice|Payment)"/.test(tag) },
+      "app/(desk)/invoices/[id]/page.tsx": { counts: 1, mine: () => true },
+      "components/desk/invoice-together.tsx": { counts: 0, mine: () => true }
+    };
+    /** Each <ConfirmForm …> or <ConfirmDialog …> opening tag, read to its closing ">" outside any {…} (an arrow's ">" sits inside braces). */
+    const tags = (src: string): string[] =>
+      [...src.matchAll(/<(ConfirmForm|ConfirmDialog)\b/g)].map((m) => {
+        let depth = 0;
+        for (let i = m.index!; i < src.length; i++) {
+          const ch = src[i];
+          if (ch === "{") depth++;
+          else if (ch === "}") depth--;
+          else if (ch === ">" && depth === 0) return src.slice(m.index!, i + 1);
+        }
+        return src.slice(m.index!);
+      });
+    for (const [file, { counts, mine }] of Object.entries(own)) {
+      const asking = tags(source(join(SRC, file))).filter((t) => /\baskReason\b/.test(t) && mine(t));
+      expect(asking.length, `${file}: the confirms that ask a reason`).toBe(counts);
+      const loose = asking.filter((t) => !/\bdraftKey=/.test(t));
+      expect(loose, `${file} asks a reason that a refresh loses: give it a draftKey`).toEqual([]);
+    }
+    // The together ticks are kept the same way.
+    expect(source(join(SRC, "components/desk/invoice-together.tsx"))).toContain('useDraft<string[]>("invoice-together:picked", [])');
+  });
+
   test("the sidebar remembers where each module was left", () => {
     const src = source(join(SRC, "components/desk/desk-shell.tsx"));
     expect(src).toContain("rememberedQuery");
@@ -145,7 +177,8 @@ describe("what is kept is kept under the right name", () => {
 
   test("a form that posts to a redirecting action clears only when the redirect says it worked", () => {
     const outcome = source(join(SRC, "components/desk/kit/use-submit-outcome.tsx"));
-    expect(outcome).toMatch(/if \(note\) \{\s+waiting\.current = null;\s+worked\(\);\s+\} else if \(error\) \{\s+waiting\.current = null;\s+\}/);
+    // A note runs the "it worked" callback (which clears); an error only runs the optional "it failed" one, which never clears what was typed.
+    expect(outcome).toMatch(/if \(note\) \{\s+waiting\.current = null;\s+failing\.current = null;\s+worked\(\);\s+\} else if \(error\) \{\s+const failed = failing\.current;\s+waiting\.current = null;\s+failing\.current = null;\s+failed\?\.\(\);\s+\}/);
     for (const f of ["components/desk/disruption-dialogs.tsx", "components/desk/assign-fields.tsx", "components/desk/load-view-fields.tsx"]) {
       expect(source(join(SRC, f)), f).toMatch(/useSubmitOutcome|useClearOnSuccess/);
     }

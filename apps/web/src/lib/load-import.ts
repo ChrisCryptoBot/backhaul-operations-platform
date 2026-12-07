@@ -28,6 +28,7 @@ export type LoadFieldKey =
   | "revenue"
   | "fuelSurcharge"
   | "truck"
+  | "invoiceNumber"
   | "invoicedDate"
   | "invoicedAmount"
   | "paidDate"
@@ -54,6 +55,7 @@ export const LOAD_FIELDS: readonly LoadField[] = [
   { key: "revenue", label: "Line haul", required: true, aliases: ["linehaul", "revenue", "rate", "linehaulrevenue", "amount", "gross", "linehaulrate", "ratetotal", "carrierpay"], example: "2150.00", hint: "The agreed rate, without the fuel surcharge." },
   { key: "fuelSurcharge", label: "Fuel surcharge", required: false, aliases: ["fuelsurcharge", "fsc", "fuel", "fuelsurchargeamount"], example: "180.00", hint: "In dollars." },
   { key: "truck", label: "Truck", required: false, aliases: ["truck", "unit", "unitnumber", "tractor", "tractornumber", "equipment", "truckname"], example: "Unit 104", hint: "Matched to a truck on the desk by name; a name the desk does not have leaves the truck blank." },
+  { key: "invoiceNumber", label: "Invoice number", required: false, aliases: ["invoicenumber", "invoiceno", "invoicenum", "invno", "invnumber", "invoiceid", "invoice", "inv"], example: "INV-1042", hint: "Kept as the file has it. An invoiced row with none gets IMP- and its load number." },
   { key: "invoicedDate", label: "Invoice date", required: false, aliases: ["invoicedate", "invoicedon", "billeddate", "dateinvoiced"], example: "2026-09-17" },
   { key: "invoicedAmount", label: "Invoiced amount", required: false, aliases: ["invoiceamount", "invoiced", "billed", "billedamount", "invoicetotal"], example: "2330.00" },
   { key: "paidDate", label: "Paid date", required: false, aliases: ["paiddate", "paidon", "datepaid", "paymentdate", "datereceived"], example: "2026-10-12" },
@@ -140,6 +142,8 @@ export type LoadDraft = {
   revenue: number;
   fuelSurcharge: number | null;
   truck: string | null;
+  /** The file's own invoice number, kept as written (Invoices review 2.5); null when the file has none (the import gives an invoiced row IMP-<load number>). */
+  invoiceNumber: string | null;
   invoicedAt: Date | null;
   invoicedAmount: number | null;
   paidAt: Date | null;
@@ -280,7 +284,12 @@ export type CheckContext = {
   trucks: ReadonlySet<string>;
   /** The carrier's clock, which the times in a file are read on (the workspace's zone). Central when left out. */
   zone?: string;
+  /** Invoice numbers already on an invoice on the desk that is not void (exactly as stored): a row naming one is refused (Invoices review 2.5). */
+  takenNumbers?: ReadonlySet<string>;
 };
+
+/** The longest invoice number a file may carry: the desk's own numbers are far shorter, and IMP- plus a load number fits. */
+export const MAX_INVOICE_NUMBER = 40;
 
 const cell = (row: string[], at: number | null) => (at == null ? "" : (row[at] ?? "").trim());
 
@@ -291,6 +300,8 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
   const zone = ctx.zone ?? DEFAULT_TZ;
   if (out.tooMany) return out;
   const seen = new Map<string, Set<string>>();
+  /** Invoice numbers met so far in the file, and the line each was first on. */
+  const numbersSeen = new Map<string, number>();
   const unknownTrucks = new Set<string>();
   body.forEach((row, i) => {
     if (row.every((c) => c.trim() === "")) return;
@@ -347,6 +358,8 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
     if (paidAmount === "bad") fail("Paid amount is not a dollar amount.");
     else if (paidAmount != null && (paidAmount < 0 || paidAmount > MAX_DOLLARS)) fail("Paid amount is out of range.");
     if (paidAt instanceof Date && invoicedAt instanceof Date && paidAt.getTime() < invoicedAt.getTime()) fail("Paid date is before the invoice date.");
+    const invoiceNumber = get("invoiceNumber").replace(/\s+/g, " ");
+    if (invoiceNumber.length > MAX_INVOICE_NUMBER) fail(`Invoice number is longer than ${MAX_INVOICE_NUMBER} characters.`);
 
     // Stop times: each side is read when the file has columns for it. A time that is not a date and time, a departure before the arrival, or a wait of more than a week is a mistake in the row.
     const stops: DraftStop[] = [];
@@ -398,6 +411,23 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
     }
     seen.set(n, (seen.get(n) ?? new Set()).add((customer ?? "").toLowerCase()));
 
+    // An invoice number is one invoice's (Invoices review 2.5): one already on a live invoice on the desk, or on an earlier row of this file, is refused on this row. Checked after the
+    // duplicate test, so a file loaded twice still reads as "already on the desk", not as a list of taken numbers.
+    if (invoiceNumber !== "") {
+      const earlier = numbersSeen.get(invoiceNumber);
+      const why = ctx.takenNumbers?.has(invoiceNumber)
+        ? `Invoice number ${invoiceNumber} is already on an invoice on the desk.`
+        : earlier != null
+          ? `Invoice number ${invoiceNumber} is on line ${earlier} of this file too.`
+          : null;
+      if (earlier == null) numbersSeen.set(invoiceNumber, line);
+      if (why) {
+        out.problemCount += 1;
+        if (out.problems.length < IMPORT_MAX_PROBLEMS) out.problems.push({ line, errors: [why], cells: row });
+        return;
+      }
+    }
+
     const item: LoadDraft = {
       loadNumber,
       customer,
@@ -411,6 +441,7 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
       revenue: revenue as number,
       fuelSurcharge: typeof fsc === "number" ? fsc : null,
       truck: truckName,
+      invoiceNumber: invoiceNumber || null,
       invoicedAt: invoicedAt instanceof Date ? invoicedAt : null,
       invoicedAmount: typeof invoicedAmount === "number" ? invoicedAmount : null,
       paidAt: paidAt instanceof Date ? paidAt : null,
@@ -429,7 +460,7 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
     s.miles += g.item.loadedMiles;
     if (!s.first || g.item.completedAt < s.first) s.first = g.item.completedAt;
     if (!s.last || g.item.completedAt > s.last) s.last = g.item.completedAt;
-    if (g.item.invoicedAt || g.item.invoicedAmount != null || g.item.paidAt) s.invoiced += 1;
+    if (g.item.invoicedAt || g.item.invoicedAmount != null || g.item.invoiceNumber || g.item.paidAt) s.invoiced += 1;
     if (g.item.paidAt) s.paid += 1;
     if (g.item.stops.some((st) => st.waitMinutes != null)) s.withWaits += 1;
     else if (g.item.stops.length > 0) s.arrivalOnly += 1;
@@ -438,11 +469,11 @@ export function checkLoadRows(table: string[][], map: ColumnMap, ctx: CheckConte
   return out;
 }
 
-/** The invoice and payment an imported load carries: paid when the file has a paid date, invoiced when it has an invoice date or amount, else neither (the desk will list it as ready to invoice). */
+/** The invoice and payment an imported load carries: paid when the file has a paid date, invoiced when it has an invoice date, amount or number, else neither (the desk will list it as ready to invoice). */
 export function paymentOf(d: LoadDraft): { status: "paid" | "invoiced" | null; invoicedAt: Date | null; invoicedAmount: number | null; paidAt: Date | null; paidAmount: number | null } {
   const total = d.revenue + (d.fuelSurcharge ?? 0);
   if (d.paidAt) return { status: "paid", invoicedAt: d.invoicedAt ?? d.completedAt, invoicedAmount: d.invoicedAmount ?? total, paidAt: d.paidAt, paidAmount: d.paidAmount ?? d.invoicedAmount ?? total };
-  if (d.invoicedAt || d.invoicedAmount != null) return { status: "invoiced", invoicedAt: d.invoicedAt ?? d.completedAt, invoicedAmount: d.invoicedAmount ?? total, paidAt: null, paidAmount: null };
+  if (d.invoicedAt || d.invoicedAmount != null || d.invoiceNumber) return { status: "invoiced", invoicedAt: d.invoicedAt ?? d.completedAt, invoicedAmount: d.invoicedAmount ?? total, paidAt: null, paidAmount: null };
   return { status: null, invoicedAt: null, invoicedAmount: null, paidAt: null, paidAmount: null };
 }
 

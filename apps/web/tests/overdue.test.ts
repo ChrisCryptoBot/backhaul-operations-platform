@@ -33,7 +33,8 @@ describe("terms in words", () => {
   it("says due on receipt for 0 days", () => {
     expect(termsLabel(0)).toBe("Due on receipt");
     expect(termsLabel(30)).toBe("Net 30");
-    expect(termsLabel(null)).toBe("Net 0");
+    // No terms on the file is said so (Invoices review Phase 5, finding 16): it was "Net 0", which nobody agreed.
+    expect(termsLabel(null)).toBe("Terms not on the file");
   });
 });
 

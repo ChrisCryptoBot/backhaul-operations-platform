@@ -11,6 +11,9 @@ import { isFeeShortCode } from "./invoice-records";
  * What is booked, and how:
  *   invoice / credit memo  each line to its kind's income account (a positive line is a credit, a negative one a debit), the total to Accounts Receivable. A memo's total is negative, so it
  *                          takes receivables down. Applying a memo to its invoice is not booked again: the memo already did it (a payment row with source "credit" is skipped).
+ *   customer credit        (Invoices review 3.2, Chris Q-3B) money that came in above what was owed, kept for the customer: cash in, owed back to them in Customer Credits (a liability, never
+ *                          income), on the day it came in. Spending it on an invoice (a payment row with source "credit_balance") moves no cash: Customer Credits down, receivables down.
+ *                          Marking it refunded is the money going back: Customer Credits down, cash out. So cash is counted once, when it came in. A voided credit is not booked.
  *   payment                cash in, receivables down; except while the factor owns the invoice (from the day it funded it, until any chargeback): then the customer pays the factor.
  *   short pay written off  the write-off to its expense, receivables down; not while the factor owns the invoice. A quick-pay or factor fee taken short (writeOffCode quick_pay_fee or
  *                          factor_fee) is a cost of money, booked to Factoring Fees; every other short pay to Short pays written off (gap 6, rule 2: gross stays the agreed rate).
@@ -105,8 +108,10 @@ export function statementPostings(s: Pick<JSettlement, "number" | "total" | "row
 /** What paid an advance out: the fuel card owes for one given on the card; a shortfall carried forward is owed against what the statement left in Accounts Payable (no money moved); every other way is cash. */
 export const advanceCreditKey = (method: string) => (method === "fuel_card" ? "fuel_card_payable" : method === CARRIED_METHOD ? "accounts_payable" : "cash");
 export type JFuel = { id: string; postedAt: Date; amount: number; location: string | null };
+/** A customer credit (cents) with its refunds; what was spent on invoices is booked from those invoices' credit_balance payments. */
+export type JCredit = { id: string; customer: string; receivedAt: Date; amount: number; status: string; refunds: Array<{ id: string; amount: number; at: Date }> };
 
-export type JSource = "invoice" | "credit_memo" | "payment" | "write_off" | "factoring_funded" | "factoring_fee" | "factoring_release" | "factoring_chargeback" | "settlement" | "settlement_paid" | "advance" | "fuel";
+export type JSource = "invoice" | "credit_memo" | "payment" | "customer_credit" | "credit_applied" | "credit_refund" | "write_off" | "factoring_funded" | "factoring_fee" | "factoring_release" | "factoring_chargeback" | "settlement" | "settlement_paid" | "advance" | "fuel";
 export type JLine = { key: string; debit: number; credit: number };
 export type JEntry = { id: string; day: string; source: JSource; ref: string; memo: string; lines: JLine[] };
 
@@ -156,7 +161,7 @@ function entry(id: string, day: string, source: JSource, ref: string, memo: stri
   return lines.length === 0 ? null : { id, day, source, ref, memo, lines };
 }
 
-export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettlement[]; fuel: JFuel[]; advances?: JAdvance[] }, opts: { zone: string; from?: string | null; to?: string | null }): JournalOut {
+export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettlement[]; fuel: JFuel[]; advances?: JAdvance[]; credits?: JCredit[] }, opts: { zone: string; from?: string | null; to?: string | null }): JournalOut {
   const day = dayIn(opts.zone);
   const inRange = (d: string) => (!opts.from || d >= opts.from) && (!opts.to || d <= opts.to);
   const all: JEntry[] = [];
@@ -211,6 +216,11 @@ export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettle
     for (const p of inv.payments) {
       if (p.source === "credit") continue;
       const pd = day(p.paidAt);
+      // Spent from the customer's credit: the cash was booked when the credit came in, so only the liability comes down.
+      if (p.source === "credit_balance") {
+        push(entry(`credit_applied:${p.id}`, pd, "credit_applied", inv.number, `Customer credit used on ${inv.number}`, [["customer_credits", p.amount], ["accounts_receivable", -p.amount]]));
+        continue;
+      }
       if (inRange(pd)) check.received += p.amount;
       if (factoringOk && factorOwns(p.paidAt)) continue;
       const e = entry(`payment:${p.id}`, pd, "payment", inv.number, `Payment on ${inv.number}`, [["cash", p.amount], ["accounts_receivable", -p.amount]]);
@@ -253,6 +263,15 @@ export function buildJournal(input: { invoices: JInvoice[]; settlements: JSettle
   }
   if (w2.length > 0) notes.push(`${w2.length} ${w2.length === 1 ? "statement is" : "statements are"} for company drivers (W-2): their pay is booked by payroll, not here.`);
   if (unset.length > 0) notes.push(`${unset.length} ${unset.length === 1 ? "statement was" : "statements were"} left out because the driver is not marked as a contractor or an employee (${unset.slice(0, 5).join(", ")}${unset.length > 5 ? ", ..." : ""}). Mark the driver on their page.`);
+
+  for (const c of input.credits ?? []) {
+    if (c.status === "void") continue;
+    const cd = day(c.receivedAt);
+    const e = entry(`customer_credit:${c.id}`, cd, "customer_credit", c.customer, `Credit kept for ${c.customer}`, [["cash", c.amount], ["customer_credits", -c.amount]]);
+    if (e && inRange(cd)) check.received += c.amount;
+    push(e);
+    for (const r of c.refunds) push(entry(`credit_refund:${r.id}`, day(r.at), "credit_refund", c.customer, `Credit refunded to ${c.customer}`, [["customer_credits", r.amount], ["cash", -r.amount]]));
+  }
 
   for (const t of input.fuel) push(entry(`fuel:${t.id}`, day(t.postedAt), "fuel", t.location ?? "Fuel card", `Fuel card${t.location ? `, ${t.location}` : ""}`, [["fuel", t.amount], ["fuel_card_payable", -t.amount]]));
 

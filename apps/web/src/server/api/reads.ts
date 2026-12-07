@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { encodeCursor, type Cursor } from "@/lib/api-keys";
 import { notQuote } from "@/lib/quote-status";
 import { isPayrollInternalRef } from "@/lib/statement-pay";
+import { partnerPaymentId } from "@/lib/invoice-records";
 
 /**
  * What the partner read API answers (docs/MONEY_PLAN.md, Wave 7 step 2). Every function takes the workspace as a required parameter, with no default, and reads only that workspace's rows.
@@ -48,6 +49,8 @@ export const shapeInvoice = (r: Prisma.InvoiceGetPayload<{ include: typeof INVOI
     paid_at: iso(r.paidAt),
     write_off_amount: money(r.writeOffAmount),
     credit_of: r.creditOfId,
+    // The invoice a supplemental adds to (its -S1, -S2 ... number), or null (Invoices review Phase 5).
+    supplement_of: r.supplementOfId,
     voided_at: iso(r.voidedAt),
     factoring: {
       status: r.factoringStatus,
@@ -74,8 +77,16 @@ export const shapePayment = (r: Prisma.InvoicePaymentGetPayload<object>): Record
     reference: r.reference,
     payer: r.payer,
     source: r.source,
+    // The partner's own id for the payment (a QuickBooks payment id), never one of the desk's internal ties (Invoices review Phase 5).
+    external_id: partnerPaymentId(r),
     created_at: iso(r.createdAt)
 });
+
+/**
+ * A payment as the read API gives it: the webhook shape plus the note kept with it (a credit memo's reason), Invoices review Phase 5. The note is read by a caller holding the
+ * workspace's key and never pushed to a webhook endpoint (tests/integration/webhooks.integration.test.ts keeps "private note" out of the event).
+ */
+export const shapeReadPayment = (r: Prisma.InvoicePaymentGetPayload<object>): Record<string, unknown> => ({ ...shapePayment(r), note: r.note });
 
 export const SETTLEMENT_SELECT = { id: true, number: true, driverId: true, status: true, periodStart: true, periodEnd: true, total: true, finalizedAt: true, voidedAt: true, paidAt: true, paidMethod: true, paidReference: true, payrollSentAt: true, payrollReference: true, payrollRejectedAt: true, createdAt: true, updatedAt: true } as const;
 export const shapeSettlement = (r: Prisma.SettlementGetPayload<{ select: typeof SETTLEMENT_SELECT }>): Record<string, unknown> => ({
@@ -109,7 +120,7 @@ export async function listInvoices(workspaceId: string, page: Page): Promise<Lis
 
 export async function listPayments(workspaceId: string, page: Page): Promise<ListOut> {
   const rows = await prisma.invoicePayment.findMany({ where: { workspaceId, ...afterCursor(page.after) }, orderBy: ORDER, take: page.limit + 1 });
-  return paged(rows, page.limit, shapePayment);
+  return paged(rows, page.limit, shapeReadPayment);
 }
 
 export async function listSettlements(workspaceId: string, page: Page): Promise<ListOut> {

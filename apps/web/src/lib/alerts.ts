@@ -1,4 +1,4 @@
-import { daysPastDue } from "./overdue";
+import { daysAgoWords, daysPastDue } from "./overdue";
 import { clearanceSoon, driverBlocker } from "./clearance";
 import { trailerBlocker, trailerClearanceSoon } from "./trailer-clearance";
 import { activeWindow, loadWindow, windowsOverlap, type Window } from "./schedule";
@@ -318,7 +318,8 @@ export function deriveAlerts(loads: AlertLoad[], now: Date, t: AlertThresholds =
       if (late > 0) add(l, "INVOICE_OVERDUE", "warn", `${l.invoiceNumber ?? "Invoice"} is ${late} ${late === 1 ? "day" : "days"} past its terms.`);
     }
 
-    if (l.status === "completed" && !l.paymentStatus) add(l, "READY_TO_INVOICE", "info", "Delivered and not invoiced yet.");
+    // How long it has waited, on the desk's calendar, the same words as the Ready list (Invoices review 2.4).
+    if (l.status === "completed" && !l.paymentStatus) add(l, "READY_TO_INVOICE", "info", l.completedAt ? `Delivered ${daysAgoWords(l.completedAt, now)} and not invoiced yet.` : "Delivered and not invoiced yet.");
     // A TONU with a fee is billed like a delivery, and waits to be billed the same way.
     else if (l.status === "tonu" && (l.tonuFee ?? 0) > 0 && !l.paymentStatus) add(l, "READY_TO_INVOICE", "info", "A TONU fee is owed and not invoiced yet.");
     if (l.status === "completed" && l.closedWithoutPod === true) add(l, "MISSING_POD", "info", "Closed without proof of delivery.");
@@ -376,6 +377,14 @@ export function alertsByLoad(alerts: Alert[]): Map<string, Alert[]> {
   const m = new Map<string, Alert[]>();
   for (const a of alerts) m.set(a.loadId, [...(m.get(a.loadId) ?? []), a]);
   return m;
+}
+
+/** Rules that tell what a customer owes: shown only to someone with figures (Chris, Invoices Q-1A); a viewer or a driver manager does not see receivables anywhere. */
+export const AR_ALERT_CODES: ReadonlySet<AlertCode> = new Set<AlertCode>(["INVOICE_OVERDUE"]);
+
+/** The alerts this person may see: without figures, the receivables rules are left out. */
+export function alertsFor(alerts: Alert[], seesAr: boolean): Alert[] {
+  return seesAr ? alerts : alerts.filter((a) => !AR_ALERT_CODES.has(a.code));
 }
 
 export function countAlerts(alerts: Alert[]): Record<AlertLevel, number> {

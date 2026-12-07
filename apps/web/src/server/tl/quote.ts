@@ -32,6 +32,7 @@ import { recordAudit } from "./audit";
 import { num, numOrNull } from "./convert";
 import { assignDriver, DispatchError, driverClashesIn, findTruckClash, tripHoursOf, truckClashesIn, windowText } from "./dispatch";
 import { resolveOrCreateCustomer } from "./customers";
+import { auditCreditPass, creditGate, type CreditAsk, type CreditWho } from "./customer-credit";
 import { duplicateMessage, findTwinLoad } from "./twins";
 import type { PayKind } from "@/lib/pay";
 import { saveStopCoordinates } from "@/server/geo/persist";
@@ -1167,6 +1168,8 @@ export type BookResult =
       newCustomer?: { name: string; near: string[] };
       /** FMCSA found no active authority for the MC, or no one with it: booking it needs a reason (Chris, 2026-11-25: warn with a reason, any dispatcher). */
       authority?: { mc: string; state: AuthorityState; label: string; name: string | null };
+      /** The customer is on credit hold, or this load takes them past their credit limit (Invoices review 3.3): the ask, and whether this person may book it anyway with a reason. */
+      credit?: CreditAsk;
       stale?: true;
     };
 
@@ -1180,6 +1183,9 @@ export type BookOpts = QuoteWriteOpts & {
   authorityReason?: string | null;
   /** The person checked the MC on SAFER themselves while FMCSA's lookup did not answer: on the record beside "not checked". */
   saferChecked?: boolean;
+  /** Why it is booked past the customer's credit limit or hold, and whether the person bills or is an admin (only they may pass: 3.3). */
+  creditReason?: string | null;
+  creditWho?: CreditWho;
   /** Tests stand in for the FMCSA lookup with this; the desk uses the real one (server/fmcsa/lookup.ts). */
   authorityLookup?: (mc: string) => Promise<AuthorityResult>;
 };
@@ -1190,6 +1196,13 @@ const ASK_ABOUT: readonly AuthorityState[] = ["inactive", "not_found"];
 const PAST_PICKUP_MS = 24 * 3_600_000;
 
 export type Override = { reason: string; notes: string };
+
+/** The credit check stopped the booking inside its transaction: nothing is written. */
+class CreditStopped extends Error {
+  constructor(readonly ask: CreditAsk) {
+    super("credit stop");
+  }
+}
 
 /**
  * Book a quote on a truck, and optionally with its driver. The verdict is worked out again here, never taken from the browser: a load that
@@ -1323,6 +1336,14 @@ export async function bookQuote(
           }
         }
       }
+      // The customer's credit (3.3): on hold, or past their limit with this load, books only with a reason from someone who may pass it (a limit: bill or admin; a hold: admin).
+      // Counted under the desk lock, so two bookings at once count each other. A customer made just now has no limit or hold.
+      let creditPassed: Awaited<ReturnType<typeof creditGate>> | null = null;
+      if (cust && !cust.created) {
+        const adding = new Prisma.Decimal(input.offer).plus(data.fuelSurcharge ?? 0).times(100).toDecimalPlaces(0).toNumber();
+        creditPassed = await creditGate(tx, workspaceId, cust.id, adding, quoteId ?? null, { reason: opts.creditReason ?? null, who: opts.creditWho ?? { bill: false, admin: false } });
+        if (!creditPassed.ok) throw new CreditStopped(creditPassed.ask);
+      }
       const resolvedData = {
         ...data,
         // The link always follows the customer booked: a quote booked with no customer drops any link it had.
@@ -1366,6 +1387,7 @@ export async function bookQuote(
         data: { loadId, decisionType: fit.gate ? "overridden" : "accepted", overrideReason: fit.gate ? (override?.reason ?? null) : null, overrideNotes: fit.gate && override?.notes?.trim() ? override.notes.trim() : null, decidedAt: now, decidedBy: currentActor(), decidedById: currentActorId(), details: decisionDetails(input, fit, laneRecord, firstOffer) as unknown as Prisma.InputJsonObject }
       });
       await freezeLoadSnapshot(tx, loadId, { labour: false });
+      if (creditPassed?.ok && creditPassed.passed) await auditCreditPass(tx, { workspaceId, stop: creditPassed.passed, reason: (opts.creditReason ?? "").trim().slice(0, 500), loadId, loadNumber, via: "booked", now });
       const fuelNote = input.fuelPrice == null ? "The truck's own" : `$${input.fuelPrice.toFixed(2)} a gallon, ${input.fuelSource === "regional" ? "this week's regional price" : "typed"}`;
       await recordAudit(
         {
@@ -1394,6 +1416,7 @@ export async function bookQuote(
       return { loadId, loadNumber };
     });
   } catch (e) {
+    if (e instanceof CreditStopped) return { ok: false, credit: e.ask, error: e.ask.message };
     // A quote that was booked or discarded since the page opened, a clash another dispatcher just made: say so rather than fail.
     if (e instanceof DispatchError) return { ok: false, error: e.message, ...(e.message === STALE_QUOTE ? { stale: true as const } : {}) };
     throw e;

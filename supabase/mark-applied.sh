@@ -103,6 +103,10 @@ for m in \
   20270124000000_statement_questions \
   20270125000000_load_claim_dates \
   20270125000100_document_kind_osd_photo \
-  20270126000000_customer_authority_contacts; do
+  20270126000000_customer_authority_contacts \
+  20270127000000_invoices_pod_sent_numbers \
+  20270128000000_invoices_sent_backfill \
+  20270129000000_invoices_customer_money \
+  20270130000000_invoice_loads_is_lead; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

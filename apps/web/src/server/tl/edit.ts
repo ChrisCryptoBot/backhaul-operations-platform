@@ -17,6 +17,7 @@ import { rateConTotal } from "@/lib/pay";
 import { freezeLoadSnapshot } from "./snapshot";
 import { num, numOrNull } from "./convert";
 import { findCustomerByName, listCustomerRecordsInScope, resolveOrCreateCustomer } from "./customers";
+import { auditCreditPass, creditGate, type CreditAsk, type CreditWho } from "./customer-credit";
 import { billToContact } from "./bill-to";
 import { CUSTOMER_KINDS, kindLabel, type CustomerKind } from "@/lib/customer";
 import { nearNames } from "@/lib/customer-match";
@@ -51,7 +52,16 @@ import { currentActor } from "./identity";
  */
 export type MilesOffer = { measured: number; current: number; version: string };
 /** `newCustomer`: the customer typed is not on the desk yet. Nothing was saved: the dialog asks what kind it is (or offers the close names) and saves again with `customerKind`. */
-export type EditResult = { ok: true; changed: boolean; note: string | null; milesOffer?: MilesOffer } | { ok: false; errors?: Record<string, string>; error?: string; newCustomer?: { name: string; near: string[] } };
+export type EditResult =
+  | { ok: true; changed: boolean; note: string | null; milesOffer?: MilesOffer }
+  | {
+      ok: false;
+      errors?: Record<string, string>;
+      error?: string;
+      newCustomer?: { name: string; near: string[] };
+      /** The load moves to a customer on credit hold or past their limit (Invoices review 3.3): saved only with a reason from someone who may pass it. */
+      credit?: CreditAsk;
+    };
 
 const CLOSED = ["cancelled", "tonu"];
 const text = (v: unknown) => (v == null || v === "" ? null : String(v));
@@ -59,7 +69,7 @@ const yesNo = (v: boolean | null | undefined) => (v === true ? "Yes" : "No");
 const decText = (v: unknown) => (v == null ? null : new Prisma.Decimal(String(v)).toString());
 
 /** `keepHours`: the loaded miles change to the road route just measured (acceptMeasuredMiles), so the drive hours measured with it stay. */
-export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { keepHours?: boolean; customerKind?: CustomerKind | null } = {}): Promise<EditResult> {
+export async function saveLoadDetails(loadId: string, values: LoadEditValues, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals, opts: { keepHours?: boolean; customerKind?: CustomerKind | null; creditReason?: string | null; creditWho?: CreditWho } = {}): Promise<EditResult> {
   const scope = await allowedFor(workspaceId, allowed);
   // The times typed for a stop are the dock's: read on the clock where each stop is, worked out here and not taken from the browser.
   const clocks = await stopClocksOf(loadId, workspaceId);
@@ -68,7 +78,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
   if (!check.ok) return { ok: false, errors: check.errors };
   const v = check.value;
   type TxOutcome =
-    | { ok: false; errors?: Record<string, string>; error?: string; newCustomer?: { name: string; near: string[] } }
+    | { ok: false; errors?: Record<string, string>; error?: string; newCustomer?: { name: string; near: string[] }; credit?: CreditAsk }
     | {
         ok: true;
         changed: boolean;
@@ -325,6 +335,14 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
           return { ok: true, changed: false, note: null };
         }
 
+        // An unbilled load moved to another customer's record is new business for that customer: their credit hold and limit are checked as at booking (3.3).
+        let creditPassed: Awaited<ReturnType<typeof creditGate>> | null = null;
+        if (!load.paymentStatus && nameChanged && record && record.id !== (load.customerId ?? null)) {
+          const adding = new Prisma.Decimal(deal ? deal.rate : was.rate).plus((deal ? deal.fuelSurcharge : was.fsc) ?? 0).times(100).toDecimalPlaces(0).toNumber();
+          creditPassed = await creditGate(tx, workspaceId, record.id, adding, load.id, { reason: opts.creditReason ?? null, who: opts.creditWho ?? { bill: false, admin: false } });
+          if (!creditPassed.ok) return { ok: false, credit: creditPassed.ask, error: creditPassed.ask.message };
+        }
+
         const a = load.assignment && load.assignment.status !== "declined" ? load.assignment : null;
         if (scheduleChanged && a) {
           const win = loadWindow(v.stops.map((s) => ({ timeWindowEarliest: s.earliest, timeWindowLatest: s.latest })));
@@ -510,6 +528,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
           },
           tx
         );
+        if (creditPassed?.ok && creditPassed.passed) await auditCreditPass(tx, { workspaceId, stop: creditPassed.passed, reason: (opts.creditReason ?? "").trim().slice(0, 500), loadId: load.id, loadNumber: v.loadNumber ?? load.loadNumber, via: "moved to them", now });
         return {
           ok: true,
           changed: true,

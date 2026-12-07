@@ -132,10 +132,28 @@ export async function listCustomerRecordsInScope(terminals: Terminals, workspace
   return records.filter((r) => !(hasName.has(lc(r.name)) || hasId.has(r.id)) || mineName.has(lc(r.name)) || mineId.has(r.id));
 }
 
-/** Each customer's usual terms by lower-cased name, for an invoice to a customer whose load names none. */
+/** Each customer's usual terms by lower-cased name, and by "#" + record id, for an invoice to a customer whose load names none. Read with termsIn. */
 export async function customerTermsMap(workspaceId = currentWorkspaceId()): Promise<Map<string, number>> {
-  const rows = await prisma.customer.findMany({ where: { workspaceId, defaultPayTermsDays: { not: null } }, select: { name: true, defaultPayTermsDays: true } });
-  return new Map(rows.map((r) => [lc(r.name), r.defaultPayTermsDays!]));
+  const rows = await prisma.customer.findMany({ where: { workspaceId, defaultPayTermsDays: { not: null } }, select: { id: true, name: true, defaultPayTermsDays: true } });
+  return new Map(rows.flatMap((r) => [[lc(r.name), r.defaultPayTermsDays!] as const, [`#${r.id}`, r.defaultPayTermsDays!] as const]));
+}
+
+/** A load's customer terms from customerTermsMap: its linked record's (Invoices review 3.1), else the record carrying its name. */
+export const termsIn = (map: Map<string, number>, l: { customerId?: string | null; brokerName: string | null }): number | undefined =>
+  (l.customerId ? map.get(`#${l.customerId}`) : undefined) ?? map.get(lc(l.brokerName ?? ""));
+
+/**
+ * The customer's usual terms for one load's invoice (Invoices review 3.1): its linked record's when it has a link, else the record carrying its name (history from before the link).
+ * Null when neither has terms.
+ */
+export async function customerTermsFor(load: { customerId: string | null; brokerName: string | null }, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<number | null> {
+  if (load.customerId) {
+    const r = await db.customer.findFirst({ where: { id: load.customerId, workspaceId }, select: { defaultPayTermsDays: true } });
+    if (r) return r.defaultPayTermsDays;
+  }
+  const name = (load.brokerName ?? "").trim();
+  if (!name) return null;
+  return (await db.customer.findFirst({ where: { workspaceId, name: { equals: name, mode: "insensitive" }, defaultPayTermsDays: { not: null } }, select: { defaultPayTermsDays: true } }))?.defaultPayTermsDays ?? null;
 }
 
 /**
@@ -258,12 +276,17 @@ export async function saveCustomer(values: CustomerValues, id: string | null, no
   }
 }
 
+/** A record's credit limit and hold in words, for the merge confirm and its audit entry. */
+export const creditWords = (c: { creditLimit: Prisma.Decimal | number | null; creditHold: boolean; creditHoldReason: string | null }): string =>
+  `${c.creditLimit == null ? "No limit" : `Limit $${new Prisma.Decimal(c.creditLimit).toNumber().toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}${c.creditHold ? `, on hold${c.creditHoldReason ? ` (${c.creditHoldReason})` : ""}` : ""}`;
+
 export type MergeResult = { ok: true; id: string; moved: number } | { ok: false; error: string; mcClash?: { source: string; target: string } };
 
 /** The other records a customer may be merged into, for the dialog: read when it opens, never sent with the page. Within the person's terminals. */
-export async function customerMergeOptions(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<Array<{ id: string; name: string; mcNumber: string | null }>> {
+export async function customerMergeOptions(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<Array<{ id: string; name: string; mcNumber: string | null; credit: string }>> {
   const scope = await allowedFor(workspaceId, allowed);
-  return (await listCustomerRecordsInScope(scope, workspaceId)).filter((r) => r.id !== id).map((r) => ({ id: r.id, name: r.name, mcNumber: r.mcNumber }));
+  // Each record's credit limit and hold in words: when they differ from this one's, the confirm shows both and says the target's are kept (Invoices review 3.1).
+  return (await listCustomerRecordsInScope(scope, workspaceId)).filter((r) => r.id !== id).map((r) => ({ id: r.id, name: r.name, mcNumber: r.mcNumber, credit: creditWords(r) }));
 }
 
 /**
@@ -311,6 +334,9 @@ export async function mergeCustomers(sourceId: string, targetId: string, now = n
       notes: pick(dst.notes, src.notes),
       ...(readingFrom ? { authorityState: readingFrom.authorityState, authorityName: readingFrom.authorityName, authorityCheckedAt: readingFrom.authorityCheckedAt } : {})
     };
+    // The source's invoices and credits are the target's now (Invoices review 3.1, 3.2): the record goes, the money it names does not. The target keeps its own credit limit and hold.
+    const invoicesMoved = await tx.invoice.updateMany({ where: { workspaceId, customerId: src.id }, data: { customerId: dst.id } });
+    const creditsMoved = await tx.customerCredit.updateMany({ where: { workspaceId, customerId: src.id }, data: { customerId: dst.id } });
     await tx.customer.delete({ where: { id: src.id } });
     const after = await tx.customer.update({ where: { id: dst.id }, data: fill });
     const was = snapshot(dst);
@@ -321,8 +347,14 @@ export async function mergeCustomers(sourceId: string, targetId: string, now = n
         entity: "customer",
         entityId: dst.id,
         action: "customer_merged",
-        summary: `${src.name} merged into ${dst.name}; ${moved} ${moved === 1 ? "load" : "loads"} moved${opts.differentMcOk && srcMc && dstMc && srcMc !== dstMc ? ` (MC ${srcMc} and MC ${dstMc}, merged on purpose)` : ""}`,
-        before: { "Merged from": src.name, ...Object.fromEntries(Object.entries(snapshot(src)).map(([k, v]) => [`${k} (merged)`, v])), ...Object.fromEntries(changed.map((k) => [k, was[k] ?? null])) },
+        summary: `${src.name} merged into ${dst.name}; ${moved} ${moved === 1 ? "load" : "loads"} moved${invoicesMoved.count > 0 ? `, ${invoicesMoved.count} ${invoicesMoved.count === 1 ? "invoice" : "invoices"}` : ""}${creditsMoved.count > 0 ? `, ${creditsMoved.count} ${creditsMoved.count === 1 ? "credit" : "credits"}` : ""}${opts.differentMcOk && srcMc && dstMc && srcMc !== dstMc ? ` (MC ${srcMc} and MC ${dstMc}, merged on purpose)` : ""}`,
+        before: {
+          "Merged from": src.name,
+          ...Object.fromEntries(Object.entries(snapshot(src)).map(([k, v]) => [`${k} (merged)`, v])),
+          // The source's own credit terms go with it; the target's stay (Invoices review 3.1). Kept in the trail when they differed.
+          ...(creditWords(src) !== creditWords(dst) ? { "Credit (merged)": creditWords(src), Credit: creditWords(dst) } : {}),
+          ...Object.fromEntries(changed.map((k) => [k, was[k] ?? null]))
+        },
         after: { "Merged from": null, ...Object.fromEntries(changed.map((k) => [k, now2[k] ?? null])) },
         at: now,
         workspaceId

@@ -55,6 +55,16 @@ describe("validateInvoice", () => {
     if (!out.ok) expect(Object.keys(out.errors).sort()).toEqual(["layover", "lumper", "number", "otherLabel", "terms"]);
   });
 
+  it("terms are read strictly: hex, exponent, a sign or a decimal is not a number of days (Invoices review Phase 5)", () => {
+    for (const terms of ["0x1F", "1e1", "+30", "-0", "30.0", "Infinity", "thirty"]) {
+      const out = validateInvoice(form({ terms }), ctx);
+      expect(out.ok, terms).toBe(false);
+      if (!out.ok) expect(out.errors.terms, terms).toBe("Whole days, 0 to 120.");
+    }
+    const ok = validateInvoice(form({ terms: " 30 " }), ctx);
+    expect(ok.ok && ok.value.terms).toBe(30);
+  });
+
   it("the default number follows the load number, and falls back to the load's id", () => {
     expect(defaultInvoiceNumber("AF-1", "abcdef123456")).toBe("INV-AF-1");
     expect(defaultInvoiceNumber(null, "abcdef123456")).toBe("INV-123456");

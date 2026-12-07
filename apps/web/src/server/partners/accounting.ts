@@ -2,10 +2,12 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { resolvedWorkerTypes } from "@/server/tl/worker-type";
 import { ACCOUNT_KEYS, checkAccountsForm, resolveAccounts, unmappedOf, unmappedSentence, type AccountMap, type AccountsForm } from "@/lib/accounting-map";
-import { buildJournal, journalCsv, type JAdvance, type JInvoice, type JSettlement } from "@/lib/journal";
+import { buildJournal, journalCsv, type JAdvance, type JCredit, type JInvoice, type JSettlement } from "@/lib/journal";
 import { advanceLabel } from "@/lib/deductions";
 import { recordAudit } from "@/server/tl/audit";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { allowedFor } from "@/server/tl/scope";
+import type { Terminals } from "@/lib/scope";
 import { workspaceTimezone } from "@/server/tl/zone";
 
 /**
@@ -75,13 +77,25 @@ export type JournalResult =
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The journal for a span of days (inclusive, in the fleet's own zone), or all of it. Refused, with why, while a record cannot be booked or a kind it uses has no account. */
-export async function journalFile(span: { from?: string | null; to?: string | null }, workspaceId = currentWorkspaceId()): Promise<JournalResult> {
+/** Said to someone limited to some terminals who asks for the journal or a QuickBooks sync (Chris, 2026-12-06, Invoices Q-1B). */
+export const LEDGER_LIMITED = "Only someone who works every terminal can export the company ledger.";
+
+/**
+ * The journal and the QuickBooks sync are the whole company's books, every terminal's money in one ledger, so they are for someone who works every terminal (Invoices review 1.8). No
+ * request (the nightly sync) is not limited.
+ */
+export async function ledgerRefused(workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<boolean> {
+  return (await allowedFor(workspaceId, allowed)) != null;
+}
+
+export async function journalFile(span: { from?: string | null; to?: string | null }, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<JournalResult> {
+  if (await ledgerRefused(workspaceId, allowed)) return { ok: false, error: LEDGER_LIMITED, problems: [], unmapped: [] };
   const from = span.from && DAY.test(span.from) ? span.from : null;
   const to = span.to && DAY.test(span.to) ? span.to : null;
   if (from && to && from > to) return { ok: false, error: "The first day is after the last.", problems: [], unmapped: [] };
   const zone = await workspaceTimezone(workspaceId);
 
-  const [invoices, settlements, fuel, advances] = await Promise.all([
+  const [invoices, settlements, fuel, advances, credits] = await Promise.all([
     prisma.invoice.findMany({
       where: { workspaceId, status: { not: "void" }, kind: { in: ["invoice", "credit_memo"] } },
       include: { lines: { select: { kind: true, amount: true } }, payments: { select: { id: true, amount: true, paidAt: true, source: true } } }
@@ -89,7 +103,9 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
     prisma.settlement.findMany({ where: { workspaceId, status: "final", voidedAt: null, finalizedAt: { not: null } }, include: { driver: { select: { name: true } }, lineRows: { select: { kind: true, amount: true }, orderBy: { sort: "asc" } } } }),
     // Only a settled purchase is an expense: a pending, declined or voided one never reaches the books.
     prisma.fuelTransaction.findMany({ where: { workspaceId, status: "settled" }, select: { id: true, postedAt: true, amount: true, location: true } }),
-    prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true } } } })
+    prisma.driverAdvance.findMany({ where: { workspaceId }, include: { driver: { select: { name: true } } } }),
+    // Customer credits (Invoices review 3.2): the money that came in, and what was refunded of it. What was spent on invoices is in those invoices' payments.
+    prisma.customerCredit.findMany({ where: { workspaceId, status: { not: "void" } }, include: { customer: { select: { name: true } }, uses: { where: { kind: "refunded" }, select: { id: true, amount: true, usedAt: true } } } })
   ]);
 
   const jInvoices: JInvoice[] = invoices.map((i) => ({
@@ -123,7 +139,8 @@ export async function journalFile(span: { from?: string | null; to?: string | nu
   }));
   const jAdvances: JAdvance[] = advances.map((a) => ({ id: a.id, driver: a.driver.name, workerType: workerTypes.get(a.driverId) ?? null, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, amount: cents(a.amount)!, label: advanceLabel({ amountCents: cents(a.amount)!, givenOn: a.givenOn.toISOString().slice(0, 10), method: a.method, note: a.note }) }));
 
-  const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location })) }, { zone, from, to });
+  const jCredits: JCredit[] = credits.map((c) => ({ id: c.id, customer: c.customer.name, receivedAt: c.receivedAt, amount: cents(c.amount)!, status: c.status, refunds: c.uses.map((u) => ({ id: u.id, amount: cents(u.amount)!, at: u.usedAt })) }));
+  const out = buildJournal({ invoices: jInvoices, settlements: jSettlements, advances: jAdvances, credits: jCredits, fuel: fuel.map((f) => ({ id: f.id, postedAt: f.postedAt, amount: cents(f.amount)!, location: f.location })) }, { zone, from, to });
   if (out.problems.length > 0) return { ok: false, error: `${out.problems.length} ${out.problems.length === 1 ? "record cannot" : "records cannot"} be booked as they stand.`, problems: out.problems, unmapped: [] };
   const map = await requireMapped(out.keys, workspaceId);
   if (!map.ok) return { ok: false, error: map.error, problems: [], unmapped: map.unmapped };

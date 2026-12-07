@@ -70,6 +70,9 @@ table{border-collapse:collapse;border-spacing:0}
 /* A second status on a row is a square with a word in its tooltip, not a second chip (the Status column was 247px wide for two). */
 .t-sq{display:inline-block;width:7px;height:7px;margin-left:6px;vertical-align:middle;background:var(--dim)}
 .t-sq[data-tone="bad"]{background:var(--neg-fill)}
+/* A flagged row (an overdue invoice, a load below its cost, a driver or trailer that cannot go): a dot at the start of its first cell, and the cell that says why carries the kicker
+   (.t-st). Never a tint or a coloured edge down the row (Invoices review Phase 5, finding 18: data-flag had no rule at all). */
+.dt tbody tr[data-flag="bad"]>td:first-child::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;vertical-align:middle;background:var(--neg-fill)}
 .t-sq[data-tone="warn"]{background:var(--warn-fill)}
 .t-sq[data-tone="ok"]{background:var(--pos-fill)}
 /* The rail: a hovered link takes the row tint and keeps its ink. The plain-link rule (a:not([class]):hover, black ink on amber, !important) was catching the rail's classless links and leaving dark text on the dark tint. The open page stays black on amber. */
@@ -826,6 +829,8 @@ dd>.sub{display:block;color:var(--dim)}
 .tl-table .sub{font-size:11px;line-height:14px}
 .tl-table td,.tl-table th{height:30px;padding:3px 8px;vertical-align:middle}
 .tl-table:has(tbody .sub) tbody td{height:40px}
+/* A second line that must stay one line (a customer or a reference under an invoice): it ends in an ellipsis, narrow enough that a 1024 screen keeps every column (Invoices review gate). */
+.tl-table .sub.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:clamp(120px,12vw,240px)}
 @container (max-width:1400px){.dt th,.dt td{padding-left:8px;padding-right:8px}}
 /* What folds at 1024 (the table has under 960px): priority 2 leaves its column and its fact moves to the first cell's second line, so nothing scrolls sideways and nothing is lost. */
 .dt .fold-2{display:none}
@@ -1132,6 +1137,9 @@ h2.t-sec{margin:14px 10px 8px;color:var(--mid)}
 @media (max-width:1180px){.t-pagehead .rb .tl-sub{display:none}}
 /* A status that has to say a sentence is said as one: no capitals, and it may wrap where the row allows it. */
 .tl-chip.say,.t-st.say{text-transform:none;letter-spacing:0;font:500 12px/16px var(--sans)}
+/* A status that is also its own fix (Invoices review 2.2: "Not sent" opens Mark sent): the chip itself, pressable, underlined on hover and focus. */
+button.tl-chip{background:none;border:0;padding:0;cursor:pointer}
+button.tl-chip:hover,button.tl-chip:focus-visible{text-decoration:underline;text-underline-offset:3px}
 /* What is old is said, not shown as now: an amber dot, the age, and what to do about it. */
 .t-stale{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0;font:500 12px/16px var(--sans);color:var(--warn)}
 .t-stale::before{content:"";width:7px;height:7px;flex:none;background:var(--warn-fill)}
@@ -1357,6 +1365,7 @@ html{zoom:var(--ui-zoom)}
 
 /* ---- Every dot: status dots, the status square, map dots, the verdict mark, the shift marker. ---- */
 [data-ui="app"] :is(.rd-dot,.vm) { border-radius:50% !important; }
+[data-ui="app"] .dt tbody tr[data-flag="bad"]>td:first-child::before { border-radius:50%; }
 /* The flag square (Loads: "Pickup passed") is a warning, not a status: it keeps a square shape (softened) so it never reads as a second status dot. */
 [data-ui="app"] .t-sq { border-radius:2px !important; }
 /* Pseudo-elements cannot sit inside :is(), so the dots drawn by ::before are listed one by one. */

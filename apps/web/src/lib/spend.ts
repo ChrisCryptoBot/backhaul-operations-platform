@@ -5,7 +5,7 @@
  * (the ServiceUsage table) with the same rule as the phone's public.ops_claim_spend: ask BEFORE the paid call, one caller at a time, a refusal costs nothing.
  * Mapbox cannot be capped at the provider (its own FAQ says so), so for Mapbox these ceilings are the only cap there is.
  */
-export type UsageService = "anthropic_desk" | "mapbox_geocode" | "mapbox_directions" | "mapbox_permanent";
+export type UsageService = "anthropic_desk" | "mapbox_geocode" | "mapbox_directions" | "mapbox_permanent" | "resend_invoice";
 
 export type UsageLimits = {
   /** Units this one desk may use in a UTC day / month. null (or left out) is no limit for that window. */
@@ -27,12 +27,15 @@ export type UsageRefusal = "workspace_day" | "workspace_month" | "global_day" | 
  *    before the first paying desk (it was $25), or the Console stops first.
  *  - mapbox_geocode / mapbox_directions: temporary geocoding and routing. Free tier is 100,000 of each a month; the ceiling is 60,000 of each for everyone (60%), so an overage is not possible by accident.
  *  - mapbox_permanent: geocoding whose result is stored. NO free tier (about 0.5 cent each); 150 a day per desk and 3,000 a month for everyone (about $15).
+ *  - resend_invoice: an invoice emailed to a customer (Invoices review 2.3). Resend's free plan is 100 emails a day and 3,000 a month for the whole account, reset at UTC midnight
+ *    (resend.com, read 2026-12-06), shared with the desk's own alert emails; these ceilings leave a tenth of each for those. 60 a day per desk so one desk cannot use the day up.
  */
 export const SPEND: Record<UsageService, { estCents: number; limits: UsageLimits }> = {
   anthropic_desk: { estCents: 8, limits: { globalDay: 300, globalMonthCents: 15_000 } },
   mapbox_geocode: { estCents: 0, limits: { workspaceDay: 800, globalDay: 3_000, globalMonth: 60_000 } },
   mapbox_directions: { estCents: 0, limits: { workspaceDay: 700, globalDay: 3_000, globalMonth: 60_000 } },
-  mapbox_permanent: { estCents: 1, limits: { workspaceDay: 150, globalMonth: 3_000 } }
+  mapbox_permanent: { estCents: 1, limits: { workspaceDay: 150, globalMonth: 3_000 } },
+  resend_invoice: { estCents: 0, limits: { workspaceDay: 60, globalDay: 90, globalMonth: 2_700 } }
 };
 
 /**
@@ -70,3 +73,13 @@ export const refusalText = (reason: UsageRefusal): string =>
   reason === "workspace_day" || reason === "workspace_month"
     ? "This desk has used its allowance for that lookup today. Try again tomorrow."
     : "That lookup is busy right now. Try again later, or type the value.";
+
+/** What to say when an invoice email is refused by its ceiling (Invoices review 2.3): not "that lookup", and the way out is the PDF and the person's own email. */
+export const emailRefusalText = (reason: UsageRefusal | "switched_off"): string =>
+  reason === "switched_off"
+    ? "Emailing invoices is switched off on this desk. Download the PDF and send it from your own email, then mark it sent."
+    : reason === "workspace_day" || reason === "workspace_month"
+      ? "This desk has emailed as many invoices as it may today. Download the PDF and send it from your own email, or try again tomorrow."
+      : reason === "error"
+        ? "The desk could not check its email allowance. Nothing was sent. Try again in a minute."
+        : "The desk's email allowance is used up for now. Nothing was sent. Download the PDF and send it from your own email, or try again later.";

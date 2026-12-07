@@ -1,7 +1,8 @@
 import { currentTerminal } from "@/server/tl/terminal";
+import { currentAllowed } from "@/server/tl/scope";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
-import { dueAt, isOverdue, daysPastDue } from "@/lib/overdue";
+import { dueAt, isOverdue, daysPastDue, deskDaysBetween, daysAgoWords } from "@/lib/overdue";
 import Link from "next/link";
 import React from "react";
 import { Prisma } from "@prisma/client";
@@ -12,8 +13,9 @@ import { ApplyPaymentButton } from "@/components/desk/apply-payment";
 import { WaiveDetentionButton } from "@/components/desk/waive-detention";
 import { ReadOnlyBanner } from "@/components/desk/kit/read-only";
 import { asPage, asSort, nextSortParam } from "@/lib/paging";
-import { factorCollects, reminderText } from "@/lib/invoicing";
-import { checkAccess } from "@/server/tl/access";
+import { factorCollects, isSentVia, POD_REQUIRED_BLOCKER, reminderText, SENT_VIA_LABEL, TERMS_NOT_ON_FILE } from "@/lib/invoicing";
+import { MarkSentButton } from "@/components/desk/mark-sent";
+import { checkAccess, requirePage } from "@/server/tl/access";
 import { can, whoCan } from "@/lib/roles";
 import { Pager } from "@/components/desk/pager";
 import { getDetentionRecovery } from "@/server/tl/detention";
@@ -46,35 +48,53 @@ const DETENTION: Column[] = [
   { key: "billable", label: "Past free time", align: "num", priority: 2 },
   { key: "status", label: "Where it stands", max: 220 },
   { key: "amount", label: "Still owed", align: "num" },
-  { key: "act", label: "", align: "num" }
+  { key: "act", label: <span className="db-sr-only">Actions</span>, align: "num" }
 ];
 const READY: Column[] = [
   { key: "load", label: "Load", sticky: true, width: 150, sortable: true },
   { key: "lane", label: "Lane", max: 240 },
   { key: "done", label: "Delivered", sortable: true, priority: 2 },
   { key: "amount", label: "Amount", align: "num", sortable: true },
-  { key: "act", label: "", align: "num" }
+  { key: "act", label: <span className="db-sr-only">Actions</span>, align: "num" }
 ];
 const OUT: Column[] = [
   { key: "invoice", label: "Invoice", sticky: true, width: 150, max: 200, sortable: true },
   { key: "broker", label: "Customer", sortable: true, max: 130 },
-  { key: "sent", label: "Sent", sortable: true, priority: 2 },
+  { key: "sent", label: "Invoiced", sortable: true, priority: 2 },
   { key: "due", label: "Due", sortable: true },
   { key: "amount", label: "Owed", align: "num", sortable: true },
-  { key: "act", label: "", align: "num" }
+  { key: "act", label: <span className="db-sr-only">Actions</span>, align: "num" }
 ];
 const SUPP: Column[] = [
   { key: "invoice", label: "Supplemental", sticky: true, width: 150, max: 200 },
   { key: "broker", label: "Customer", max: 130 },
-  { key: "sent", label: "Sent", priority: 2 },
+  { key: "sent", label: "Invoiced", priority: 2 },
   { key: "due", label: "Due" },
   { key: "amount", label: "Owed", align: "num" },
-  { key: "act", label: "", align: "num" }
+  { key: "act", label: <span className="db-sr-only">Actions</span>, align: "num" }
 ];
+/**
+ * Whether an invoice went to the customer (Invoices review 2.2). Not sent yet: a "Not sent" chip under its due date (shown at every width: it is why it is not paid), warn from the next day on the desk's
+ * calendar (an invoice made today and sent this afternoon is normal); for those who bill the chip opens Mark sent. Sent: "via Email" under the invoice date. Invoices made before the
+ * desk tracked sending, and imported or seeded history, count as sent on their invoice date via Other (migration 20270128000000 and ensureInvoiceRecords; Chris 2026-12-06), so only
+ * invoices made on the desk from then on can show the chip.
+ */
+function notSentChip(o: { id: string; number: string; to: string | null; issuedAt: Date | null; now: Date; canMark: boolean }): React.ReactNode {
+  const tone = o.issuedAt && deskDaysBetween(o.issuedAt, o.now) >= 1 ? "warn" : "muted";
+  return <span className="sub">{o.canMark ? <MarkSentButton invoiceId={o.id} number={o.number} to={o.to} sent={false} chip={tone} /> : <span className={`tl-chip say ${tone}`}>Not sent</span>}</span>;
+}
+/** A late invoice's days late, as the desk's status kicker: a dot and a word (Invoices review Phase 5; the row's own flag is a dot in its first cell, never a coloured edge). */
+const lateKicker = (days: number): React.ReactNode => (
+  <span className="t-st" data-tone="bad">
+    {days} {days === 1 ? "day" : "days"} late
+  </span>
+);
+const viaLine = (sentAt: Date | null, sentVia: string | null): React.ReactNode => (sentAt ? <span className="sub">via {isSentVia(sentVia) ? SENT_VIA_LABEL[sentVia] : (sentVia ?? "other")}</span> : null);
+
 const PAID: Column[] = [
   { key: "invoice", label: "Invoice", sticky: true, width: 150, max: 160, sortable: true },
   { key: "broker", label: "Customer", sortable: true, max: 170 },
-  { key: "sent", label: "Sent", sortable: true, priority: 2 },
+  { key: "sent", label: "Invoiced", sortable: true, priority: 2 },
   { key: "paid", label: "Paid", sortable: true },
   { key: "amount", label: "Received", align: "num", sortable: true, max: 360 }
 ];
@@ -97,6 +117,10 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
   const detentionAll = searchParams?.detention === "all";
   // The header's terminal narrows the invoices too (loads placed in that terminal, and loads not placed anywhere yet).
   const terminal = await currentTerminal();
+  // What the person may open (their own terminals, not the header's choice): an invoice carrying a load outside them is listed with no link (Invoices review 1.4).
+  const allowed = await currentAllowed();
+  // Invoice money is for someone with figures (Chris, Invoices Q-1A): a viewer or a driver manager is told the page is not there.
+  await requirePage("figures");
   const access = await checkAccess("read");
   const me = access.ok ? access.identity : null;
   const canBill = !!me && can(me.role, me.grants, "bill");
@@ -120,8 +144,8 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
   const paidPage = pageOf(searchParams?.paid, paidTotal, PAID_PAGE);
   const [toInvoice, open, paid, aging, detention, proposed, history, tz, supps, voided] = await Promise.all([
     listInvoiceRows(undefined, { scope: "ready", q, terminal, sort: readySort, skip: (readyPage - 1) * READY_PAGE, take: READY_PAGE }),
-    listInvoiceRows(undefined, { scope: "out", q, terminal, show, sort: outSort, skip: (outPage - 1) * OUT_PAGE, take: OUT_PAGE }),
-    listInvoiceRows(undefined, { scope: "paid", q, terminal, sort: paidSort, skip: (paidPage - 1) * PAID_PAGE, take: PAID_PAGE }),
+    listInvoiceRows(undefined, { scope: "out", q, terminal, show, allowed, sort: outSort, skip: (outPage - 1) * OUT_PAGE, take: OUT_PAGE }),
+    listInvoiceRows(undefined, { scope: "paid", q, terminal, allowed, sort: paidSort, skip: (paidPage - 1) * PAID_PAGE, take: PAID_PAGE }),
     agingFor(Date.now(), undefined, terminal),
     getDetentionRecovery(undefined, new Date(), terminal),
     // What the trucks' own tracks show at a stop that nobody has recorded or confirmed (docs/DETENTION_EVIDENCE.md): not counted anywhere until a person confirms it.
@@ -130,7 +154,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     q ? listHistory({ q, pageSize: 1, terminal }) : Promise.resolve(null),
     workspaceTimezone(currentWorkspaceId()),
     // Open supplemental invoices are chased and paid on their own, so they are rows of their own under Out (the aging and the rail count them the same way).
-    listOpenSupplementals(undefined, { q, terminal, show }),
+    listOpenSupplementals(undefined, { q, terminal, show, allowed }),
     // A number that went to a customer and was taken back is still found by a search, and opens read-only.
     q ? voidedInvoicesMatching(q, undefined, terminal) : Promise.resolve([])
   ]);
@@ -198,10 +222,13 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     loadNumber: r.loadNumber,
     customer: r.broker,
     mc: r.brokerMc,
+    customerId: r.customerId,
     cents: new Prisma.Decimal(r.invoiceContext.rate).plus(r.invoiceContext.surcharge).times(100).toDecimalPlaces(0).toNumber(),
     defaultNumber: r.defaultNumber,
     defaultTerms: r.invoiceContext.defaultTerms,
-    blocked: r.readiness.blockers[0] ?? null
+    // The POD rule does not stop a tick: Invoice together names the loads without one and invoices them with one reason, audited on each (Invoices review 2.1, R10), as the
+    // single invoice dialog does. Any other blocker does.
+    blocked: r.readiness.blockers.find((b) => b !== POD_REQUIRED_BLOCKER) ?? null
   }));
   const readyRows: Row[] = toInvoice.map((r) => ({
     id: r.id,
@@ -209,7 +236,13 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     search: [r.loadNumber, r.broker, r.lane].filter(Boolean).join(" "),
     cells: {
       load: (<><TogetherPick id={r.id} /><Link href={`/loads/${r.id}`}>{r.loadNumber}</Link><span className="sub">{r.broker}</span></>),
-      lane: r.lane,
+      // How long it has waited to be billed, on the desk's calendar (Invoices review 2.4), under the lane so it shows at every width; the list is the oldest first.
+      lane: (
+        <>
+          {r.lane}
+          {r.completedAt ? <span className="sub">Delivered {daysAgoWords(r.completedAt)}</span> : null}
+        </>
+      ),
       done: dayYear(r.completedAt),
       amount: (
         <>
@@ -236,9 +269,10 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
       cells: {
         invoice: (
           <>
-            <Link href={`/invoices/${r.id}`}>{r.invoiceNumber ?? "No number"}</Link>
+            {r.sharedOutside ? <span>{r.invoiceNumber ?? "No number"}</span> : <Link href={`/invoices/${r.id}`}>{r.invoiceNumber ?? "No number"}</Link>}
             <span className="sub">
               {r.loadNumber}
+              {r.sharedOutside ? <> · <span className="tl-chip say muted">Shared with another terminal</span></> : null}
               {r.loadsOnInvoice > 1 ? ` · ${r.loadsOnInvoice} loads` : ""}
               {r.imported ? <> · <span className="tl-chip say muted">Imported</span></> : null}
               {r.factoringStatus !== "none" ? <> · <span className="tl-chip say info">{factoringLabel(r.factoringStatus)}</span></> : null}
@@ -246,8 +280,20 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
           </>
         ),
         broker: r.broker,
-        sent: dayYear(r.invoicedAt),
-        due: <span className={late ? "tone-neg" : ""}>{dayYear(due)}{late ? ` · ${lateDays} ${lateDays === 1 ? "day" : "days"} late` : ""}</span>,
+        sent: (
+          <>
+            {dayYear(r.invoicedAt)}
+            {viaLine(r.sentAt, r.sentVia)}
+          </>
+        ),
+        due: (
+          <>
+            {dayYear(due)}
+            {late ? <> {lateKicker(lateDays)}</> : null}
+            {r.payTermsDays == null && r.invoicedAt ? <span className="sub">{TERMS_NOT_ON_FILE}: due on the invoice date</span> : null}
+            {r.recordId && !r.sentAt ? notSentChip({ id: r.recordId, number: r.invoiceNumber ?? "This invoice", to: r.brokerEmail, issuedAt: r.invoicedAt, now, canMark: canBill && !r.sharedOutside }) : null}
+          </>
+        ),
         amount: (
           <>
             {usd(owing, 2)}
@@ -256,13 +302,15 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
           </>
         ),
         // The payment, and for a late one the chase: an email already written, or a call, remembered on the invoice. The invoice and its reminder open from its number.
-        act: canBill ? (
+        // An invoice with a load outside the person's terminals is worked by someone who has them all (Invoices review 1.4).
+        act: canBill && !r.sharedOutside ? (
           <>
             <PaidDialog loadId={r.id} invoiceNumber={r.invoiceNumber} billed={r.amount} owing={owing} canWriteOff={canWriteOff} tz={tz} size="sm" />
             {late && due && factorCollects(r.factoringStatus) ? (
               <span className="sub">The factor collects this one</span>
             ) : late && due ? (
               <ChaseActions
+                what={r.invoiceNumber ?? r.loadNumber ?? "this invoice"}
                 loadId={r.id}
                 email={r.brokerEmail}
                 phone={r.brokerPhone}
@@ -288,35 +336,48 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     const lateDays = late ? (daysPastDue(s.issuedAt, s.termsDays, now) ?? 1) : 0;
     return {
       id: s.id,
-      href: `/invoices/${s.id}`,
+      href: s.sharedOutside ? undefined : `/invoices/${s.id}`,
       flag: late ? "bad" : undefined,
       search: [s.number, s.parentNumber, s.customer, s.loadNumbers, s.poNumber].filter(Boolean).join(" "),
       cells: {
         invoice: (
           <>
-            <Link href={`/invoices/${s.id}`}>{s.number}</Link>
+            {s.sharedOutside ? <span>{s.number}</span> : <Link href={`/invoices/${s.id}`}>{s.number}</Link>}
             <span className="sub">
               Supplemental to {s.parentNumber}
+              {s.sharedOutside ? <> · <span className="tl-chip say muted">Shared with another terminal</span></> : null}
               {s.factoringStatus !== "none" ? <> · <span className="tl-chip say info">{factoringLabel(s.factoringStatus)}</span></> : null}
             </span>
           </>
         ),
         broker: s.customer,
-        sent: dayYear(s.issuedAt),
-        due: <span className={late ? "tone-neg" : ""}>{dayYear(due)}{late ? ` · ${lateDays} ${lateDays === 1 ? "day" : "days"} late` : ""}</span>,
+        sent: (
+          <>
+            {dayYear(s.issuedAt)}
+            {viaLine(s.sentAt, s.sentVia)}
+          </>
+        ),
+        due: (
+          <>
+            {dayYear(due)}
+            {late ? <> {lateKicker(lateDays)}</> : null}
+            {!s.sentAt ? notSentChip({ id: s.id, number: s.number, to: s.email, issuedAt: s.issuedAt, now, canMark: canBill && !s.sharedOutside }) : null}
+          </>
+        ),
         amount: (
           <>
             {usd(s.balance, 2)}
             {s.paidTotal > 0 ? <span className="sub">{moneyState({ paymentStatus: "invoiced", billed: s.total, received: s.paidTotal, overdueDays: null }).detail}</span> : null}
           </>
         ),
-        act: canBill ? (
+        act: canBill && !s.sharedOutside ? (
           <>
             <PaidDialog loadId={s.loadId ?? s.id} invoiceId={s.id} invoiceNumber={s.number} billed={s.total} owing={s.balance} canWriteOff={canWriteOff} tz={tz} size="sm" />
             {late && due && factorCollects(s.factoringStatus) ? (
               <span className="sub">The factor collects this one</span>
             ) : late && due ? (
               <ChaseActions
+                what={s.number}
                 loadId={s.loadId ?? s.id}
                 invoiceId={s.id}
                 email={s.email}
@@ -344,10 +405,11 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
     cells: {
       invoice: (
         <>
-          <Link href={`/invoices/${r.id}`}>{r.invoiceNumber ?? "No number"}</Link>
+          {r.sharedOutside ? <span>{r.invoiceNumber ?? "No number"}</span> : <Link href={`/invoices/${r.id}`}>{r.invoiceNumber ?? "No number"}</Link>}
           {r.loadsOnInvoice > 1 || r.imported ? (
             <span className="sub">
               {r.loadsOnInvoice > 1 ? `${r.loadsOnInvoice} loads` : ""}
+              {r.sharedOutside ? <> · <span className="tl-chip say muted">Shared with another terminal</span></> : null}
               {r.imported ? <>{r.loadsOnInvoice > 1 ? " · " : ""}<span className="tl-chip say muted">Imported</span></> : null}
             </span>
           ) : null}
@@ -446,6 +508,11 @@ export default async function InvoicesPage({ searchParams }: { searchParams?: Pa
               </div>
             ))}
           </dl>
+        ) : null}
+        {aging.noTerms.count > 0 ? (
+          <p className="tl-note">
+            {TERMS_NOT_ON_FILE} for {aging.noTerms.count} {aging.noTerms.count === 1 ? "invoice" : "invoices"} ({usd(aging.noTerms.amount, 2)}): {aging.noTerms.count === 1 ? "it is" : "each is"} counted as due on its invoice date.
+          </p>
         ) : null}
         <Tabs label="Show" active={show ?? "all"} hrefFor={(k) => href({ show: k === "all" ? null : k, out: 1 })} items={[{ key: "all", label: "All" }, ...INVOICE_SHOWS]} />
         <DataTable id="inv-out" label="Out and waiting" columns={OUT} rows={outRows} sortHref={sortLink("outSort", outSort)} empty={<EmptyState icon="invoices" title={suppRows.length > 0 ? "No load invoices here; the supplemental invoices are below" : q || show ? "Nothing matches that" : "Nothing waiting on payment"} />} />

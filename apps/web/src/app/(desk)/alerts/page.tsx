@@ -2,7 +2,8 @@ import Link from "next/link";
 import React from "react";
 import { getAlertsInTerminal } from "@/server/tl/alerts";
 import { currentTerminal } from "@/server/tl/terminal";
-import { LEVEL_LABEL, RULES, type AlertLevel } from "@/lib/alerts";
+import { alertsFor, countAlerts, LEVEL_LABEL, RULES, type AlertLevel } from "@/lib/alerts";
+import { checkAccess } from "@/server/tl/access";
 import { PageHead, Tabs } from "@/components/desk/ui";
 import { AlertList } from "@/components/desk/alert-bits";
 import { AlertGroups } from "@/components/desk/alert-groups";
@@ -18,7 +19,11 @@ const HEADING: Record<AlertLevel, string> = { block: "Fix before it goes out", w
 
 export default async function AlertsPage({ searchParams }: { searchParams?: { level?: string; page?: string; code?: string } }) {
   // The header's terminal narrows the alerts too.
-  const { alerts, counts, capped, cap } = await getAlertsInTerminal(await currentTerminal());
+  const [all, figures] = await Promise.all([getAlertsInTerminal(await currentTerminal()), checkAccess("figures")]);
+  // What a customer owes is for someone with figures (Chris, Invoices Q-1A): an overdue invoice is not on a viewer's or a driver manager's list.
+  const alerts = alertsFor(all.alerts, figures.ok);
+  const counts = figures.ok ? all.counts : countAlerts(alerts);
+  const { capped, cap } = all;
   const level = LEVELS.find((l) => l === searchParams?.level) ?? null;
   // One rule's alerts in full (from a line with more loads than it shows), or everything as a to-do list.
   const code = RULES.find((r) => r.code === searchParams?.code)?.code ?? null;

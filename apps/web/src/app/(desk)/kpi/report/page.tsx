@@ -26,6 +26,8 @@ export default async function KpiReportPage({ searchParams }: { searchParams?: R
   const params = parseKpiParams(searchParams);
   const now = new Date();
   const [k, company, canEdit, tz] = await Promise.all([getDeskKpi({ period: params.period, compare: params.compare, filters: params.filters, terminals: termList(await currentTerminal()) }, now), getCompany(), checkAccess("dispatch", "bill"), workspaceTimezone(currentWorkspaceId())]);
+  // What customers owe is for someone with figures (Chris, Invoices Q-1A): the section is left out of a viewer's or a driver manager's report.
+  const arAccess = await checkAccess("figures");
   // The note is for the week the report is read in (the Monday on the carrier's clock), whatever period is shown.
   const weekKey = weekKeyOf(now.getTime(), tz);
   const note = await getKpiNote(weekKey);
@@ -155,8 +157,8 @@ export default async function KpiReportPage({ searchParams }: { searchParams?: R
         </div>
         <div className="print-only">{note?.body ? <p style={{ whiteSpace: "pre-wrap" }}>{note.body}</p> : <p>None.</p>}</div>
 
-        <h2>Money owed</h2>
-        {k.aging.count === 0 ? (
+        {!arAccess.ok ? null : <h2>Money owed</h2>}
+        {!arAccess.ok ? null : k.aging.count === 0 ? (
           <p>Nothing outstanding.</p>
         ) : (
           <>

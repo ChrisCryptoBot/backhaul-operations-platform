@@ -97,6 +97,10 @@ describe.skipIf(!run)("factoring by batch, through the simulator", () => {
     expect(out.ok && out.held).toEqual([{ number: "INV-B-NODOCS", lacks: "rate confirmation and proof of delivery" }]);
     expect(await state("B-1")).toEqual(["submitted", "FB-0001", "submitted"]);
     expect(await state("B-NODOCS")).toEqual(["none", null, "none"]);
+    // The factor takes it to the customer, so it counts as sent (Invoices review 2.2); the one left behind is not.
+    const sentOf = async (n: string) => prisma.invoice.findUniqueOrThrow({ where: { id: inv[n]!.id }, select: { sentVia: true, sentAt: true } });
+    expect(await sentOf("B-1")).toEqual({ sentVia: "factor", sentAt: NOW });
+    expect((await sentOf("B-NODOCS")).sentAt).toBeNull();
     const [b] = await listFactoringBatches(W);
     expect(b).toMatchObject({ number: "FB-0001", status: "sent", method: "sftp", invoiceCount: 2, attempts: 1, lastError: null });
     // The schedule and two packets went: three files, and the receipt says so.

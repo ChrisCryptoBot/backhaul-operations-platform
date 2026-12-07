@@ -19,10 +19,12 @@ import { NO_WORD_DAYS } from "./statement-pay";
  *   payroll_run_stuck     every statement sent to payroll and not paid: payroll has said something about it within NO_WORD_DAYS (Payroll plan Phase 4).
  *   phone_pay_not_delivered  every statement the phone bridge refused: none is waiting (settlements plan 5.3, N-30). Cleared by the next upload that goes through.
  *   escrow_due_back       every driver out of service whose escrow the fleet still holds: its return is more than ESCROW_SOON_DAYS away (45 days from the lease's end, 49 CFR 376.12(k)(6)).
+ *   customer_credit_balance  every customer credit and every payment made from one (Invoices review 3.2): what was used and refunded is no more than the credit, its state says whether any
+ *                         is left, and each payment from credit is matched, to the cent, by the uses that name it (so cash is counted once, when the credit came in).
  *   factor_mismatch       every invoice (not void) that has been with a factor: its factoring figures agree with each other, with its own state and with its loads.
  *                         The factor's own figures (its statement or status file) are applied, not kept, so they are not compared.
  */
-export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck" | "escrow_due_back" | "phone_pay_not_delivered";
+export type MoneyCheckKey = "invoice_lines_total" | "payments_over_total" | "load_projection" | "settled_load_voided" | "fuel_deducted_twice" | "fuel_voided_after_deduction" | "qbo_mismatch" | "factor_mismatch" | "payroll_run_stuck" | "escrow_due_back" | "phone_pay_not_delivered" | "customer_credit_balance";
 
 export type MoneyLoad = {
   loadId: string;
@@ -98,6 +100,11 @@ export type MoneyInput = {
   payroll?: { now: number; sent: ReadonlyArray<{ id: string; number: string; driver: string; sentAt: number }> };
   /** Drivers out of service with escrow still held (settlements plan 3.3); absent = not read. */
   escrow?: ReadonlyArray<{ driverId: string; driver: string; heldCents: number; back: EscrowReturn; /** Interest on it is still owed. */ interest?: boolean }>;
+  /** Customer credits with their uses, and the payments made from credit (Invoices review 3.2); absent = not read. */
+  credits?: {
+    credits: ReadonlyArray<{ id: string; customerId: string; customer: string; amountCents: number; status: string; uses: ReadonlyArray<{ kind: string; cents: number; paymentRef: string | null }> }>;
+    payments: ReadonlyArray<{ ref: string | null; cents: number; invoiceId: string; invoiceNumber: string }>;
+  };
   /** Statements the phone bridge refused, with when and why (settlements plan 5.3); absent = not read. */
   phone?: ReadonlyArray<{ id: string; number: string; driver: string; refusedAt: number; reason: string | null }>;
 };
@@ -135,6 +142,7 @@ export const MONEY_CHECKS: ReadonlyArray<{ key: MoneyCheckKey; label: string; wh
   { key: "payroll_run_stuck", label: "Payroll answers about every run", why: "A statement with payroll and no word for over a week may be a lost or cancelled run: the driver may be unpaid, and nothing else will say so.", limits: "Payroll's own records are not read; a run it cleared without telling the desk shows here until the status check finds it." },
   { key: "escrow_due_back", label: "Escrow returned when a lease ends", why: "Escrow is the driver's money: it is due back within 45 days of the lease ending (49 CFR 376.12(k)(6)), with the interest it earned.", limits: "The lease end date is what a person typed; a lease that ended while the driver is still in service on the desk is not seen." },
   { key: "phone_pay_not_delivered", label: "Every statement reached the driver's phone", why: "A statement the phone bridge refused is not on the driver's phone; the desk tries it again every few minutes, and nothing else says so.", limits: "Only drivers with a phone link (or one that ended in the last 60 days) are sent statements; the rest are not counted." },
+  { key: "customer_credit_balance", label: "Customer credit adds up", why: "Credit is money a customer paid over and is owed back or spent on their invoices; a credit used twice, or a payment from credit with no credit behind it, pays an invoice with money that never came in.", limits: "Refunds are what a person marked; the money going back is not seen by the desk." },
 ];
 
 const META = new Map(MONEY_CHECKS.map((c) => [c.key, c]));
@@ -330,6 +338,34 @@ export function moneyIntegrity(input: MoneyInput): MoneyIntegrity {
     phone = t.out("phone_pay_not_delivered");
   }
 
-  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll, escrow, phone];
+  let credit: MoneyCheck;
+  if (!input.credits) credit = notChecked("customer_credit_balance", "Customer credits were not read.");
+  else {
+    const t = new Tally();
+    const usedByRef = new Map<string, number>();
+    for (const k of input.credits.credits) {
+      const used = k.uses.reduce((s, u) => s + u.cents, 0);
+      const left = k.amountCents - used;
+      for (const u of k.uses) if (u.kind === "applied" && u.paymentRef) usedByRef.set(u.paymentRef, (usedByRef.get(u.paymentRef) ?? 0) + u.cents);
+      const why =
+        left < 0
+          ? `${usdCents(used)} used or refunded of ${usdCents(k.amountCents)}`
+          : k.status === "void"
+            ? used > 0
+              ? `void, but ${usdCents(used)} of it was used`
+              : null
+            : (k.status === "open") !== left > 0
+              ? `marked ${k.status === "open" ? "open" : "used up"} with ${usdCents(left)} left`
+              : null;
+      t.see(why == null, () => ({ id: k.id, label: `${k.customer}'s credit`, detail: why!, href: `/customers/${k.customerId}` }));
+    }
+    for (const p of input.credits.payments) {
+      const used = p.ref ? (usedByRef.get(p.ref) ?? 0) : 0;
+      t.see(used === p.cents, () => ({ id: p.ref ?? p.invoiceId, label: p.invoiceNumber, detail: `paid ${usdCents(p.cents)} from credit, ${usdCents(used)} of credit used for it`, href: `/invoices/${p.invoiceId}` }));
+    }
+    credit = t.out("customer_credit_balance");
+  }
+
+  const checks = [lines.out("invoice_lines_total"), payments.out("payments_over_total"), projection.out("load_projection"), standing.out("settled_load_voided"), fuel.out("fuel_deducted_twice"), voided.out("fuel_voided_after_deduction"), qbo, factor.out("factor_mismatch"), payroll, escrow, phone, credit];
   return { checks, failed: checks.reduce((s, c) => s + c.failed, 0), notChecked: checks.filter((c) => c.state === "not_checked").length, truncated: input.truncated };
 }

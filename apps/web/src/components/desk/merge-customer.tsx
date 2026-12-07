@@ -12,11 +12,11 @@ import { useDraft } from "./kit/use-draft";
  * "Merge into…" on a customer's record (Admin only): this record's loads move to the one picked and this record is removed. The list of records is read when the dialog
  * opens, not sent with the page. Two different MCs are likely two companies: the server says so, and the merge needs a tick to go on.
  */
-export function MergeCustomer({ id, name, loads }: { id: string; name: string; loads: number }) {
+export function MergeCustomer({ id, name, loads, credit }: { id: string; name: string; loads: number; /** This record's credit terms in words (3.3): the merge keeps the target's. */ credit?: string }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
-  const [options, setOptions] = React.useState<Array<{ id: string; name: string; mcNumber: string | null }> | null>(null);
+  const [options, setOptions] = React.useState<Array<{ id: string; name: string; mcNumber: string | null; credit?: string }> | null>(null);
   const [pick, setPick, draft] = useDraft<{ target: string }>(`customer-merge:${id}`, { target: "" });
   const [clash, setClash] = React.useState<string | null>(null);
   const [sure, setSure] = React.useState(false);
@@ -100,6 +100,11 @@ export function MergeCustomer({ id, name, loads }: { id: string; name: string; l
             ))}
           </select>
         </label>
+        {target && credit != null && target.credit != null && target.credit !== credit ? (
+          <p className="tl-note">
+            Credit terms differ: {name} has {credit}; {target.name} has {target.credit}. {target.name}&apos;s are kept. Its invoices and any credit kept for {name} move with the loads.
+          </p>
+        ) : null}
         {clash ? (
           <label className="dlg-check">
             <input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />

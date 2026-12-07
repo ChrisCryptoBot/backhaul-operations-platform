@@ -13,6 +13,11 @@ export async function GET(req: Request, { params }: { params: { kind: string } }
     const noBill = await guardRoute("bill");
     if (noBill) return noBill;
   }
+  // The invoices file is what customers owe: for someone with figures, like the Invoices screens (Chris, Invoices Q-1A).
+  if (params.kind === "invoices") {
+    const noFigures = await guardRoute("figures");
+    if (noFigures) return noFigures;
+  }
   // A quarter's fuel-tax return and its audit file (tax owed, fuel receipts, every mile's backing) are the billing office's, like the work behind them.
   if (params.kind === "ifta" || params.kind === "ifta-audit") {
     const noBill = await guardRoute("bill");

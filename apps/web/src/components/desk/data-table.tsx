@@ -33,7 +33,7 @@ export type Row = {
   id: string;
   /** Click anywhere on the row to go here. */
   href?: string;
-  /** "bad" tints the row and puts a red edge on it (a load below its cost, an overdue invoice). */
+  /** "bad" puts a dot at the start of the row's first cell (a load below its cost, an overdue invoice): terminal.css. Never a tint or a coloured edge; the cell that says why carries the kicker. */
   flag?: "bad";
   selected?: boolean;
   /** Text matched by the search box. */

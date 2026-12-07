@@ -12,25 +12,31 @@ import type { DraftControls } from "./use-draft";
  *   <form action={act} onSubmit={() => sent(() => draft.discard())}>
  *
  * On a note the callback runs; on an error nothing is cleared and the person finds their fields as they left them. Reads the address in the same render as the toast does,
- * before the toast takes the note and error out of it.
+ * before the toast takes the note and error out of it. `onFailed`, when given, runs on an error instead.
  */
-export function useSubmitOutcome(): (onWorked: () => void) => void {
+export function useSubmitOutcome(): (onWorked: () => void, onFailed?: () => void) => void {
   const params = useSearchParams();
   const note = params.get("note");
   const error = params.get("error");
   const waiting = React.useRef<(() => void) | null>(null);
+  const failing = React.useRef<(() => void) | null>(null);
   React.useEffect(() => {
     const worked = waiting.current;
     if (!worked) return;
     if (note) {
       waiting.current = null;
+      failing.current = null;
       worked();
     } else if (error) {
+      const failed = failing.current;
       waiting.current = null;
+      failing.current = null;
+      failed?.();
     }
   }, [note, error]);
-  return React.useCallback((onWorked) => {
+  return React.useCallback((onWorked, onFailed) => {
     waiting.current = onWorked;
+    failing.current = onFailed ?? null;
   }, []);
 }
 

@@ -117,7 +117,7 @@ export function AccountingAccountsForm({ rows, canEdit }: { rows: AccountRow[]; 
  * The journal for any accounting system that is not QuickBooks: pick the days, check, then download. The check says what will be in it, what was left out and why, or what has to be put right
  * first (a record that cannot be booked, a kind with no account). The download is the same rules on the server.
  */
-export function JournalExport({ canExport }: { canExport: boolean }) {
+export function JournalExport({ canExport, limited = false }: { canExport: boolean; /** Limited to some terminals: the company ledger is not theirs (Invoices review 1.8). */ limited?: boolean }) {
   const [span, setSpan] = useDraft<{ from: string; to: string }>("journal-export", { from: "", to: "" });
   const [result, setResult] = React.useState<JournalCheck | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -134,6 +134,7 @@ export function JournalExport({ canExport }: { canExport: boolean }) {
   }
 
   if (!canExport) return <p className="tl-note">The billing office downloads the journal.</p>;
+  if (limited) return <p className="tl-note">Only someone who works every terminal can export the company ledger.</p>;
   return (
     <div className="dlg-form">
       <div className="dlg-two">
@@ -197,7 +198,7 @@ export function JournalExport({ canExport }: { canExport: boolean }) {
  * Sync with QuickBooks now (docs/MONEY_PLAN.md, Wave 3): push what changed on the desk, pull payments a bookkeeper entered there. What it did is said in numbers; what it could not send is
  * named, one line each. The first sync is always a person's: the nightly one only keeps going what someone started.
  */
-export function AccountingSync({ signedIn, canSync, lastSync }: { signedIn: boolean; canSync: boolean; lastSync: string | null }) {
+export function AccountingSync({ signedIn, canSync, lastSync, limited = false }: { signedIn: boolean; canSync: boolean; lastSync: string | null; /** Limited to some terminals: the company ledger is not theirs (Invoices review 1.8). */ limited?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<AccountingSyncResult | null>(null);
@@ -217,7 +218,9 @@ export function AccountingSync({ signedIn, canSync, lastSync }: { signedIn: bool
   return (
     <div className="dlg-form">
       <p className="tl-note">{lastSync ? `Last synced ${lastSync}. After the first sync, it also runs once a night.` : "Not synced yet. The first sync sends every invoice, payment, credit, factoring entry and 1099 statement the desk has; check the accounts first."}</p>
-      {canSync ? (
+      {canSync && limited ? (
+        <p className="tl-note">Only someone who works every terminal can export the company ledger.</p>
+      ) : canSync ? (
         <div className="dlg-actions">
           <button type="button" className="t-btn sm pri" disabled={busy} onClick={() => void sync()}>
             {busy ? "Syncing..." : "Sync with QuickBooks now"}

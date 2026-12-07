@@ -10,6 +10,9 @@ import { callPartner, partnerState, providerName } from "./call";
 import { getFactoringTerms } from "./factoring-terms";
 import { setInvoiceFactoring } from "@/server/tl/invoice-records";
 import { checkMoneyMoving } from "./gates";
+import type { Terminals } from "@/lib/scope";
+import { allowedFor } from "@/server/tl/scope";
+import { inTerminal } from "@/server/tl/terminal-sql";
 
 /**
  * Factoring: an invoice that is out can be sent to a factor with its packet. The invoice is always required; the rate confirmation and the proof of delivery help the factor
@@ -55,19 +58,26 @@ const CLAIM_MS = 10 * 60_000;
 const isSendable = (l: { factoringStatus: string; factoringReferenceId: string | null; factoringUpdatedAt: Date | null }, now: Date) =>
   SENDABLE_STATES.includes(l.factoringStatus) || (l.factoringStatus === "requested" && l.factoringReferenceId == null && l.factoringUpdatedAt != null && l.factoringUpdatedAt.getTime() < now.getTime() - CLAIM_MS);
 
-/** The invoice a load is on: every load it carries (the load asked about first), its number and total, and its record id. A load with no record is its own invoice (imported history). */
-async function scopeOf(loadId: string, workspaceId: string) {
+/**
+ * The invoice a load is on: every load it carries (the load asked about first), its number and total, and its record id. A load with no record is its own invoice (imported history).
+ * Null unless the person may reach EVERY load on it (Invoices review 1.4, Q-1C: an invoice that mixes terminals is not factored by someone limited to one); no request (a webhook,
+ * the nightly run) is not limited.
+ */
+async function scopeOf(loadId: string, workspaceId: string, scope: Terminals) {
   const rec = await prisma.invoice.findFirst({
     where: { workspaceId, kind: "invoice", supplementOfId: null, status: { not: "void" }, loads: { some: { loadId } } },
     orderBy: [{ issuedAt: "desc" }, { id: "desc" }],
     include: { loads: true }
   });
   const loadIds = rec ? [loadId, ...rec.loads.map((x) => x.loadId).filter((id) => id !== loadId)] : [loadId];
+  if (scope != null && (await prisma.load.count({ where: { id: { in: loadIds }, workspaceId, ...inTerminal(scope) } })) !== loadIds.length) return null;
   return { rec, loadIds };
 }
 
-export async function getFactoringView(loadId: string, workspaceId = currentWorkspaceId()): Promise<FactoringView | null> {
-  const { rec, loadIds } = await scopeOf(loadId, workspaceId);
+export async function getFactoringView(loadId: string, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<FactoringView | null> {
+  const scoped = await scopeOf(loadId, workspaceId, await allowedFor(workspaceId, allowed));
+  if (!scoped) return null;
+  const { rec, loadIds } = scoped;
   const loads = await prisma.load.findMany({ where: { id: { in: loadIds }, workspaceId, deletedAt: null, status: "completed" } });
   const l = loads.find((x) => x.id === loadId);
   if (!l || loads.length !== loadIds.length) return null;
@@ -119,12 +129,15 @@ export type FactorResult = { ok: true; referenceId: string; status: string } | {
 
 class ClaimLost extends Error {}
 
-export async function factorInvoice(loadId: string, opts: { sendAnyway?: boolean } = {}, now = new Date(), workspaceId = currentWorkspaceId()): Promise<FactorResult> {
-  const view = await getFactoringView(loadId, workspaceId);
+export async function factorInvoice(loadId: string, opts: { sendAnyway?: boolean } = {}, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<FactorResult> {
+  const scope = await allowedFor(workspaceId, allowed);
+  const view = await getFactoringView(loadId, workspaceId, scope);
   if (!view) return { ok: false, error: "That load is not a delivered load." };
   if (view.missingRequired.length > 0) return { ok: false, error: `The packet needs: ${view.missingRequired.map((k) => PACKET_LABEL[k]).join(", ")}.` };
   if (view.missingOptional.length > 0 && !opts.sendAnyway) return { ok: false, error: `Not in the packet: ${view.missingOptional.map((k) => PACKET_LABEL[k]).join(", ")}. Send anyway to go without.` };
-  const { rec, loadIds } = await scopeOf(loadId, workspaceId);
+  const scoped = await scopeOf(loadId, workspaceId, scope);
+  if (!scoped) return { ok: false, error: "That load could not be found." };
+  const { rec, loadIds } = scoped;
   const loads = await prisma.load.findMany({ where: { id: { in: loadIds }, workspaceId, deletedAt: null } });
   const load = loads.find((x) => x.id === loadId);
   if (!load || loads.length !== loadIds.length) return { ok: false, error: "That load could not be found." };
@@ -172,8 +185,8 @@ export async function factorInvoice(loadId: string, opts: { sendAnyway?: boolean
     await tx.load.updateMany({ where: { id: { in: loadIds } }, data: { factoringStatus: status, factoringReferenceId: referenceId, factoringUpdatedAt: now } });
     if (rec) {
       await setInvoiceFactoring(tx, rec.id, { status, referenceId, now });
-      // The notice of assignment goes on the invoice from now on: its PDF names the factor and where to pay (rule C).
-      await tx.invoice.update({ where: { id: rec.id }, data: { noaAppliedAt: now } });
+      // The notice of assignment goes on the invoice from now on: its PDF names the factor and where to pay (rule C). The factor takes it to the customer, so it counts as sent (Invoices review 2.2).
+      await tx.invoice.update({ where: { id: rec.id }, data: { noaAppliedAt: now, sentAt: now, sentVia: "factor", sentTo: providerName(provider).slice(0, 200) } });
     }
     await recordAudit(
       { entity: "invoice", action: "factoring_requested", loadId, loadNumber: load.loadNumber, summary: `${name} sent to ${providerName(provider)} (reference ${referenceId})${loadIds.length > 1 ? `, ${loadIds.length} loads` : ""}${without}`, before: { Factoring: factoringLabel(view.status) }, after: { Factoring: factoringLabel(status), Reference: referenceId }, at: now, workspaceId },
@@ -191,12 +204,23 @@ export const FACTORING_NEXT: Record<string, string[]> = { requested: ["submitted
  * status one allowed step on the invoice and every load it carries, and says so in the trail. The move is made from the status it was read at, so the same report twice, or two people at
  * once, moves it once. False when nothing moved. Funded works out the advance, the fee and the reserve from the fleet's factoring terms; paid works out what the factor releases.
  */
-export async function applyFactoringUpdate(loadId: string, status: string, referenceId: string | null, now = new Date(), workspaceId = currentWorkspaceId()): Promise<boolean> {
+export async function applyFactoringUpdate(
+  loadId: string,
+  status: string,
+  referenceId: string | null,
+  now = new Date(),
+  workspaceId = currentWorkspaceId(),
+  allowed?: Terminals,
+  /** What the factor says it advanced (its status file): replaces the worked-out advance, and the reserve is the rest of the invoice. In the same transaction and audit entry as the move (Invoices review Phase 5). */
+  reported?: { advance: Prisma.Decimal }
+): Promise<boolean> {
   const l = await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null } });
   if (!l || l.factoringStatus === status || !(FACTORING_NEXT[l.factoringStatus] ?? []).includes(status)) return false;
   // An invoice the customer has paid in full has nothing left to ask the factor: its status was closed with the payment, and only taking the payment back reopens it.
   if (l.paymentStatus === "paid" && status !== "paid") return false;
-  const { rec, loadIds } = await scopeOf(loadId, workspaceId);
+  const scoped = await scopeOf(loadId, workspaceId, await allowedFor(workspaceId, allowed));
+  if (!scoped) return false;
+  const { rec, loadIds } = scoped;
   const terms = status === "funded" ? await getFactoringTerms(workspaceId) : null;
   try {
     return await prisma.$transaction(async (tx) => {
@@ -210,12 +234,15 @@ export async function applyFactoringUpdate(loadId: string, status: string, refer
           const e = economicsOf(rec.total, { advancePct: terms.advancePct, feePct: terms.feePct });
           if (e) await tx.invoice.update({ where: { id: rec.id }, data: { factoringAdvance: e.advance, factoringFee: e.fee, factoringReserve: e.reserveHeld } });
         }
+        // The advance the factor actually paid, when it says so: the fee stays as the terms work it out (a percentage of the invoice, not of the advance).
+        if (status === "funded" && reported) await tx.invoice.update({ where: { id: rec.id }, data: { factoringAdvance: reported.advance, factoringReserve: rec.total.minus(reported.advance) } });
         if (status === "paid" && rec.factoringReserve) {
           const left = rec.factoringReserve.minus(rec.factoringFee ?? 0);
           await tx.invoice.update({ where: { id: rec.id }, data: { factoringReserveReleased: left.isNegative() ? 0 : left, factoringReserveReleasedAt: now } });
         }
       }
-      await recordAudit({ entity: "invoice", action: "factoring_updated", loadId, loadNumber: l.loadNumber, summary: `${rec?.number ?? l.invoiceNumber ?? "Invoice"}: ${factoringLabel(status).toLowerCase()}${loadIds.length > 1 ? ` (${loadIds.length} loads)` : ""}`, before: { Factoring: factoringLabel(l.factoringStatus) }, after: { Factoring: factoringLabel(status) }, at: now, workspaceId }, tx);
+      const advanced = status === "funded" && reported && rec ? `$${reported.advance.toFixed(2)}` : null;
+      await recordAudit({ entity: "invoice", action: "factoring_updated", loadId, loadNumber: l.loadNumber, summary: `${rec?.number ?? l.invoiceNumber ?? "Invoice"}: ${factoringLabel(status).toLowerCase()}${advanced ? `, ${advanced} advanced as the factor reported` : ""}${loadIds.length > 1 ? ` (${loadIds.length} loads)` : ""}`, before: { Factoring: factoringLabel(l.factoringStatus) }, after: { Factoring: factoringLabel(status), ...(advanced ? { Advance: advanced } : {}) }, at: now, workspaceId }, tx);
       return true;
     });
   } catch (e) {
@@ -230,10 +257,12 @@ export type ChargebackResult = { ok: true; amount: number } | { ok: false; error
  * The factor charges an invoice back (recourse: the customer did not pay it): the advance is owed back, the factor releases no reserve, and the invoice is the carrier's to collect again.
  * Only an invoice that was funded and not yet paid can be charged back. The invoice goes back to "rejected" (it can be sent to a factor again), and the amount is kept on its record.
  */
-export async function recordChargeback(loadId: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId(), /** What the factor says it charged back (its status file); the advance when not said. */ reported?: number): Promise<ChargebackResult> {
+export async function recordChargeback(loadId: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId(), /** What the factor says it charged back (its status file); the advance when not said. */ reported?: number, allowed?: Terminals): Promise<ChargebackResult> {
   const why = reason.trim();
   if (why.length < 3) return { ok: false, error: "Say why the factor charged it back." };
-  const { rec, loadIds } = await scopeOf(loadId, workspaceId);
+  const scoped = await scopeOf(loadId, workspaceId, await allowedFor(workspaceId, allowed));
+  if (!scoped) return { ok: false, error: "That invoice does not exist." };
+  const { rec, loadIds } = scoped;
   if (!rec) return { ok: false, error: "This invoice has no record to charge back." };
   if (rec.factoringStatus !== "funded") return { ok: false, error: "Only an invoice the factor has funded, and the customer has not paid, can be charged back." };
   if (reported != null && (!Number.isFinite(reported) || !(reported > 0) || new Prisma.Decimal(reported).gt(rec.total))) return { ok: false, error: "The amount charged back has to be above zero and no more than the invoice." };

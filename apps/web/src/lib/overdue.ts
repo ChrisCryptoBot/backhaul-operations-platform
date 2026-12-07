@@ -13,6 +13,15 @@ const dayNumber = (local: string): number => Date.UTC(Number(local.slice(0, 4)),
 /** Whole calendar days on the desk's calendar from one moment to a later one (negative when it is earlier). */
 export const deskDaysBetween = (from: Date, to: Date): number => Math.round(dayNumber(toCentralLocal(to.getTime())) - dayNumber(toCentralLocal(from.getTime())));
 
+/**
+ * How long ago something happened, in calendar days on the desk's own calendar (Invoices review 2.4: what is waiting to be invoiced, the oldest first). "today", "yesterday", "6 days ago";
+ * never "0 days". A load delivered at 11 pm is a day old at 1 am, as the carrier counts days.
+ */
+export const daysAgoWords = (at: Date, now: Date = new Date()): string => {
+  const n = Math.max(0, deskDaysBetween(at, now));
+  return n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
+};
+
 export const dueAt = (invoicedAt: Date | null, terms: number | null): Date | null => {
   if (!invoicedAt || !Number.isFinite(invoicedAt.getTime())) return null;
   const local = toCentralLocal(invoicedAt.getTime());

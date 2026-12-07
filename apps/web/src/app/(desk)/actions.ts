@@ -32,6 +32,8 @@ import { setWorkspaceTimezone } from "@/server/tl/zone-setting";
 import type { PayItemForm } from "@/lib/pay-items";
 import { savePayItems } from "@/server/tl/pay-items";
 import { setWorkspacePaySettings } from "@/server/tl/pay-settings";
+import { setInvoiceSettings } from "@/server/tl/invoice-settings";
+import { emailInvoice, type EmailInvoiceResult } from "@/server/tl/invoice-email";
 import { ZONE_COOKIE } from "@/lib/tz";
 import { cancelLoad, recordTonu, reopenCancelled, rescheduleLoad } from "@/server/tl/disruptions";
 import { invoiceLoad, markLoadPaid } from "@/server/tl/invoicing";
@@ -45,6 +47,7 @@ import { acknowledgeSignal, saveSignalSettings } from "@/server/tl/signals";
 import type { SignalSettings } from "@/lib/signal-settings";
 import { saveCompany } from "@/server/tl/company";
 import { checkCustomerAuthority, customerMergeOptions, mergeCustomers, saveCustomer, type AuthorityCheckResult, type MergeResult, type SaveCustomerResult } from "@/server/tl/customers";
+import { customersWithCredit, markCreditRefunded, saveCustomerCreditTerms, type CreditWho } from "@/server/tl/customer-credit";
 import { CUSTOMER_KINDS, type CustomerKind, type CustomerValues } from "@/lib/customer";
 import type { CompanyValues } from "@/lib/company";
 import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-inputs";
@@ -62,7 +65,7 @@ import { typedPayment, type InvoiceForm } from "@/lib/invoicing";
 import type { CompleteValues, CorrectValues, ExpenseValues, StartValues } from "@/lib/trip";
 import { acceptMeasuredMiles, saveLoadDetails, type EditResult } from "@/server/tl/edit";
 import { assignFromQueue, assignOptions, payWithoutSeeing, usualPayOf, type AssignOptions, type AssignOutcome } from "@/server/tl/suggest";
-import { can, canAny } from "@/lib/roles";
+import { can, canAny, type Role } from "@/lib/roles";
 import type { Identity } from "@/server/tl/identity";
 
 /** Whether this person may see and set driver pay: the billing office's capability (a dispatcher has it only with the "Can also bill" grant). */
@@ -121,7 +124,7 @@ import { saveBillingDetails, type BillingResult } from "@/server/tl/billing-deta
 import type { BillingDetailsValues } from "@/lib/billing-details";
 import { completeTrip, correctTrip, reopenDelivered, saveExpenses, startTrip, undoStartTrip, type TripResult } from "@/server/tl/execution";
 import type { SupplementalLineInput } from "@/lib/invoicing";
-import { issueSupplemental, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, applyPayment, MAX_REMITTANCE_LINES, type RemittanceLine, type RemittanceOut, invoiceLoads, issueCreditMemo, issueCreditMemoOnRecord, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
+import { issueSupplemental, markInvoiceSent, payInvoiceRecord, undoPaid, undoSupplementalPayment, voidSupplemental, recordChase, recordInvoiceChase, voidInvoice, applyPayment, MAX_REMITTANCE_LINES, type RemittanceLine, type RemittanceOut, invoiceLoads, issueCreditMemo, issueCreditMemoOnRecord, voidCreditMemo, type CreditOut, type InvoiceOut, type MultiInvoiceOut, type PaidOut, type SupplementalOut } from "@/server/tl/invoicing";
 import { unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { saveFactoringTerms, type SaveTermsResult } from "@/server/partners/factoring-terms";
 import { setMoneyMoving, type SwitchResult } from "@/server/partners/gates";
@@ -1047,6 +1050,47 @@ export async function saveCompanyAction(values: CompanyValues): Promise<{ ok: tr
   return { ok: true, changed: out.changed ?? false };
 }
 
+/** Who may pass a customer's credit stop (Invoices review 3.3): a limit needs someone who bills, a hold an admin. */
+function creditWhoOf(me: { role: Role; grants: readonly string[] }): CreditWho {
+  return { bill: can(me.role, me.grants, "bill"), admin: me.role === "admin" };
+}
+
+/** A customer's credit limit and hold (3.3): their own write, for those who bill (an admin bills). Never part of the customer form, so a dispatcher cannot lift a hold to book. */
+export async function saveCustomerCreditAction(id: string, input: { limit: string; hold: boolean; holdReason: string; version?: string | null }): Promise<{ ok: true } | { ok: false; error: string; errors?: Record<string, string> }> {
+  await requireCan("bill");
+  const out = await saveCustomerCreditTerms(String(id), { limit: String(input?.limit ?? ""), hold: input?.hold === true, holdReason: String(input?.holdReason ?? ""), version: input?.version == null ? null : String(input.version) });
+  if (out.ok) {
+    revalidatePath(`/customers/${id}`);
+    revalidatePath("/customers");
+    revalidatePath("/audit");
+  }
+  return out;
+}
+
+/** Mark what is left of a customer's credit (or part of it) refunded: the money went back outside the desk (3.2). For those who bill. */
+export async function markCreditRefundedAction(creditId: string, input: { amount: string; reason: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+  await requireCan("bill");
+  const raw = String(input?.amount ?? "").trim();
+  let amount: number | undefined;
+  if (raw) {
+    const typed = typedPayment(raw);
+    if (!typed.ok) return { ok: false, error: typed.error };
+    amount = typed.amount;
+  }
+  const out = await markCreditRefunded(String(creditId).slice(0, 40), { amount, reason: String(input?.reason ?? "") });
+  if (out.ok) {
+    revalidatePath("/customers", "layout");
+    revalidatePath("/audit");
+  }
+  return out;
+}
+
+/** The customers with credit left, for Apply a payment's "From a customer's credit" (3.2). */
+export async function customersWithCreditAction(): Promise<Array<{ id: string; name: string; left: number }>> {
+  await requireCan("bill");
+  return customersWithCredit(undefined, await currentTerminal());
+}
+
 /** A customer's record. Its name is on loads, so everything that shows a load or a customer looks again. */
 export async function saveCustomerAction(values: CustomerValues, id: string | null, version?: string | null): Promise<SaveCustomerResult> {
   await requireCan("dispatch", "billing_details");
@@ -1065,7 +1109,7 @@ export async function checkCustomerAuthorityAction(id: string): Promise<Authorit
 }
 
 /** The records a customer may be merged into, read when the merge dialog opens. Admin only, like the merge. */
-export async function customerMergeOptionsAction(id: string): Promise<Array<{ id: string; name: string; mcNumber: string | null }>> {
+export async function customerMergeOptionsAction(id: string): Promise<Array<{ id: string; name: string; mcNumber: string | null; credit: string }>> {
   await requireCan("admin");
   return customerMergeOptions(String(id));
 }
@@ -1120,6 +1164,17 @@ export async function savePaySettingsAction(formData: FormData) {
   redirect("/settings?tab=rules&note=" + encodeURIComponent(out.changed ? "Driver pay defaults saved." : "No changes to driver pay defaults."));
 }
 
+/** The fleet's invoicing rules (Invoices review 2.1): whether a load is invoiced only with its proof of delivery on file. Admin only. */
+export async function saveInvoiceSettingsAction(formData: FormData) {
+  await requireCan("admin");
+  const out = await setInvoiceSettings({ podToInvoice: formData.get("podToInvoice") });
+  if (!out.ok) redirect("/settings?tab=rules&error=" + encodeURIComponent(out.error));
+  revalidatePath("/settings");
+  revalidatePath("/invoices");
+  revalidatePath("/loads");
+  redirect("/settings?tab=rules&note=" + encodeURIComponent(out.changed ? "Invoicing rule saved." : "No change to the invoicing rule."));
+}
+
 export async function setAppearanceAction(formData: FormData) {
   await requireCan("read");
   const jar = cookies();
@@ -1169,15 +1224,22 @@ export async function saveQuoteAction(values: QuoteValues, quoteId: string | nul
   return out;
 }
 
-export async function bookQuoteAction(
-  values: QuoteValues,
-  pick: { vehicleId: string; driverId: string | null },
-  override: Override | null,
-  quoteId: string | null,
-  extra: { version?: string | null; pastOk?: boolean; hosReason?: string | null; customerKind?: string | null; authorityReason?: string | null; saferChecked?: boolean } = {}
-): Promise<BookResult> {
-  await requireCan("quote");
-  const out = await bookQuote(values, pick, override, quoteId, undefined, undefined, { version: extra.version ?? null, pastOk: extra.pastOk === true, hosReason: typeof extra.hosReason === "string" ? extra.hosReason.slice(0, 500) : null, customerKind: extra.customerKind === "broker" || extra.customerKind === "shipper" || extra.customerKind === "other" ? extra.customerKind : null, authorityReason: typeof extra.authorityReason === "string" ? extra.authorityReason.slice(0, 500) : null, saferChecked: extra.saferChecked === true });
+/** What booking also carries from the form: the version, the yeses and the reasons asked for (each checked again on the server). */
+type BookExtra = { version?: string | null; pastOk?: boolean; hosReason?: string | null; customerKind?: string | null; authorityReason?: string | null; saferChecked?: boolean; creditReason?: string | null };
+
+export async function bookQuoteAction(values: QuoteValues, pick: { vehicleId: string; driverId: string | null }, override: Override | null, quoteId: string | null, extra: BookExtra = {}): Promise<BookResult> {
+  const me = await requireCan("quote");
+  const out = await bookQuote(values, pick, override, quoteId, undefined, undefined, {
+    version: extra.version ?? null,
+    pastOk: extra.pastOk === true,
+    hosReason: typeof extra.hosReason === "string" ? extra.hosReason.slice(0, 500) : null,
+    customerKind: extra.customerKind === "broker" || extra.customerKind === "shipper" || extra.customerKind === "other" ? extra.customerKind : null,
+    authorityReason: typeof extra.authorityReason === "string" ? extra.authorityReason.slice(0, 500) : null,
+    saferChecked: extra.saferChecked === true,
+    // Who passes a credit stop is read from the person's role here, never from the browser.
+    creditReason: typeof extra.creditReason === "string" ? extra.creditReason.slice(0, 500) : null,
+    creditWho: creditWhoOf(me)
+  });
   if (out.ok) {
     for (const path of ["/quote", "/loads", "/dispatch", "/planner", "/alerts", "/audit", "/kpi"]) revalidatePath(path);
     revalidatePath("/", "layout");
@@ -1213,11 +1275,11 @@ function refreshLoads() {
   refreshLoadPaths();
 }
 
-export async function saveLoadDetailsAction(loadId: string, values: LoadEditValues, customerKind?: string | null): Promise<EditResult> {
-  await requireCan("dispatch");
+export async function saveLoadDetailsAction(loadId: string, values: LoadEditValues, customerKind?: string | null, creditReason?: string | null): Promise<EditResult> {
+  const me = await requireCan("dispatch");
   // Only a known kind is passed on; anything else is asked again.
   const kind = (CUSTOMER_KINDS as readonly { key: string }[]).some((k) => k.key === customerKind) ? (customerKind as CustomerKind) : null;
-  const out = await saveLoadDetails(loadId, values, undefined, undefined, undefined, { customerKind: kind });
+  const out = await saveLoadDetails(loadId, values, undefined, undefined, undefined, { customerKind: kind, creditReason: typeof creditReason === "string" ? creditReason.slice(0, 500) : null, creditWho: creditWhoOf(me) });
   if (out.ok && out.changed) refreshLoads();
   return out;
 }
@@ -1308,17 +1370,18 @@ export async function saveExpensesAction(loadId: string, values: ExpenseValues):
   return out;
 }
 
-export async function invoiceLoadAction(loadId: string, form: InvoiceForm): Promise<InvoiceOut> {
+export async function invoiceLoadAction(loadId: string, form: InvoiceForm, podOverride?: string | null): Promise<InvoiceOut> {
   await requireCan("bill");
-  const out = await invoiceLoad(loadId, { form });
+  // "Invoice without POD" (Invoices review 2.1): the reason is checked and audited on the server; anyone who may invoice may give it.
+  const out = await invoiceLoad(loadId, { form, podOverride: typeof podOverride === "string" ? podOverride.slice(0, 300) : null });
   if (out.ok) refreshLoads();
   return out;
 }
 
 /** One invoice for several delivered loads of the same customer (docs/MONEY_PLAN.md, rule G). The server checks the same-customer rule again; the screen only explains it first. */
-export async function invoiceLoadsAction(loadIds: string[], form: { number: string; terms: string; date?: string }): Promise<MultiInvoiceOut> {
+export async function invoiceLoadsAction(loadIds: string[], form: { number: string; terms: string; date?: string; podOverride?: string | null }): Promise<MultiInvoiceOut> {
   await requireCan("bill");
-  const out = await invoiceLoads(loadIds.slice(0, 60), { number: form.number.slice(0, 40), terms: form.terms.slice(0, 4), date: String(form.date ?? "").slice(0, 10) });
+  const out = await invoiceLoads(loadIds.slice(0, 60), { number: form.number.slice(0, 40), terms: form.terms.slice(0, 4), date: String(form.date ?? "").slice(0, 10), podOverride: typeof form.podOverride === "string" ? form.podOverride.slice(0, 300) : null });
   if (out.ok) refreshLoads();
   return out;
 }
@@ -1372,7 +1435,7 @@ export async function paySupplementalAction(
   method = "",
   shortAction: "balance" | "writeoff" = "balance",
   shortReason = "",
-  extra: { reference?: string; payer?: string; shortCode?: string } = {}
+  extra: { reference?: string; payer?: string; shortCode?: string; overLabel?: string; overCredit?: boolean } = {}
 ): Promise<PaidOut> {
   await requireCan("bill");
   if (shortAction === "writeoff") await requireCan("writeoff");
@@ -1386,7 +1449,8 @@ export async function paySupplementalAction(
     shortReason,
     reference: (extra.reference ?? "").slice(0, 80),
     payer: (extra.payer ?? "").slice(0, 120),
-    shortCode: extra.shortCode
+    shortCode: extra.shortCode,
+    ...overOf(extra)
   });
   if (out.ok) {
     refreshLoads();
@@ -1650,6 +1714,15 @@ export async function factoringChargebackAction(loadId: string, reason: string):
   return out;
 }
 
+/**
+ * More than is owed goes through only with what the extra was for: billed as a supplemental line (Invoices review 1.2), or kept as the customer's credit (3.2). Credit wins when both
+ * arrive, as the dialog sends one or the other.
+ */
+function overOf(extra: { overLabel?: string; overCredit?: boolean }): { over?: { label: string } | { credit: true } } {
+  if (extra.overCredit === true) return { over: { credit: true } };
+  return typeof extra.overLabel === "string" ? { over: { label: extra.overLabel.slice(0, 80) } } : {};
+}
+
 /** Mark an invoice paid with the amount that came in; blank means the invoice total. */
 export async function paidAction(
   loadId: string,
@@ -1658,14 +1731,14 @@ export async function paidAction(
   method = "",
   shortAction: "balance" | "writeoff" = "balance",
   shortReason = "",
-  extra: { reference?: string; payer?: string; shortCode?: string } = {}
+  extra: { reference?: string; payer?: string; shortCode?: string; overLabel?: string; overCredit?: boolean } = {}
 ): Promise<PaidOut> {
   await requireCan("bill");
   // Money that will never come in is written off by an admin; a person who only bills records what was received and leaves the rest owing.
   if (shortAction === "writeoff") await requireCan("writeoff");
   const typed = typedPayment(amount);
   if (!typed.ok) return { ok: false, error: typed.error };
-  const out = await markLoadPaid(loadId, new Date(), { amount: typed.amount, paidOn, method, shortAction: shortAction === "writeoff" ? "writeoff" : "balance", shortReason, reference: (extra.reference ?? "").slice(0, 80), payer: (extra.payer ?? "").slice(0, 120), shortCode: extra.shortCode });
+  const out = await markLoadPaid(loadId, new Date(), { amount: typed.amount, paidOn, method, shortAction: shortAction === "writeoff" ? "writeoff" : "balance", shortReason, reference: (extra.reference ?? "").slice(0, 80), payer: (extra.payer ?? "").slice(0, 120), shortCode: extra.shortCode, ...overOf(extra) });
   if (out.ok) refreshLoads();
   return out;
 }
@@ -1677,7 +1750,18 @@ export async function payableInvoicesAction(q: string): Promise<PayableInvoice[]
 }
 
 /** One payment applied to several invoices, all or none: the reference, payer, day and method typed once, each invoice's share as typed (dollars and cents, read as text). */
-export async function applyPaymentAction(input: { total: string; paidOn: string; method: string; reference: string; payer: string; lines: Array<{ loadId?: string | null; invoiceId?: string | null; amount: string }> }): Promise<RemittanceOut> {
+export async function applyPaymentAction(input: {
+  total: string;
+  paidOn: string;
+  method: string;
+  reference: string;
+  payer: string;
+  lines: Array<{ loadId?: string | null; invoiceId?: string | null; amount: string }>;
+  /** Spend this customer's credit instead (3.2). */
+  fromCreditCustomerId?: string | null;
+  /** What came in above the shares is kept as this customer's credit (3.2). */
+  remainderCustomerId?: string | null;
+}): Promise<RemittanceOut> {
   await requireCan("bill");
   const total = typedPayment(input.total);
   if (!total.ok || total.amount === undefined) return { ok: false, error: total.ok ? "Type the amount that came in." : total.error };
@@ -1688,7 +1772,19 @@ export async function applyPaymentAction(input: { total: string; paidOn: string;
     if (share.amount === undefined || share.amount === 0) continue;
     lines.push({ loadId: l.loadId ? String(l.loadId).slice(0, 40) : undefined, invoiceId: l.invoiceId ? String(l.invoiceId).slice(0, 40) : undefined, amount: share.amount });
   }
-  const out = await applyPayment({ total: total.amount, paidOn: String(input.paidOn ?? ""), method: String(input.method ?? ""), reference: String(input.reference ?? ""), payer: String(input.payer ?? ""), lines });
+  const id = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : null);
+  const fromCredit = id(input.fromCreditCustomerId);
+  const remainder = fromCredit ? null : id(input.remainderCustomerId);
+  const out = await applyPayment({
+    total: total.amount,
+    paidOn: String(input.paidOn ?? ""),
+    method: String(input.method ?? ""),
+    reference: String(input.reference ?? ""),
+    payer: String(input.payer ?? ""),
+    lines,
+    fromCredit: fromCredit ? { customerId: fromCredit } : null,
+    remainder: remainder ? { customerId: remainder } : null
+  });
   if (out.ok) refreshLoads();
   return out;
 }
@@ -1709,6 +1805,35 @@ export async function chasedAction(loadId: string, how: "email" | "phone", invoi
   const way = how === "phone" ? "phone" : "email";
   const out = invoiceId ? await recordInvoiceChase(String(invoiceId).slice(0, 40), way) : await recordChase(loadId, way);
   if (out.ok) revalidatePath("/invoices");
+  return out;
+}
+
+/** Record that an invoice went to the customer, how and to whom (Invoices review 2.2). The desk remembers; it sends nothing here. */
+/** Email the invoice to the customer through Resend (Invoices review 2.3): the PDF, and the packet when ticked and it fits. For those who bill. */
+export async function emailInvoiceAction(invoiceId: string, input: { to: string; withPacket: boolean; confirmFactored: boolean; message: string }): Promise<EmailInvoiceResult> {
+  await requireCan("bill");
+  const out = await emailInvoice(String(invoiceId).slice(0, 40), {
+    to: String(input?.to ?? "").slice(0, 600),
+    withPacket: input?.withPacket === true,
+    confirmFactored: input?.confirmFactored === true,
+    message: String(input?.message ?? "").slice(0, 1000)
+  });
+  if (out.ok) {
+    revalidatePath("/invoices");
+    revalidatePath(`/invoices/${invoiceId}`);
+    revalidatePath("/audit");
+  }
+  return out;
+}
+
+export async function markInvoiceSentAction(invoiceId: string, via: string, to: string): Promise<{ ok: boolean; error?: string; number?: string }> {
+  await requireCan("bill");
+  const out = await markInvoiceSent(String(invoiceId).slice(0, 40), { via, to: String(to ?? "").slice(0, 200) });
+  if (out.ok) {
+    revalidatePath("/invoices");
+    revalidatePath(`/invoices/${invoiceId}`);
+    revalidatePath("/audit");
+  }
   return out;
 }
 

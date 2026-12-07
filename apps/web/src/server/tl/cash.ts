@@ -68,6 +68,22 @@ export async function readCashInvoices(workspaceId: string, since: Date, termina
     (!filters.driver || l.assignment?.driver.name === filters.driver) &&
     (!filters.truck || l.vehicle?.name === filters.truck);
 
+  // Customer credit (Invoices review 3.2): money paid over an invoice, or left over from a payment across several, kept for the customer. It is cash on the day it came in, on the invoice
+  // its payment was for; a refund of it is cash going back.
+  const paymentInvoice = new Map(kept.flatMap((i) => i.payments.map((p) => [p.id, i.id] as const)));
+  const creditRows = await prisma.customerCredit.findMany({
+    where: { workspaceId, status: { not: "void" }, OR: [{ invoiceId: { in: kept.map((i) => i.id) } }, { paymentId: { in: [...paymentInvoice.keys()] } }] },
+    select: { id: true, amount: true, receivedAt: true, invoiceId: true, paymentId: true, uses: { where: { kind: "refunded" }, select: { id: true, amount: true, usedAt: true } } }
+  });
+  const creditsOf = new Map<string, NonNullable<CashInvoice["credits"]>>();
+  for (const k of creditRows) {
+    const on = (k.paymentId ? paymentInvoice.get(k.paymentId) : undefined) ?? k.invoiceId;
+    if (!on) continue;
+    const list = creditsOf.get(on) ?? [];
+    list.push({ id: k.id, cents: c(k.amount)!, at: k.receivedAt.getTime() }, ...k.uses.map((u) => ({ id: u.id, cents: -c(u.amount)!, at: u.usedAt.getTime() })));
+    creditsOf.set(on, list);
+  }
+
   let leftOut = 0;
   const invoices: CashInvoice[] = [];
   for (const i of kept) {
@@ -107,6 +123,7 @@ export async function readCashInvoices(workspaceId: string, since: Date, termina
         updatedAt: ms(i.factoringUpdatedAt)
       },
       payments: i.payments.map((p) => ({ id: p.id, cents: c(p.amount)!, at: p.paidAt.getTime(), source: p.source })),
+      ...(creditsOf.has(i.id) ? { credits: creditsOf.get(i.id)! } : {}),
       customer: i.billToName,
       lane: only ? laneOf(only.originAddress, only.destinationAddress) : null
     });

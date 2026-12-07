@@ -43,7 +43,9 @@ export const ACCOUNT_KEYS: readonly AccountKey[] = [
   { key: "accounts_payable", group: "balance", label: "What the fleet owes drivers", fallback: "Accounts Payable" },
   { key: "fuel_card_payable", group: "balance", label: "What the fuel card is owed", fallback: "Fuel Card Payable" },
   { key: "escrow_liability", group: "balance", label: "Escrow held for drivers (their money)", fallback: "Driver Escrow" },
-  { key: "driver_advances", group: "balance", label: "Advances drivers still owe", fallback: "Driver Advances" }
+  { key: "driver_advances", group: "balance", label: "Advances drivers still owe", fallback: "Driver Advances" },
+  // Invoices review 3.2 (Chris Q-3B): money customers paid over, kept for them. A liability, never income.
+  { key: "customer_credits", group: "balance", label: "Credit customers have with you (paid over, kept for them)", fallback: "Customer Credits" }
 ];
 
 export const ACCOUNT_KEY_SET: ReadonlySet<string> = new Set(ACCOUNT_KEYS.map((k) => k.key));

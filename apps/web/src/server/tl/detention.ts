@@ -39,19 +39,25 @@ type LoadForDetention = {
 export async function supplementalDetentionByLoad(loadIds: string[], workspaceId = currentWorkspaceId()): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (loadIds.length === 0) return out;
-  const rows = await prisma.invoice.findMany({
-    where: {
-      workspaceId,
-      kind: "invoice",
-      status: { not: "void" },
-      supplementOfId: { not: null },
-      OR: [{ lines: { some: { loadId: { in: loadIds } } } }, { supplementOf: { loads: { some: { loadId: { in: loadIds } } } } }]
-    },
-    select: {
-      lines: { where: { kind: "detention" }, select: { loadId: true, amount: true } },
-      supplementOf: { select: { loads: { select: { loadId: true } }, lines: { orderBy: { sort: "asc" }, select: { loadId: true } } } }
-    }
-  });
+  // The list goes in twice; Postgres takes at most 32,767 bind variables in one statement, so it is read 1,000 loads at a time and a supplemental found twice is kept once.
+  const read = (part: string[]) =>
+    prisma.invoice.findMany({
+      where: {
+        workspaceId,
+        kind: "invoice",
+        status: { not: "void" },
+        supplementOfId: { not: null },
+        OR: [{ lines: { some: { loadId: { in: part } } } }, { supplementOf: { loads: { some: { loadId: { in: part } } } } }]
+      },
+      select: {
+        id: true,
+        lines: { where: { kind: "detention" }, select: { loadId: true, amount: true } },
+        supplementOf: { select: { loads: { select: { loadId: true } }, lines: { orderBy: { sort: "asc" }, select: { loadId: true } } } }
+      }
+    });
+  const found = new Map<string, Awaited<ReturnType<typeof read>>[number]>();
+  for (let i = 0; i < loadIds.length; i += 1000) for (const s of await read(loadIds.slice(i, i + 1000))) found.set(s.id, s);
+  const rows = [...found.values()];
   const allowed = new Set(loadIds);
   const totals = new Map<string, Prisma.Decimal>();
   for (const s of rows) {

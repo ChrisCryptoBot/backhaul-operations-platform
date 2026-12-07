@@ -5,7 +5,8 @@ import { TruckPicker } from "./truck-picker";
 import React from "react";
 import { acceptMeasuredMilesAction, completeTripAction, correctTripAction, invoiceLoadAction, paidAction, paySupplementalAction, saveExpensesAction, saveLoadDetailsAction, startTripAction } from "@/app/(desk)/actions";
 import { miles, shortDate, usd } from "@/lib/desk-format";
-import { termsLabel, validateInvoice, type InvoiceContext, type InvoiceForm } from "@/lib/invoicing";
+import { POD_REQUIRED_BLOCKER, termsLabel, typedPayment, validateInvoice, type InvoiceContext, type InvoiceForm } from "@/lib/invoicing";
+import { readWhole } from "@/lib/numbers";
 import { dueAt } from "@/lib/overdue";
 import { isStopChangeReason, PACKING_GROUPS, REEFER_MODES, STOP_CHANGE_FEE_LABEL, STOP_CHANGE_REASONS, validateLoadEdit, type DealValues, type EditStopValues, type LoadEditValues, type StopChangeReason } from "@/lib/load-edit";
 import { EXPENSE_ITEMS, validateComplete, validateCorrection, validateExpenses, validateStart, type CompleteValues, type CorrectValues, type ExpenseValues, type StartValues } from "@/lib/trip";
@@ -123,6 +124,9 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
   // A customer typed that is not on the desk yet: asked what kind it is (or offered the close names) before the save makes it, as booking a quote asks.
   const [newCustomer, setNewCustomer] = React.useState<{ name: string; near: string[] } | null>(null);
   const [customerKind, setCustomerKind] = React.useState<CustomerKind | null>(null);
+  // The customer moved to is on credit hold or past their limit (Invoices review 3.3): the words, whether this person may pass it, and their reason (kept like the form).
+  const [creditAsk, setCreditAsk] = React.useState<{ customer: string; message: string; canPass: boolean } | null>(null);
+  const [credit, setCredit, creditKept] = useDraft<{ reason: string }>(`load-edit-credit:${loadId}`, { reason: "" });
   // "Use" changed the miles on the server after this form was saved: the form takes the same figure, and once it holds it, that is the saved state (else a later
   // open would show the old miles, and saving would put them back).
   const usedMiles = React.useRef(false);
@@ -139,6 +143,7 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
       setOffer(null);
       setNewCustomer(null);
       setCustomerKind(null);
+      setCreditAsk(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -223,13 +228,21 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
       setMessage(`Say what kind ${asked.name} is, or pick the one you meant.`);
       return;
     }
+    // The reason is sent only for the customer the credit question was about.
+    const creditFor = creditAsk && creditAsk.customer.trim().toLowerCase() === v.brokerName.trim().toLowerCase() ? creditAsk : null;
+    if (creditFor && creditFor.canPass && credit.reason.trim().length < 3) {
+      setMessage(`Say why ${creditFor.customer} gets this load past their credit.`);
+      return;
+    }
     setBusy(true);
-    const got = await tried(() => saveLoadDetailsAction(loadId, v, asked ? customerKind : null));
+    const got = await tried(() => saveLoadDetailsAction(loadId, v, asked ? customerKind : null, creditFor ? credit.reason : null));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;
     if (out.ok) {
       kept.saved();
+      creditKept.saved();
+      setCreditAsk(null);
       toast({ text: out.changed ? "Details saved." : "Nothing changed.", tone: "ok" });
       if (out.note) toast({ text: out.note, tone: "ok" });
       router.refresh();
@@ -243,6 +256,10 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
       if (out.newCustomer) {
         setNewCustomer(out.newCustomer);
         setCustomerKind(null);
+      }
+      if (out.credit) {
+        setCreditAsk({ customer: out.credit.stop.customer, message: out.credit.message, canPass: out.credit.canPass });
+        setMessage(null);
       }
     }
   }
@@ -383,6 +400,16 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
                   </p>
                 ) : null}
               </fieldset>
+            ) : null}
+            {creditAsk && creditAsk.customer.trim().toLowerCase() === v.brokerName.trim().toLowerCase() ? (
+              <div className="qt-plain-set">
+                <p className="tl-note warn">{creditAsk.message}</p>
+                {creditAsk.canPass ? (
+                  <Fld label="Why move it to them anyway?" hint="Required. It goes in the audit trail with this load.">
+                    <input value={credit.reason} onChange={(e) => setCredit({ reason: e.target.value })} maxLength={500} />
+                  </Fld>
+                ) : null}
+              </div>
             ) : null}
             {text("loadNumber", "Load number")}
             {text("rateConNumber", "Rate con #")}
@@ -982,9 +1009,14 @@ export function InvoiceDialog({
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const preview = validateInvoice(f, context);
+  // The desk invoices only with the POD (Settings, Invoices review 2.1): when that is the one thing in the way, a reason lets it go ahead, recorded in the audit trail.
+  const podBlocked = blockers.includes(POD_REQUIRED_BLOCKER);
+  const otherBlockers = blockers.filter((b) => b !== POD_REQUIRED_BLOCKER);
+  const [pod, setPod, podKept] = useDraft<{ reason: string }>(`invoice-pod:${loadId}`, { reason: "" });
+  const blocked = otherBlockers.length > 0 || (podBlocked && pod.reason.trim().length < 3);
 
   // The terms in force: the chip or number chosen, else the customer's own, else the desk's. Shown with the day it makes the invoice due.
-  const termsDays = f.terms.trim() === "" ? context.defaultTerms : Number(f.terms);
+  const termsDays = readWhole(f.terms) ?? context.defaultTerms;
   // Due counts from the invoice date when one is typed (an invoice sent before it was entered here), else from today.
   const typedDay = (f.date ?? "").trim() ? parseCentralLocal(`${(f.date ?? "").trim()}T12:00`) : null;
   const dueDay = Number.isInteger(termsDays) && termsDays >= 0 && termsDays <= 120 ? dueAt(typedDay != null ? new Date(typedDay) : new Date(), termsDays) : null;
@@ -998,12 +1030,13 @@ export function InvoiceDialog({
       return;
     }
     setBusy(true);
-    const got = await tried(() => invoiceLoadAction(loadId, f));
+    const got = await tried(() => invoiceLoadAction(loadId, f, podBlocked ? pod.reason : null));
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
     const out = got.value;
     if (out.ok) {
       kept.saved();
+      podKept.saved();
       setOpen(false);
       toast({ text: `${f.number} created for ${usd(out.total ?? 0, 2)}.`, tone: "ok" });
       router.refresh();
@@ -1018,6 +1051,7 @@ export function InvoiceDialog({
       <button
         type="button"
         className={`tl-btn ${size === "sm" ? "sm" : "primary"}`}
+        aria-label={`Create the invoice for ${loadNumber}`}
         onClick={() => {
           setErrors({});
           setMessage(null);
@@ -1036,8 +1070,8 @@ export function InvoiceDialog({
             <button type="button" className="tl-btn" onClick={() => setOpen(false)}>
               Back
             </button>
-            <button type="button" className="tl-btn primary" disabled={busy || blockers.length > 0} onClick={() => void create()}>
-              Create invoice
+            <button type="button" className="tl-btn primary" disabled={busy || blocked} onClick={() => void create()}>
+              {podBlocked && otherBlockers.length === 0 ? "Invoice without POD" : "Create invoice"}
             </button>
           </>
         }>
@@ -1045,7 +1079,7 @@ export function InvoiceDialog({
           className="dlg-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (blockers.length === 0 && !busy) void create();
+            if (!blocked && !busy) void create();
           }}>
           {billTo ? <p className="tl-note u-m0">Billed to <b>{billTo}</b></p> : null}
           {blockers.map((b) => (
@@ -1053,6 +1087,11 @@ export function InvoiceDialog({
               {b}
             </p>
           ))}
+          {podBlocked && otherBlockers.length === 0 ? (
+            <Fld label="Why invoice it without the POD?" hint="Recorded in the audit trail with this invoice. Add the POD instead when you have it.">
+              <input value={pod.reason} onChange={(e) => setPod({ reason: e.target.value })} maxLength={300} placeholder="Customer takes the POD by portal" />
+            </Fld>
+          ) : null}
           {cautions.map((c) => (
             <p key={c} className="tl-note">
               {c}
@@ -1161,13 +1200,14 @@ export function PaidDialog({
   const startWriteOff = Boolean(defaultOpen && canWriteOff && defaultShortCode);
   const [open, setOpen] = React.useState(startWriteOff);
   // What is typed is kept until the payment is recorded.
-  const [{ amount, paidOn, method, shortAction, shortReason, overAck, reference, payer, shortCode }, setPaid, draft] = useDraft<{ amount: string; paidOn: string; method: string; shortAction: "balance" | "writeoff"; shortReason: string; overAck: boolean; reference: string; payer: string; shortCode: ShortCode | "" }>(`paid:${invoiceId ?? loadId}`, {
+  const [{ amount, paidOn, method, shortAction, shortReason, overLabel, overWay, reference, payer, shortCode }, setPaid, draft] = useDraft<{ amount: string; paidOn: string; method: string; shortAction: "balance" | "writeoff"; shortReason: string; overLabel: string; overWay: "supplemental" | "credit"; reference: string; payer: string; shortCode: ShortCode | "" }>(`paid:${invoiceId ?? loadId}`, {
     amount: startWriteOff && due > 0 ? "0.00" : due.toFixed(2),
     paidOn: nowLocal(zone).slice(0, 10),
     method: "",
     shortAction: startWriteOff ? "writeoff" : "balance",
     shortReason: "",
-    overAck: false,
+    overLabel: "",
+    overWay: "supplemental",
     reference: "",
     payer: "",
     shortCode: startWriteOff && defaultShortCode ? defaultShortCode : ""
@@ -1189,24 +1229,30 @@ export function PaidDialog({
   const setMethod = (v: string) => setPaid((p) => ({ ...p, method: v }));
   const setShortAction = (v: "balance" | "writeoff") => setPaid((p) => ({ ...p, shortAction: v }));
   const setShortReason = (v: string) => setPaid((p) => ({ ...p, shortReason: v }));
-  const setOverAck = (v: boolean) => setPaid((p) => ({ ...p, overAck: v }));
+  const setOverLabel = (v: string) => setPaid((p) => ({ ...p, overLabel: v }));
+  const setOverWay = (v: "supplemental" | "credit") => setPaid((p) => ({ ...p, overWay: v }));
   const setReference = (v: string) => setPaid((p) => ({ ...p, reference: v }));
   const setPayer = (v: string) => setPaid((p) => ({ ...p, payer: v }));
   const setShortCode = (v: ShortCode | "") => setPaid((p) => ({ ...p, shortCode: v }));
   const [message, setMessage] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
-  // Left blank, the amount is what is owed (the server reads it the same way).
-  const typed = amount.trim() === "" ? due : Number(amount.replace(/,/g, ""));
+  // Left blank, the amount is what is owed (the server reads it the same way). Read as the server reads it (typedPayment): "$1,200" is 1200, and "1e3" or "0x10" is not an amount.
+  const typedAmount = typedPayment(amount);
+  const typed = typedAmount.ok ? (typedAmount.amount ?? due) : Number.NaN;
   const diff = Number.isFinite(typed) ? Math.round((typed - due) * 100) / 100 : 0;
-  // More than is owed closes the invoice as paid over: a stray extra zero is caught by asking for it on purpose.
+  // More than is owed is never "paid over": the invoice takes what it is owed and the extra is billed as a supplemental line, named here, or kept as the customer's credit (Invoices
+  // review 3.2). A stray extra zero is caught the same way: one of the two has to be picked.
+  const asCredit = diff > 0 && overWay === "credit";
+  const extra = { reference, payer, shortCode, ...(diff > 0 ? (asCredit ? { overCredit: true } : { overLabel }) : {}) };
+  const overMissing = diff > 0 && !asCredit && overLabel.trim().length < 2;
 
   async function pay() {
     setMessage(null);
     setBusy(true);
     const got = await tried(() =>
       invoiceId
-        ? paySupplementalAction(invoiceId, amount, paidOn, method, shortAction, shortReason, { reference, payer, shortCode })
-        : paidAction(loadId, amount, paidOn, method, shortAction, shortReason, { reference, payer, shortCode })
+        ? paySupplementalAction(invoiceId, amount, paidOn, method, shortAction, shortReason, extra)
+        : paidAction(loadId, amount, paidOn, method, shortAction, shortReason, extra)
     );
     setBusy(false);
     if (!got.ok) return setMessage(got.message);
@@ -1217,7 +1263,11 @@ export function PaidDialog({
       toast(
         out.balance != null
           ? { text: `Part payment recorded. ${usd(out.balance, 2)} is still owed.`, tone: "ok" }
-          : { text: out.difference ? `Paid, ${usd(Math.abs(out.difference), 2)} ${out.difference < 0 ? "written off" : "over"}.` : "Marked paid.", tone: out.difference && out.difference < 0 ? "bad" : "ok" }
+          : out.credit
+            ? { text: `Paid. The extra ${usd(out.credit, 2)} is kept as the customer's credit.`, tone: "ok" }
+            : out.supplemental && out.difference
+              ? { text: `Paid. The extra ${usd(out.difference, 2)} is billed and paid on ${out.supplemental}.`, tone: "ok" }
+              : { text: out.difference ? `Paid, ${usd(Math.abs(out.difference), 2)} written off.` : "Marked paid.", tone: out.difference && out.difference < 0 ? "bad" : "ok" }
       );
       router.refresh();
     } else setMessage(out.error ?? "That could not be recorded.");
@@ -1228,6 +1278,7 @@ export function PaidDialog({
       <button
         type="button"
         className={`tl-btn ${size === "sm" ? "sm" : "primary"}`}
+        aria-label={invoiceNumber ? `${buttonLabel ?? (received > 0 ? "Record a payment" : "Mark paid")} on ${invoiceNumber}` : undefined}
         onClick={() => {
           setMessage(null);
           setOpen(true);
@@ -1245,7 +1296,7 @@ export function PaidDialog({
               Back
             </button>
             {message ? <span className="tl-note warn u-push" role="alert">{message}</span> : null}
-            <button type="button" className="tl-btn primary" disabled={busy || (diff > 0 && !overAck)} onClick={() => void pay()}>
+            <button type="button" className="tl-btn primary" disabled={busy || overMissing} onClick={() => void pay()}>
               Record the payment
             </button>
           </>
@@ -1254,9 +1305,9 @@ export function PaidDialog({
           className="dlg-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!busy && !(diff > 0 && !overAck)) void pay();
+            if (!busy && !overMissing) void pay();
           }}>
-          <Fld label="Amount received ($)" hint={received > 0 ? `The invoice is ${usd(billed, 2)}; ${usd(received, 2)} has come in, so ${usd(due, 2)} is owed.` : `The invoice is ${usd(billed, 2)}.`}>
+          <Fld label="Amount received ($)" error={typedAmount.ok ? undefined : typedAmount.error} hint={received > 0 ? `The invoice is ${usd(billed, 2)}; ${usd(received, 2)} has come in, so ${usd(due, 2)} is owed.` : `The invoice is ${usd(billed, 2)}.`}>
             <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus />
           </Fld>
           <div className="dlg-two">
@@ -1314,9 +1365,26 @@ export function PaidDialog({
               ) : null}
             </fieldset>
           ) : diff > 0 ? (
-            <label className="dlg-check">
-              <input type="checkbox" checked={overAck} onChange={(e) => setOverAck(e.target.checked)} /> That is {usd(diff, 2)} more than is owed. Record it anyway, as paid over.
-            </label>
+            <fieldset className="dlg-choice" style={{ border: 0, padding: 0, margin: 0 }}>
+              <legend className="tl-note warn">
+                That is {usd(diff, 2)} more than is owed. The invoice takes the {usd(due, 2)} it is owed. What should happen to the {usd(diff, 2)}? Or type what is owed.
+              </legend>
+              <label style={{ display: "block", margin: "6px 0" }}>
+                <input type="radio" name="over" checked={overWay === "supplemental"} onChange={() => setOverWay("supplemental")} /> Bill it as a supplemental invoice, paid by this same payment
+              </label>
+              <label style={{ display: "block", margin: "6px 0" }}>
+                <input type="radio" name="over" checked={overWay === "credit"} onChange={() => setOverWay("credit")} /> Keep it as the customer&apos;s credit, to spend on their next invoices or give back
+              </label>
+              {overWay === "supplemental" ? (
+                <Fld label={`What was the ${usd(diff, 2)} for?`} hint="The line on the supplemental invoice.">
+                  <input value={overLabel} onChange={(e) => setOverLabel(e.target.value)} maxLength={80} placeholder="Detention paid by the customer" />
+                </Fld>
+              ) : (
+                <p className="tl-sub" style={{ margin: "6px 0" }}>
+                  It shows on the customer&apos;s page, where it can be marked refunded. Apply a payment can spend it on their open invoices.
+                </p>
+              )}
+            </fieldset>
           ) : null}
         </form>
       </Modal>

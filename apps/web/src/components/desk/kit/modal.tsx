@@ -2,7 +2,7 @@
 
 import React from "react";
 import { createPortal } from "react-dom";
-import { useDraft } from "./use-draft";
+import { useDraft, type DraftControls } from "./use-draft";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -73,10 +73,14 @@ export function Modal({ open, onClose, eyebrow, title, children, footer, wide, x
 /**
  * Confirm a consequential action. With `askReason`, the person gives a reason that is handed to onConfirm (and recorded by the caller). With `draftKey` too, the typed reason survives leaving
  * or refreshing (useDraft, the desk's rule for typed fields) and is let go only when onConfirm resolves true (the action went through); without it, the reason starts empty each time.
+ * `draftRef` hands the kept reason's controls to a caller that learns the outcome some other way (ConfirmForm, whose action answers by redirecting).
  */
-export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confirmLabel = "Confirm", destructive, askReason, draftKey, confirmDisabled, children }: { open: boolean; onClose: () => void; onConfirm: (reason: string) => void | Promise<boolean | void>; title: string; eyebrow?: string; confirmLabel?: string; destructive?: boolean; askReason?: boolean; draftKey?: string; /** Holds the confirm button until something in the body is done (a box ticked). */ confirmDisabled?: boolean; children?: React.ReactNode }) {
+export function ConfirmDialog({ open, onClose, onConfirm, title, eyebrow, confirmLabel = "Confirm", destructive, askReason, draftKey, draftRef, confirmDisabled, children }: { open: boolean; onClose: () => void; onConfirm: (reason: string) => void | Promise<boolean | void>; title: string; eyebrow?: string; confirmLabel?: string; destructive?: boolean; askReason?: boolean; draftKey?: string; draftRef?: React.MutableRefObject<DraftControls | null>; /** Holds the confirm button until something in the body is done (a box ticked). */ confirmDisabled?: boolean; children?: React.ReactNode }) {
   const [plain, setPlain] = React.useState("");
   const [kept, setKept, draft] = useDraft(draftKey ?? "confirm-dialog:unkept", "");
+  React.useEffect(() => {
+    if (draftRef) draftRef.current = draftKey ? draft : null;
+  });
   const reason = draftKey ? kept : plain;
   const setReason = draftKey ? setKept : setPlain;
   React.useEffect(() => {

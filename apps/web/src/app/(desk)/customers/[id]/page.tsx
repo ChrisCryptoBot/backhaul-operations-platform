@@ -1,9 +1,10 @@
+import { checkAccess } from "@/server/tl/access";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { currentAllowed } from "@/server/tl/scope";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import React from "react";
-import { customerPageName, customerVersion, getCustomerDetail, listCustomerRecordsInScope } from "@/server/tl/customers";
+import { creditWords, customerPageName, customerVersion, getCustomerDetail, listCustomerRecordsInScope } from "@/server/tl/customers";
 import { currentTerminal } from "@/server/tl/terminal";
 import { listCustomerAudit } from "@/server/tl/audit";
 import { Card, PageHead, Stat } from "@/components/desk/ui";
@@ -17,6 +18,9 @@ import { MergeCustomer } from "@/components/desk/merge-customer";
 import { StoredAuthorityChip } from "@/components/desk/stored-authority";
 import { storedAuthority } from "@/lib/stored-authority";
 import { workspaceTimezone } from "@/server/tl/zone";
+import { customerCredits, customerExposure } from "@/server/tl/customer-credit";
+import { CreditTermsForm, RefundCredit } from "@/components/desk/customer-credit";
+import { CREDIT_SOURCE_LABEL, CREDIT_STATE_LABEL, type CreditState } from "@/lib/customer-credit";
 
 export const dynamic = "force-dynamic";
 
@@ -39,7 +43,7 @@ export default async function CustomerPage({ params, searchParams }: { params: {
   const name = (searchParams?.name ?? "").trim();
   // Two scopes: what the person may see (their terminals: a customer whose loads are all elsewhere is not theirs, by id or by name), and what the header
   // narrows the view to (the loads and figures shown). An Admin who works every terminal opens any customer whatever the header shows.
-  const [allowed, view] = await Promise.all([currentAllowed(), currentTerminal()]);
+  const [allowed, view, arAccess] = await Promise.all([currentAllowed(), currentTerminal(), checkAccess("figures")]);
   const d = isNew ? (name ? await getCustomerDetail({ name }, new Date(), undefined, view, allowed) : null) : await getCustomerDetail({ id: params.id }, new Date(), undefined, view, allowed);
   if (!isNew && !d) notFound();
   if (isNew && name && !d) notFound();
@@ -53,6 +57,9 @@ export default async function CustomerPage({ params, searchParams }: { params: {
   const stored = record ? toCustomerValues(record) : { ...BLANK_CUSTOMER, name };
   // The customers already on the desk that this person works with, for "already on the desk" when a name is typed close to one of them.
   const others = (await listCustomerRecordsInScope(allowed)).filter((r) => r.id !== record?.id).map((r) => ({ id: r.id, name: r.name }));
+  // Credit (Invoices review 3.2, 3.3): the terms, what they owe and have booked across every terminal (Chris Q-3A), and the money kept for them. What they owe is for someone with figures.
+  const [exposure, credit] = record ? await Promise.all([arAccess.ok ? customerExposure({ id: record.id, name: record.name }) : null, customerCredits(record.id)]) : [null, null];
+  const limit = record?.creditLimit == null ? null : Number(record.creditLimit.toFixed(2));
 
   return (
     <>
@@ -66,7 +73,7 @@ export default async function CustomerPage({ params, searchParams }: { params: {
         ) : null}
         {record ? (
           <CanGate caps={["admin"]}>
-            <MergeCustomer id={record.id} name={record.name} loads={d!.loadCount} />
+            <MergeCustomer id={record.id} name={record.name} loads={d!.loadCount} credit={creditWords(record)} />
           </CanGate>
         ) : null}
       </PageHead>
@@ -78,7 +85,8 @@ export default async function CustomerPage({ params, searchParams }: { params: {
 
       {d && s && d.loadCount > 0 ? (
         <div className="tl-grid cols-4" style={{ marginBottom: 14 }}>
-          <Stat label="Still out" value={usd(s.outstanding.total, 2)} sub={s.outstanding.count === 0 ? "nothing outstanding" : `${s.outstanding.count} ${s.outstanding.count === 1 ? "invoice" : "invoices"}${s.outstanding.overdue > 0 ? ` · ${s.outstanding.overdue} overdue, oldest ${s.outstanding.oldestDaysOverdue} days` : ""}`} tone={s.outstanding.overdue > 0 ? "bad" : undefined} />
+          {/* What this customer still owes is for someone with figures (Chris, Invoices Q-1A). */}
+          {arAccess.ok ? <Stat label="Still out" value={usd(s.outstanding.total, 2)} sub={s.outstanding.count === 0 ? "nothing outstanding" : `${s.outstanding.count} ${s.outstanding.count === 1 ? "invoice" : "invoices"}${s.outstanding.overdue > 0 ? ` · ${s.outstanding.overdue} overdue, oldest ${s.outstanding.oldestDaysOverdue} days` : ""}`} tone={s.outstanding.overdue > 0 ? "bad" : undefined} /> : null}
           <Stat label="Finished loads" value={String(k?.loads ?? 0)} sub={k && k.loads > 0 ? `${usd(k.gross)} gross · ${perMile(k.rpm)}${k.marketVariancePct != null ? ` · ${signedPct(k.marketVariancePct)} on market` : ""}` : "none delivered yet"} />
           <Stat
             label="Pays in"
@@ -87,6 +95,74 @@ export default async function CustomerPage({ params, searchParams }: { params: {
           />
           <Stat label="Paid short" value={String(s.shortPaid.loads)} sub={s.shortPaid.loads > 0 ? `${usd(s.shortPaid.dollars, 2)} below the invoices` : "none paid below the invoice"} tone={s.shortPaid.loads > 0 ? "warn" : undefined} />
         </div>
+      ) : null}
+
+      {record ? (
+        <Card title="Credit" className="tl-card">
+          <p className="tl-sub" style={{ margin: "0 0 10px" }}>
+            {record.creditHold ? <b>On credit hold{record.creditHoldReason ? `: ${record.creditHoldReason}` : ""}. </b> : null}
+            {limit == null ? "No credit limit." : `Credit limit ${usd(limit, 2)}.`}
+            {exposure
+              ? ` They owe ${usd(exposure.openCents / 100, 2)} on open invoices and have ${usd(exposure.bookedCents / 100, 2)} booked and not invoiced: ${usd(exposure.totalCents / 100, 2)}${limit != null ? `, ${exposure.totalCents > Math.round(limit * 100) ? `${usd((exposure.totalCents - Math.round(limit * 100)) / 100, 2)} over the limit` : `${usd((Math.round(limit * 100) - exposure.totalCents) / 100, 2)} left under it`}` : ""}, across every terminal.`
+              : ""}
+            {credit && credit.leftTotal > 0 ? ` ${usd(credit.leftTotal, 2)} of credit is kept for them.` : ""}
+          </p>
+          <CanGate caps={["bill"]} banner who="Someone who bills" what="credit terms">
+            <CreditTermsForm key={customerVersion(record)} id={record.id} stored={{ limit: limit == null ? "" : limit.toFixed(2), hold: record.creditHold, holdReason: record.creditHoldReason ?? "" }} version={customerVersion(record)} />
+          </CanGate>
+          {credit && credit.credits.length > 0 ? (
+            <table className="tl-table u-mt10" aria-label="Credit kept for this customer">
+              <thead>
+                <tr>
+                  <th>Came in</th>
+                  <th>From</th>
+                  <th className="num">Amount</th>
+                  <th className="num">Left</th>
+                  <th>State</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {credit.credits.map((c) => (
+                  <tr key={c.id}>
+                    <td>{shortDate(c.receivedAt)}</td>
+                    <td>
+                      {CREDIT_SOURCE_LABEL[c.source] ?? c.source}
+                      {c.invoiceId ? (
+                        <>
+                          {" · "}
+                          <Link href={`/invoices/${c.invoiceId}`}>{c.invoiceNumber ?? "Invoice"}</Link>
+                        </>
+                      ) : null}
+                      {c.reference ? <span className="sub">Ref {c.reference}</span> : null}
+                      {c.uses.length > 0 ? (
+                        <span className="sub">
+                          {c.uses.map((u, i) => (
+                            <React.Fragment key={i}>
+                              {i > 0 ? "; " : ""}
+                              {u.kind === "refunded" ? `${usd(u.amount, 2)} refunded ${shortDate(u.at)}` : `${usd(u.amount, 2)} used on `}
+                              {u.kind === "applied" && u.invoiceId ? <Link href={`/invoices/${u.invoiceId}`}>{u.invoiceNumber ?? "an invoice"}</Link> : null}
+                            </React.Fragment>
+                          ))}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="num">{usd(c.amount, 2)}</td>
+                    <td className="num">{usd(c.left, 2)}</td>
+                    <td>{CREDIT_STATE_LABEL[c.status as CreditState] ?? c.status}</td>
+                    <td className="num">
+                      {c.status === "open" && c.left > 0 ? (
+                        <CanGate caps={["bill"]}>
+                          <RefundCredit creditId={c.id} left={c.left} customer={record.name} />
+                        </CanGate>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+        </Card>
       ) : null}
 
       <Card title={record ? "Record" : "Details"} className="tl-card">

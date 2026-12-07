@@ -7,7 +7,7 @@ import { balanceOf, invoiceStateLabel } from "@/lib/invoice-records";
 import { providerName } from "@/server/partners/call";
 import { factoringPrint } from "@/server/partners/factoring-terms";
 import { toCompany } from "./company";
-import { getInvoice } from "./invoicing";
+import { getInvoice, invoiceInScope } from "./invoicing";
 import { allowedFor } from "./scope";
 import { inTerminal } from "./terminal-sql";
 import { currentWorkspaceId } from "./workspace";
@@ -53,16 +53,13 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     });
     if (!supp || !supp.supplementOf) return null;
     const parentLoadIds = supp.supplementOf.loads.map((x) => x.loadId);
-    const scopeCheck = await allowedFor(workspaceId, terminal);
-    if (scopeCheck != null && parentLoadIds.length > 0) {
-      const visibleCount = await prisma.load.count({ where: { id: { in: parentLoadIds }, workspaceId, ...inTerminal(scopeCheck) } });
-      if (visibleCount !== parentLoadIds.length) return null;
-    }
+    // All or nothing, the same check as everywhere else (Invoices review 1.4): every load of its parent within the person's terminals, and none to judge it by is not theirs.
+    if (!(await invoiceInScope(supp.id, workspaceId, await allowedFor(workspaceId, terminal)))) return null;
     const lineLoadIds = [...new Set(supp.lines.map((l) => l.loadId).filter((x): x is string => !!x))];
     const targetIds = lineLoadIds.length > 0 ? lineLoadIds : parentLoadIds;
     const loads = targetIds.length > 0
       ? await prisma.load.findMany({
-          where: { id: { in: targetIds } },
+          where: { id: { in: targetIds }, workspaceId },
           select: { id: true, loadNumber: true, rateConNumber: true, proNumber: true, bolNumber: true, poNumber: true, originAddress: true, destinationAddress: true, completedAt: true, stops: { orderBy: { stopSequence: "asc" }, select: { arrivedAt: true, stopRole: true, stopType: true, referenceNumbers: true } } }
         })
       : [];
@@ -78,6 +75,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
       due: day(dueAt(supp.issuedAt, supp.termsDays) ?? supp.issuedAt),
       termsLabel: termsLabel(supp.termsDays),
       status: invoiceStateLabel({ total: supp.total, paidTotal: supp.paidTotal, status }),
+      voidReason: supp.voidReason,
       issuer,
       billTo: { name: supp.billToName, mc: supp.billToMc, email: supp.billToEmail, phone: supp.billToPhone },
       loads: targetIds.map((id) => {
@@ -115,9 +113,11 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     include: { lines: { orderBy: { sort: "asc" } }, loads: true, payments: true }
   });
   if (rec) {
+    // Printed whole or not at all: an invoice with another terminal's load on it is not printed for someone limited to this one (its lines would not add up to its total).
+    if (!(await invoiceInScope(rec.id, workspaceId, await allowedFor(workspaceId, terminal)))) return null;
     const loads = await prisma.load.findMany({
-      where: { id: { in: rec.loads.map((l) => l.loadId) } },
-      select: { id: true, loadNumber: true, rateConNumber: true, proNumber: true, bolNumber: true, poNumber: true, originAddress: true, destinationAddress: true, completedAt: true, stops: { orderBy: { stopSequence: "asc" }, select: { arrivedAt: true, stopRole: true, stopType: true, referenceNumbers: true } } }
+      where: { id: { in: rec.loads.map((l) => l.loadId) }, workspaceId },
+      select: { id: true, loadNumber: true, rateConNumber: true, proNumber: true, bolNumber: true, poNumber: true, originAddress: true, destinationAddress: true, completedAt: true, payTermsDays: true, stops: { orderBy: { stopSequence: "asc" }, select: { arrivedAt: true, stopRole: true, stopType: true, referenceNumbers: true } } }
     });
     const order: string[] = [];
     for (const l of rec.lines) if (l.loadId && !order.includes(l.loadId)) order.push(l.loadId);
@@ -132,8 +132,10 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
       number: rec.number,
       issued: day(rec.issuedAt)!,
       due: day(dueAt(rec.issuedAt, rec.termsDays) ?? rec.issuedAt),
-      termsLabel: termsLabel(rec.termsDays),
+      // An imported invoice whose load had no terms says so, as the sheet does (Invoices review Phase 5).
+      termsLabel: termsLabel(order[0] != null && byId.get(order[0])?.payTermsDays === null ? null : rec.termsDays),
       status: invoiceStateLabel({ total: rec.total, paidTotal: rec.paidTotal, status }),
+      voidReason: rec.voidReason,
       issuer,
       billTo: { name: rec.billToName, mc: rec.billToMc, email: rec.billToEmail, phone: rec.billToPhone },
       loads: order.map((id) => {
@@ -177,6 +179,7 @@ export async function invoicePdfData(loadId: string, workspaceId = currentWorksp
     due: day(inv.due),
     termsLabel: termsLabel(inv.terms),
     status: inv.status === "paid" ? "Paid" : inv.status === "void" ? "Void" : "Open",
+    voidReason: inv.voidReason,
     issuer,
     billTo: { name: inv.billTo.name, mc: inv.billTo.mc, email: inv.billTo.email, phone: inv.billTo.phone },
     loads: [{ loadNumber: inv.load.number, rateCon: inv.load.rateCon, pro: inv.load.pro, bol: inv.load.bol, po: inv.load.po, origin: inv.load.origin, destination: inv.load.destination, pickedUp: null, delivered: day(inv.load.delivered), refs: inv.stops.flatMap((s) => s.refs).slice(0, 12), lines: inv.lines }],

@@ -1,4 +1,5 @@
 import { invoiceTotalDue } from "@/truelane/lib/invoice";
+import { readWhole } from "./numbers";
 import { deskDaysBetween } from "./overdue";
 import { activeTz } from "./tz";
 
@@ -34,7 +35,19 @@ export type ReadinessLoad = {
   paidLinehaul?: number | null;
   /** Another load of the same customer, already invoiced, with the same rate confirmation or BOL number: perhaps the same freight entered twice. */
   alreadyBilled?: AlreadyBilled | null;
+  /** The fleet invoices only with the proof of delivery on file (Settings, Invoices review 2.1): a load without it is blocked, not cautioned. */
+  podRequired?: boolean;
 };
+
+/** The blocker a missing proof of delivery raises when the fleet requires it (2.1). "Invoice without POD", with a reason, lifts only this one. */
+export const POD_REQUIRED_BLOCKER = "No proof of delivery on file, and this desk invoices only with it. Add the POD, or invoice without it and say why.";
+
+/** Whether a delivered load lacks its proof of delivery: closed without one, or a delivery stop with no file. A TONU never needs one. */
+export const podMissing = (l: Pick<ReadinessLoad, "status" | "closedWithoutPod" | "podStopsMissing" | "podNote">): boolean =>
+  l.status !== "tonu" && (!!l.closedWithoutPod || (l.podStopsMissing ?? 0) > 0 || (l.podStopsMissing == null && !l.podNote?.trim()));
+
+/** The blockers left once an "Invoice without POD" reason is given: the POD one is lifted, every other stays. */
+export const blockersAfterPodOverride = (blockers: string[], override: boolean): string[] => (override ? blockers.filter((b) => b !== POD_REQUIRED_BLOCKER) : blockers);
 
 /** The invoice that already carries this load's rate confirmation or BOL number for the same customer. */
 export type AlreadyBilled = { what: "rate con" | "BOL"; value: string; invoiceNumber: string | null; loadNumber: string | null };
@@ -60,11 +73,21 @@ export function invoiceReadiness(l: ReadinessLoad): { blockers: string[]; cautio
   if (!l.brokerEmail?.trim() && !l.brokerPhone?.trim()) cautions.push("No contact for the customer's accounts team. Add an email or phone on the load so the invoice can be chased.");
   // A TONU delivered nothing, so there is no proof of delivery to ask for.
   if (tonu) return { blockers, cautions };
+  if (l.podRequired && podMissing(l)) {
+    blockers.push(POD_REQUIRED_BLOCKER);
+    return { blockers, cautions };
+  }
   if (l.closedWithoutPod) cautions.push("Closed without proof of delivery. Many customers hold payment until they have it.");
   else if ((l.podStopsMissing ?? 0) > 0) cautions.push("No proof of delivery file is kept on the load. Customers usually want it before they pay, and a factoring company will not buy the invoice without it.");
   else if (!l.podNote?.trim() && l.podStopsMissing == null) cautions.push("No note on the proof of delivery. Customers usually want it before they pay.");
   return { blockers, cautions };
 }
+
+/** How an invoice reached the customer (Invoices review 2.2). The factor's own send stamps "factor". */
+export const SENT_VIAS = ["email", "portal", "factor", "mail", "other"] as const;
+export type SentVia = (typeof SENT_VIAS)[number];
+export const SENT_VIA_LABEL: Record<SentVia, string> = { email: "Email", portal: "Customer portal", factor: "Factor", mail: "Mail", other: "Other" };
+export const isSentVia = (v: unknown): v is SentVia => typeof v === "string" && (SENT_VIAS as readonly string[]).includes(v);
 
 export type BilledExtra = {
   id: string;
@@ -149,8 +172,9 @@ export function validateInvoice(form: InvoiceForm, ctx: InvoiceContext): Invoice
   const number = form.number.trim();
   if (number === "") errors.number = "Give the invoice a number.";
   else if (number.length > 40) errors.number = "40 characters at most.";
-  const termsRaw = form.terms.trim();
-  const terms = termsRaw === "" ? ctx.defaultTerms : Number(termsRaw);
+  // Read strictly (lib/numbers.ts readWhole, Invoices review Phase 5): Number() took "0x1F" as 31 and "1e1" as 10.
+  const typedTerms = readWhole(form.terms);
+  const terms = typedTerms ?? ctx.defaultTerms;
   if (!Number.isInteger(terms) || terms < 0 || terms > 120) errors.terms = "Whole days, 0 to 120.";
   const lumper = dollars(form.lumper);
   const layover = dollars(form.layover);
@@ -258,7 +282,12 @@ export function splitOldestFirst(totalCents: number, owingCents: readonly number
 export const factorCollects = (status: string | null | undefined): boolean => status === "requested" || status === "submitted" || status === "funded";
 
 /** Terms in words: "Net 30", or "Due on receipt" for 0 days. */
-export const termsLabel = (days: number | null | undefined): string => (days === 0 ? "Due on receipt" : `Net ${days ?? 0}`);
+/**
+ * What an invoice with no terms on its file says in their place (Invoices review Phase 5, finding 16): an imported or seeded invoice whose load came with none. It is counted as due on its
+ * invoice date (lib/overdue.ts dueAt, and the aging), and the screens say so rather than call it "Due on receipt", which nobody agreed.
+ */
+export const TERMS_NOT_ON_FILE = "Terms not on the file";
+export const termsLabel = (days: number | null | undefined): string => (days == null ? TERMS_NOT_ON_FILE : days === 0 ? "Due on receipt" : `Net ${days}`);
 
 /** The default invoice number for a load. */
 export const defaultInvoiceNumber = (loadNumber: string | null, loadId: string) => `INV-${loadNumber ?? loadId.slice(-6)}`;
@@ -277,6 +306,52 @@ export function revisedInvoiceNumber(base: string, used: ReadonlySet<string>): s
  * A reminder to send a broker whose invoice is past its terms, ready to paste into an email. Plain and polite, with every number the accounts
  * team will ask for. The desk does not send it: that is outward-facing, and goes out from whoever is on the account.
  */
+/** Email addresses typed into one field, split on commas or semicolons: the valid ones (at most five) and whether anything typed was not an address. */
+export function emailList(raw: unknown): { list: string[]; bad: boolean } {
+  const parts = (typeof raw === "string" ? raw : "").split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+  const list = parts.filter((a) => /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(a) && a.length <= 200);
+  return { list: [...new Set(list)].slice(0, 5), bad: list.length !== parts.length || parts.length > 5 };
+}
+
+/**
+ * The subject and body of an invoice emailed to the customer (Invoices review 2.3): the same words whether the desk sends it through Resend or the person sends it from their own email
+ * (the mailto fallback). A factored invoice says who to pay, as its PDF does (the notice of assignment, MONEY_PLAN rule C). Plain text: accounts-payable inboxes and their filters read it best.
+ */
+export function invoiceEmailText(i: {
+  company: string;
+  phone: string | null;
+  number: string;
+  loadNumbers: string[];
+  poNumber: string | null;
+  amount: number;
+  due: Date | null;
+  withPacket: boolean;
+  factor: { name: string; remitTo: string | null; noaText: string | null } | null;
+  message?: string | null;
+}): { subject: string; text: string } {
+  const day = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: activeTz() });
+  const money = `$${i.amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const loads = i.loadNumbers.filter(Boolean);
+  const loadWords = loads.length === 0 ? "" : loads.length === 1 ? ` for load ${loads[0]}` : ` for loads ${loads.join(", ")}`;
+  const note = (i.message ?? "").trim().slice(0, 1000);
+  const lines = [
+    "Hello,",
+    "",
+    `Attached is invoice ${i.number}${loadWords}${i.poNumber ? ` (PO ${i.poNumber})` : ""}: ${money}${i.due ? `, due ${day(i.due)}` : ""}.`,
+    ...(i.withPacket ? ["The rate confirmation and proof of delivery are attached with it, in the packet."] : []),
+    ...(note ? ["", note] : []),
+    ...(i.factor
+      ? ["", `This invoice is assigned to ${i.factor.name}. Pay ${i.factor.name}${i.factor.remitTo ? ` at: ${i.factor.remitTo}` : ""}, not ${i.company}.`, ...(i.factor.noaText ? [i.factor.noaText.trim().slice(0, 1500)] : [])]
+      : []),
+    "",
+    "Reply to this email with any questions.",
+    "",
+    i.company,
+    ...(i.phone ? [i.phone] : [])
+  ];
+  return { subject: `Invoice ${i.number} from ${i.company}${loads.length === 1 ? ` · Load ${loads[0]}` : ""}`, text: lines.join("\n") };
+}
+
 export function reminderText(i: { broker: string | null; invoiceNumber: string | null; loadNumber: string | null; poNumber: string | null; amount: number; sent: Date; due: Date; now: Date; origin: string | null; destination: string | null }): string {
   const day = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: activeTz() });
   const late = Math.max(0, deskDaysBetween(i.due, i.now));

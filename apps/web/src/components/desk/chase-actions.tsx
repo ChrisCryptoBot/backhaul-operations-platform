@@ -10,6 +10,7 @@ import { tried } from "./kit/tried";
  * the person's own mail or phone, and the click is remembered on the invoice ("last chased") so the next person does not chase the same customer the same morning.
  */
 export function ChaseActions({
+  what,
   loadId,
   invoiceId,
   email,
@@ -19,6 +20,8 @@ export function ChaseActions({
   lastChased,
   canChase = true
 }: {
+  /** The invoice the buttons are for ("INV-1042"), so a screen reader hears which row's customer is emailed or called. */
+  what?: string;
   loadId: string;
   /** A supplemental invoice: chased on its own record, whatever its parent's state. */
   invoiceId?: string;
@@ -40,12 +43,12 @@ export function ChaseActions({
   return (
     <span className="sub" style={{ display: "inline-flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
       {email ? (
-        <a className="t-btn sm" href={`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} onClick={() => note("email")}>
+        <a className="tl-btn sm" aria-label={what ? `Email the customer about ${what}` : undefined} href={`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} onClick={() => note("email")}>
           Email
         </a>
       ) : null}
       {phone ? (
-        <a className="t-btn sm" href={`tel:${phone.replace(/[^\d+]/g, "")}`} onClick={() => note("phone")}>
+        <a className="tl-btn sm" aria-label={what ? `Call the customer about ${what}` : undefined} href={`tel:${phone.replace(/[^\d+]/g, "")}`} onClick={() => note("phone")}>
           Call
         </a>
       ) : null}

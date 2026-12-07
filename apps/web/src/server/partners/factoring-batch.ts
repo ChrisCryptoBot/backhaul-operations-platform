@@ -4,9 +4,12 @@ import { prisma } from "@/lib/db";
 import { scheduleCsv, splitReady, type ScheduleRow } from "@/lib/factoring-schedule";
 import { recordAudit } from "@/server/tl/audit";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { allowedFor } from "@/server/tl/scope";
+import { inTerminal } from "@/server/tl/terminal-sql";
 import { liveBatchTransport, sandboxBatchTransport, EMAIL_BATCH_LIMIT_BYTES, type BatchFile, type BatchMethod, type BatchTransport } from "./adapters/factoring-batch";
 import { keyMode } from "./adapters/sandbox";
-import { partnerState, providerName } from "./call";
+import { PARTNER_CALL_TIMEOUT_MS, partnerState, providerName, raceTimeout } from "./call";
+import { recordHealth } from "./health";
 import { workspaceReader } from "./credentials";
 import { assertMoneyMovingAllowed } from "./gates";
 import { buildPacket } from "./factoring-packet";
@@ -124,7 +127,7 @@ export async function sendFactoringBatch(opts: { invoiceIds?: string[]; who?: st
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, error: "Another batch was made at the same moment. Try again." };
     throw e;
   }
-  const out = await deliverBatch(batchId, t.transport, now, workspaceId);
+  const out = await deliverBatch(batchId, t, now, workspaceId);
   return { ok: true, batchId, number, status: out.status, invoices: going.length, total: total.toNumber(), ...(out.error ? { error: out.error } : {}), held, leftOver };
 }
 
@@ -134,8 +137,13 @@ class Taken extends Error {
   }
 }
 
-/** Deliver a batch that is queued or failed: one more attempt. A delivery that goes through moves every invoice in it (and its loads) to "submitted". */
-async function deliverBatch(batchId: string, transport: BatchTransport, now: Date, workspaceId: string): Promise<{ status: "sent" | "failed"; error?: string }> {
+/**
+ * Deliver a batch that is queued or failed: one more attempt. A delivery that goes through moves every invoice in it (and its loads) to "submitted".
+ * The delivery is held to the partner timeout, and what the factor's server or mailbox answered goes on the factoring connection's health (Invoices review Phase 5): three failures in a
+ * row put it in error, which Partner Issues lists; one that goes through clears it. A batch that could not be packed (a file missing on the desk) says nothing about the factor and is not counted.
+ */
+async function deliverBatch(batchId: string, via_: { transport: BatchTransport; provider: string }, now: Date, workspaceId: string): Promise<{ status: "sent" | "failed"; error?: string }> {
+  const { transport, provider } = via_;
   const batch = await prisma.factoringBatch.findFirstOrThrow({ where: { id: batchId, workspaceId }, include: { invoices: true } });
   const { rows } = await scheduleRows(workspaceId, null, null, batch.invoices.map((i) => i.invoiceId));
   const { files, problems } = await filesFor(rows, batch.number, workspaceId);
@@ -144,8 +152,12 @@ async function deliverBatch(batchId: string, transport: BatchTransport, now: Dat
   const answer =
     problems.length > 0
       ? { ok: false as const, error: `Could not pack ${problems.map((p) => p.number).join(", ")}: ${problems[0]!.lacks}`, retryable: true }
-      : await transport.deliver({ method: batch.method as BatchMethod, destination: batch.destination, batchNumber: batch.number, files, attempt });
+      : await raceTimeout(
+          transport.deliver({ method: batch.method as BatchMethod, destination: batch.destination, batchNumber: batch.number, files, attempt }),
+          () => ({ ok: false as const, error: `${providerName(provider)} did not answer within ${PARTNER_CALL_TIMEOUT_MS / 1000} seconds.`, retryable: true })
+        );
   const via = batch.method === "email" ? "email" : "SFTP";
+  if (problems.length === 0) await recordHealth(workspaceId, "factoring", provider, answer.ok ? { ok: true, data: null } : { ok: false, code: "upstream_error" }, now);
   if (!answer.ok) {
     await prisma.$transaction(async (tx) => {
       await tx.factoringBatch.update({ where: { id: batchId }, data: { status: "failed", attempts: attempt, bytes, lastError: answer.error.slice(0, 300) } });
@@ -156,7 +168,7 @@ async function deliverBatch(batchId: string, transport: BatchTransport, now: Dat
   await prisma.$transaction(async (tx) => {
     await tx.factoringBatch.update({ where: { id: batchId }, data: { status: "sent", attempts: attempt, bytes, lastError: null, receipt: answer.receipt.slice(0, 200), sentAt: now } });
     for (const r of rows) {
-      await tx.invoice.update({ where: { id: r.invoiceId! }, data: { factoringStatus: "submitted", factoringReferenceId: batch.number, factoringUpdatedAt: now, noaAppliedAt: now } });
+      await tx.invoice.update({ where: { id: r.invoiceId! }, data: { factoringStatus: "submitted", factoringReferenceId: batch.number, factoringUpdatedAt: now, noaAppliedAt: now, sentAt: now, sentVia: "factor", sentTo: batch.destination.slice(0, 200) } });
       await tx.load.updateMany({ where: { id: { in: r.loadIds! }, workspaceId }, data: { factoringStatus: "submitted", factoringReferenceId: batch.number, factoringUpdatedAt: now } });
       await recordAudit({ entity: "invoice", action: "factoring_requested", loadId: r.loadIds![0] ?? null, loadNumber: null, summary: `${r.number} sent to the factor in ${batch.number} by ${via}`, before: { Factoring: "Requested" }, after: { Factoring: "With the factor", Reference: batch.number }, at: now, workspaceId }, tx);
     }
@@ -167,26 +179,36 @@ async function deliverBatch(batchId: string, transport: BatchTransport, now: Dat
 
 export type RetryResult = { ok: true; status: "sent" | "failed"; error?: string } | { ok: false; error: string };
 
+/** A batch is for someone who may reach every load on every invoice in it (Invoices review 1.4); no request (the nightly run) is not limited. */
+async function batchInScope(batchId: string, workspaceId: string, allowed: Terminals | undefined): Promise<boolean> {
+  const scope = await allowedFor(workspaceId, allowed);
+  if (scope == null) return true;
+  const rows = await prisma.invoiceLoad.findMany({ where: { invoice: { workspaceId, batches: { some: { batchId } } } }, select: { loadId: true } });
+  const ids = [...new Set(rows.map((r) => r.loadId))];
+  if (ids.length === 0) return false;
+  return (await prisma.load.count({ where: { id: { in: ids }, workspaceId, ...inTerminal(scope) } })) === ids.length;
+}
+
 /** Try a failed batch again. Its invoices are still claimed by it, so nothing else can have sent them. */
-export async function retryFactoringBatch(batchId: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<RetryResult> {
+export async function retryFactoringBatch(batchId: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<RetryResult> {
   const batch = await prisma.factoringBatch.findFirst({ where: { id: batchId, workspaceId } });
-  if (!batch) return { ok: false, error: "That batch does not exist." };
+  if (!batch || !(await batchInScope(batchId, workspaceId, allowed))) return { ok: false, error: "That batch does not exist." };
   if (batch.status !== "failed") return { ok: false, error: batch.status === "sent" ? `${batch.number} has already gone to the factor.` : `${batch.number} cannot be sent again.` };
   const t = await transportFor(workspaceId);
   if (!t.ok) return { ok: false, error: t.error };
   // One attempt at a time: a second click while one is running finds the batch no longer "failed".
   const claimed = await prisma.factoringBatch.updateMany({ where: { id: batchId, status: "failed" }, data: { status: "queued" } });
   if (claimed.count !== 1) return { ok: false, error: "That batch is being sent right now. Reload in a moment." };
-  const out = await deliverBatch(batchId, t.transport, now, workspaceId);
+  const out = await deliverBatch(batchId, t, now, workspaceId);
   return { ok: true, ...out };
 }
 
 /** Give a failed batch's invoices back (not with a factor), so they can go another way or in another batch. The batch is kept, cancelled, with its history. */
-export async function cancelFactoringBatch(batchId: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<{ ok: boolean; error?: string }> {
+export async function cancelFactoringBatch(batchId: string, reason: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ ok: boolean; error?: string }> {
   const why = reason.trim();
   if (why.length < 3) return { ok: false, error: "Say why the batch is cancelled." };
   const batch = await prisma.factoringBatch.findFirst({ where: { id: batchId, workspaceId }, include: { invoices: { include: { invoice: { include: { loads: true } } } } } });
-  if (!batch) return { ok: false, error: "That batch does not exist." };
+  if (!batch || !(await batchInScope(batchId, workspaceId, allowed))) return { ok: false, error: "That batch does not exist." };
   if (batch.status !== "failed") return { ok: false, error: batch.status === "sent" ? `${batch.number} has gone to the factor; what the factor does with it now comes from the factor.` : `${batch.number} cannot be cancelled now.` };
   const done = await prisma.$transaction(async (tx) => {
     const c = await tx.factoringBatch.updateMany({ where: { id: batchId, status: "failed" }, data: { status: "cancelled", lastError: why.slice(0, 300) } });

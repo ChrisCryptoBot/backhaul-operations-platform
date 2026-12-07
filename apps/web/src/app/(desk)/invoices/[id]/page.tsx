@@ -14,34 +14,41 @@ import { ConfirmForm } from "@/components/desk/kit/confirm-form";
 import { PaidDialog } from "@/components/desk/load-actions";
 import { undoPaidAction, undoSupplementalPaymentAction } from "@/app/(desk)/actions";
 import { dateTime, dayYear, miles, shortDate, usd } from "@/lib/desk-format";
-import { factorCollects, reminderText, termsLabel } from "@/lib/invoicing";
+import { factorCollects, invoiceEmailText, isSentVia, reminderText, SENT_VIA_LABEL, termsLabel } from "@/lib/invoicing";
+import { EmailInvoiceButton } from "@/components/desk/email-invoice";
+import { invoiceEmailSetup } from "@/server/tl/invoice-email";
+import { MarkSentButton } from "@/components/desk/mark-sent";
 import { moneyState } from "@/lib/money-state";
 import { daysPastDue, isOverdue } from "@/lib/overdue";
 import { paidMethodLabel } from "@/lib/pay-method";
 import { can, whoCan } from "@/lib/roles";
 import { factoringLabel, getFactoringView } from "@/server/partners/factoring";
-import { checkAccess } from "@/server/tl/access";
+import { checkAccess, requirePage } from "@/server/tl/access";
 import { unbilledDetentionOfLoad } from "@/server/tl/detention";
-import { getInvoice, unbilledExtrasOfLoad } from "@/server/tl/invoicing";
+import { getInvoice, pairedExcessOf, unbilledExtrasOfLoad } from "@/server/tl/invoicing";
 import { factoringNotice } from "@/server/tl/invoice-pdf";
 import { noticeOfAssignment } from "@/lib/invoice-pdf";
-import { currentTerminal } from "@/server/tl/terminal";
+import { currentAllowed } from "@/server/tl/scope";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: { id: string } }) {
-  const terminal = await currentTerminal();
+  // Not even the invoice's number in the tab for someone without figures (Invoices Q-1A).
+  if (!(await checkAccess("figures")).ok) return { title: "Invoice · TrueLane" };
+  const terminal = await currentAllowed();
   const inv = await getInvoice(params.id, undefined, terminal);
   return { title: inv?.invoiceNumber ?? "Invoice · TrueLane" };
 }
 
 /**
  * One invoice as it was billed, on a sheet that prints cleanly or saves as a PDF. It shows the lines the invoice kept, who it is for, the load
- * it came from and each stop, so the broker's accounts team has what it needs to pay it. Nothing is sent from here: when it is past due, the
- * reminder is written and ready to copy into the dispatcher's own email.
+ * it came from and each stop, so the broker's accounts team has what it needs to pay it. It is emailed from here when the server has email set up (Invoices review 2.3), or
+ * downloaded and sent from the person's own email and marked sent. When it is past due, the reminder is written and ready to copy into the dispatcher's own email.
  */
 export default async function InvoicePage({ params, searchParams }: { params: { id: string }; searchParams?: { writeoff?: string } }) {
-  const terminal = await currentTerminal();
+  // Invoice money is for someone with figures (Chris, Invoices Q-1A).
+  await requirePage("figures");
+  const terminal = await currentAllowed();
   const [inv, factoring, access] = await Promise.all([
     getInvoice(params.id, undefined, terminal),
     getFactoringView(params.id),
@@ -56,6 +63,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
   const canAdmin = !!me && can(me.role, me.grants, "admin");
   const isSupplemental = !!inv.supplementOf;
   const loadTargetId = inv.supplementOf?.loadId ?? inv.loads[0]?.id ?? null;
+  // Whether the server can email invoices (2.3); the words for the person's own email are built either way, for the fallback.
+  const emailSetup = invoiceEmailSetup();
   const parentLoadId = !isSupplemental && inv.loads.length === 1 ? inv.loads[0]!.id : null;
   const [parentUnbilledDetention, parentUnbilledExtras] =
     canBill && inv.recordId && parentLoadId
@@ -64,6 +73,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
   const openDamageWriteOff = searchParams?.writeoff === "damage_claim" && canWriteOff;
   const now = new Date();
   const lastPayment = inv.payments[inv.payments.length - 1] ?? null;
+  // The supplemental billed from the latest payment's extra: the undo voids it too, so the confirm names it (Invoices review 1.2).
+  const pairedExcess = canAdmin && lastPayment && inv.recordId ? await pairedExcessOf(inv.recordId) : null;
   const loadWord = inv.loads.length > 1 ? `${inv.loads.length} loads` : "the load";
   const overdue = inv.status === "invoiced" && isOverdue(inv.sent, inv.terms, now);
   const pastDue = daysPastDue(inv.sent, inv.terms, now) ?? 0;
@@ -115,6 +126,40 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
             Download packet
           </a>
         ) : null}
+        {canBill && inv.recordId && inv.status !== "void" ? (
+          <EmailInvoiceButton
+            invoiceId={inv.recordId}
+            number={inv.invoiceNumber ?? "This invoice"}
+            to={inv.billTo.email}
+            ready={emailSetup.ok ? { ok: true } : { ok: false, why: emailSetup.why }}
+            factor={notice ? notice.factor : null}
+            pdfHref={`/invoices/${isSupplemental ? inv.recordId : inv.id}/pdf`}
+            hasPacket={!!loadTargetId}
+            mail={invoiceEmailText({
+              company: inv.issuer,
+              phone: inv.company.phone,
+              number: inv.invoiceNumber ?? "",
+              loadNumbers: inv.loads.map((x) => x.number ?? "").filter(Boolean),
+              poNumber: inv.poNumber,
+              amount: inv.balance,
+              due: inv.due,
+              withPacket: false,
+              factor: notice ? { name: notice.factor, remitTo: notice.remitTo, noaText: notice.noaText ?? null } : null
+            })}
+            sent={!!inv.sentRecord}
+          />
+        ) : null}
+        {canBill && inv.recordId && inv.status !== "void" ? (
+          <MarkSentButton invoiceId={inv.recordId} number={inv.invoiceNumber ?? "This invoice"} to={inv.billTo.email} sent={!!inv.sentRecord} size="primary" />
+        ) : null}
+        {inv.recordId && inv.status !== "void" ? (
+          // Whether it went to the customer (Invoices review 2.2). On screen only: the printed invoice says nothing about its own sending.
+          <span className="tl-sub">
+            {inv.sentRecord
+              ? `Sent ${dayYear(inv.sentRecord.at)} by ${isSentVia(inv.sentRecord.via) ? SENT_VIA_LABEL[inv.sentRecord.via].toLowerCase() : (inv.sentRecord.via ?? "other")}${inv.sentRecord.to ? ` to ${inv.sentRecord.to}` : ""}`
+              : "Not sent to the customer yet"}
+          </span>
+        ) : null}
         {canBill && !isSupplemental && inv.recordId && inv.status !== "void" ? (
           <SupplementalDialog
             invoiceId={inv.recordId}
@@ -143,7 +188,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
         {canBill && inv.status === "invoiced" && inv.recordId && inv.balance > 0 && !["requested", "submitted", "funded"].includes(isSupplemental ? inv.factoringStatus : (factoring?.status ?? "none")) ? (
           <CreditMemoDialog loadId={isSupplemental ? (loadTargetId ?? inv.id) : inv.id} invoiceId={isSupplemental ? inv.recordId : undefined} invoiceNumber={inv.invoiceNumber} owingCents={new Prisma.Decimal(inv.balance).times(100).toDecimalPlaces(0).toNumber()} />
         ) : null}
-        {canAdmin && lastPayment && lastPayment.source !== "credit" ? (
+        {/* A void invoice is closed: nothing on it is taken back or changed (the server refuses it too, Invoices review 1.6). */}
+        {canAdmin && lastPayment && lastPayment.source !== "credit" && inv.status !== "void" ? (
           <ConfirmForm
             action={isSupplemental ? undoSupplementalPaymentAction : undoPaidAction}
             fields={isSupplemental ? { invoiceId: inv.id } : { loadId: inv.id }}
@@ -152,8 +198,10 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
             eyebrow="Payment"
             confirmLabel="Take it back"
             destructive
-            askReason>
+            askReason
+            draftKey={`invoice-undo-paid:${inv.id}`}>
             <p>The invoice goes back to owing what it did before that payment.</p>
+            {pairedExcess ? <p>{pairedExcess}, billed from that payment&apos;s extra, is voided with it.</p> : null}
           </ConfirmForm>
         ) : null}
         {canAdmin && isSupplemental && inv.status === "invoiced" && !(inv.paidAmount && inv.paidAmount > 0) ? (
@@ -206,7 +254,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           company={inv.company}
           heroLabel={inv.status === "void" ? "Void" : inv.status === "paid" ? "Invoiced" : inv.paidAmount != null && inv.paidAmount > 0 ? "Balance due" : "Total due"}
           hero={usd(inv.status === "paid" || inv.status === "void" ? inv.total : inv.balance, 2)}
-          sub={`${inv.supplementOf ? `Supplemental to ${inv.supplementOf.number} · ` : ""}${inv.status !== "paid" && inv.status !== "void" && inv.paidAmount != null && inv.paidAmount > 0 ? `of ${usd(inv.total, 2)}, ${usd(inv.paidAmount, 2)} ${inv.credits.some((c) => c.status === "paid") ? "received or credited" : "received"} · ` : ""}Due ${shortDate(inv.due)} · ${termsLabel(inv.terms)}`}
+          sub={`${inv.supplementOf ? `Supplemental to ${inv.supplementOf.number} · ` : ""}${inv.status !== "paid" && inv.status !== "void" && inv.paidAmount != null && inv.paidAmount > 0 ? `of ${usd(inv.total, 2)}, ${usd(inv.paidAmount, 2)} ${inv.credits.some((c) => c.status === "paid") ? "received or credited" : "received"} · ` : ""}${inv.status === "void" ? "Not payable" : `Due ${shortDate(inv.due)}${inv.terms == null ? ", the invoice date" : ""}`} · ${termsLabel(inv.terms)}`}
           stamp={stamp}
         />
 
@@ -225,9 +273,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
               <th>Terms</th>
               <td>{termsLabel(inv.terms)}</td>
               <th>Due</th>
-              <td>
-                <b>{dayYear(inv.due)}</b>
-              </td>
+              <td>{inv.status === "void" ? "Not payable" : <b>{dayYear(inv.due)}</b>}</td>
             </tr>
             <tr>
               <th>{inv.loads.length > 1 ? "Loads" : "Load"}</th>
@@ -281,7 +327,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           <div key={ld.id} className={n > 0 ? "rp-gap" : undefined}>
             <p>
               {inv.loads.length > 1 ? <b>{ld.number ?? "Load"} · </b> : null}
-              {ld.origin ?? "?"} to {ld.destination ?? "?"}
+              {ld.origin || ld.destination ? `${ld.origin ?? "Pickup not recorded"} to ${ld.destination ?? "delivery not recorded"}` : "Lane not recorded"}
               {ld.miles > 0 ? ` · ${miles(ld.miles)} loaded` : ""}
             </p>
             <table className="rp-t8" aria-label={`Stops of ${ld.number ?? "the load"}`}>
@@ -317,8 +363,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           <>
             <h2>Payment</h2>
             <p>
-              Paid {inv.paidAt ? dayYear(inv.paidAt) : ""}
-              {inv.paidMethod ? ` by ${paidMethodLabel(inv.paidMethod).toLowerCase()}` : ""}: <b>{usd(inv.paidAmount, 2)}</b>
+              {`Paid${inv.paidAt ? ` ${dayYear(inv.paidAt)}` : ""}${inv.paidMethod ? ` by ${paidMethodLabel(inv.paidMethod).toLowerCase()}` : ""}: `}
+              <b>{usd(inv.paidAmount, 2)}</b>
               {(() => {
                 const m = moneyState({ paymentStatus: "paid", billed: inv.total, received: inv.paidAmount ?? inv.total, writeOffAmount: inv.writeOffAmount, writeOffReason: inv.writeOffReason });
                 return m.key === "paid" ? <span className="rp-good"> · paid in full</span> : <span className={m.tone === "bad" ? "rp-bad" : ""}> · {m.label.toLowerCase()}: {m.detail}</span>;
@@ -335,8 +381,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
                   <tr key={i}>
                     <td>
                       {dayYear(p.paidAt)}
-                      {p.source === "credit" ? " · credit memo" : p.method ? ` · ${paidMethodLabel(p.method).toLowerCase()}` : ""}
-                      {p.reference ? ` · ref ${p.reference}` : ""}
+                      {p.source === "credit" ? " · credit memo" : p.source === "credit_balance" ? " · from the customer's credit" : p.method ? ` · ${paidMethodLabel(p.method).toLowerCase()}` : ""}
+                      {p.reference && p.source !== "credit_balance" ? ` · ref ${p.reference}` : ""}
                       {p.payer ? ` · from ${p.payer}` : ""}
                     </td>
                     <td className="num">{usd(p.amount, 2)}</td>
@@ -369,7 +415,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
                       {c.status === "void" ? ` · void${c.voidReason ? `: ${c.voidReason}` : ""}` : c.reason ? <span className="rp-meta"> {c.reason}</span> : null}
                     </td>
                     <td className="num">{c.status === "void" ? <s>{usd(-c.amount, 2)}</s> : usd(-c.amount, 2)}</td>
-                    <td className="num no-print">{canWriteOff && c.status !== "void" ? <VoidCreditButton memoId={c.id} number={c.number} amount={c.amount} /> : null}</td>
+                    <td className="num no-print">{canWriteOff && c.status !== "void" && inv.status !== "void" ? <VoidCreditButton memoId={c.id} number={c.number} amount={c.amount} /> : null}</td>
                   </tr>
                 ))}
               </tbody>
@@ -406,7 +452,8 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           </>
         ) : null}
 
-        {notice ? (
+        {/* A void copy asks no one to pay: no notice, no remit-to (the PDF says the same, Invoices review 1.6). */}
+        {inv.status === "void" ? null : notice ? (
           <>
             <h2>Notice of assignment</h2>
             <p className="rp-pre">{noticeOfAssignment(notice, inv.invoiceNumber)}</p>

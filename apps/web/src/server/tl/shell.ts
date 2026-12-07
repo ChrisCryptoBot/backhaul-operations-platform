@@ -122,7 +122,8 @@ export async function getShellData(workspaceId = currentWorkspaceId(), stand?: P
   const who = sessionIdentity();
   const demo = demoIdentity();
   const billing = (await checkAccess("billing_details")).ok;
-  const overdue = owed.overdueCount;
+  // How many invoices are overdue is what customers owe: for someone with figures only, so the number never reaches a viewer's page (Chris, Invoices Q-1A).
+  const overdue = (await checkAccess("figures")).ok ? owed.overdueCount : 0;
   return {
     counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alerts.counts.block, alertsWarn: alerts.counts.warn, unreadMessages, partnerIssues },
     totals: { open, needsDriver, gross: totals.gross, avgRpm: totals.avgRpm, emptyShare: totals.emptyShare },

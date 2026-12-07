@@ -4,7 +4,8 @@ import React from "react";
 import { PayItemsForm } from "@/components/desk/pay-items-form";
 import { COVER_KINDS, coversText, coversWords, parseCovers } from "@/lib/pay-items";
 import { payItemRates } from "@/server/tl/pay-items";
-import { savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
+import { saveInvoiceSettingsAction, savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
+import { getInvoiceSettings } from "@/server/tl/invoice-settings";
 import { PAY_ARRANGEMENTS, PAY_ARRANGEMENT_LABEL, PAY_MILES_BASES, PAY_MILES_BASIS_LABEL } from "@/lib/pay-arrangement";
 import { workspacePaySettings } from "@/server/tl/dispatch";
 import { EscrowRates } from "@/components/desk/escrow-rates";
@@ -46,6 +47,7 @@ import { allCredentialStatus, credentialsAvailable } from "@/server/partners/cre
 import { sandboxAllowed } from "@/server/partners/adapters/sandbox";
 import { webhookPaths } from "@/server/partners/connections";
 import { headers } from "next/headers";
+import { currentAllowed } from "@/server/tl/scope";
 import { dateTime } from "@/lib/desk-format";
 import { PLANS, priceText } from "@/lib/plans";
 import { TeamCard } from "@/components/desk/team-card";
@@ -89,8 +91,11 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const me = await requirePage("read");
   // The company, the plan, the team, the integrations, the clock and the thresholds are the admin's: everyone else sees how the desk looks for them and the alert rules, and the actions behind the rest refuse them as well.
   const admin = can(me.role, me.grants, "admin");
+  // The journal and the QuickBooks sync are the whole company's books: for someone who works every terminal (Invoices review 1.8).
+  const ledgerLimited = (await currentAllowed()) != null;
   const zone = await workspaceTimezone(currentWorkspaceId());
   const paySettings = await workspacePaySettings(currentWorkspaceId());
+  const invoiceSettings = await getInvoiceSettings(currentWorkspaceId());
   const covers = parseCovers(paySettings.percentCovers);
   const [keyStatus, hooks, factoringTerms] = await Promise.all([allCredentialStatus(), webhookPaths(), getFactoringTerms()]);
   const host = headers().get("x-forwarded-host") ?? headers().get("host") ?? "";
@@ -207,14 +212,14 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
         <AccountingAccountsForm rows={accountRows} canEdit={can(me.role, me.grants, "admin")} />
       </Card>
       <Card title="Sync with QuickBooks Online" className="tl-card">
-        <AccountingSync signedIn={oauthViews.get("quickbooks")?.signedIn ?? false} canSync={can(me.role, me.grants, "bill")} lastSync={qboSync.lastOkAt ? dateTime(qboSync.lastOkAt) : null} />
+        <AccountingSync signedIn={oauthViews.get("quickbooks")?.signedIn ?? false} canSync={can(me.role, me.grants, "bill")} limited={ledgerLimited} lastSync={qboSync.lastOkAt ? dateTime(qboSync.lastOkAt) : null} />
       </Card>
       <Card title="Journal for another accounting system" className="tl-card">
         <p className="tl-note acct-intro">
           A double-entry journal of invoices, payments, credit memos, factoring (advances, fees, reserve, chargebacks), 1099 statements and fuel card purchases, for any accounting system that is not
           QuickBooks. Every entry balances, and what customers owe adds up to the invoice records.
         </p>
-        <JournalExport canExport={can(me.role, me.grants, "bill")} />
+        <JournalExport canExport={can(me.role, me.grants, "bill")} limited={ledgerLimited} />
       </Card>
     </>
   );
@@ -429,6 +434,23 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
             ))}
           </form>
           <span className="tl-sub">{paySettings.podHold ? "A contractor's load delivered with no proof of delivery stays off their statement until one is added or someone overrides it." : "A load delivered with no proof of delivery is paid, with a caution on the statement."}</span>
+        </div>
+      </Card>
+      <Card title="Invoicing" className="tl-card">
+        <div className="st-row">
+          <span className="th-label" id="st-inv-pod">Invoice only with the POD</span>
+          <form action={saveInvoiceSettingsAction} className="t-seg" role="group" aria-labelledby="st-inv-pod">
+            {(["off", "on"] as const).map((v) => (
+              <button key={v} type="submit" name="podToInvoice" value={v} aria-pressed={invoiceSettings.podToInvoice === (v === "on")}>
+                {v === "on" ? "On" : "Off"}
+              </button>
+            ))}
+          </form>
+          <span className="tl-sub">
+            {invoiceSettings.podToInvoice
+              ? "A delivered load with no proof of delivery is not invoiced until one is added, or someone invoices it without the POD and says why (kept in the audit log). A TONU never needs one."
+              : "A load with no proof of delivery can be invoiced, with a caution. Many customers and factors hold payment until they have it."}
+          </span>
         </div>
       </Card>
       <Card title="Pay for extras" className="tl-card">

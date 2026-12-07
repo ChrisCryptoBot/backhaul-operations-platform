@@ -5,7 +5,8 @@ import { partnerLeaks, type PartnerInvoice } from "./leaks";
 /**
  * Cash beside gross (money plan Wave 6 step 4). Pure, in whole cents. Gross stays the agreed rate everywhere (gap 6, rule 2); this reads the money that actually moved, the way the journal books
  * it (lib/journal.ts), so the two cannot disagree:
- *   customer payments   a payment row that is not an applied credit, and not made while the factor owned the invoice (that money went to the factor);
+ *   customer payments   a payment row that is not an applied credit memo or spent customer credit, and not made while the factor owned the invoice (that money went to the factor);
+ *                      money paid over and kept as the customer's credit counts here on the day it came in, and a refund of it is a minus on the day it went back (Invoices review 3.2);
  *   factor advances     the advance on the day the factor funded it (the journal's own figure: the amount charged back when there was a chargeback, else the advance);
  *   reserve released    the reserve the factor released, on its stored day, unless the invoice was charged back;
  *   chargebacks         the advance going back to the factor on the day it charged the invoice back (a minus).
@@ -40,6 +41,8 @@ export type CashInvoice = {
   };
   /** Every payment row, credits included (they are left out here). */
   payments: Array<{ id: string; cents: number; at: number; source: string }>;
+  /** Customer credit that came in with this invoice's payments (positive) and refunds of it (negative): cash, counted when it moved (3.2). */
+  credits?: Array<{ id: string; cents: number; at: number }>;
   /** Who and where, for grouping: the customer billed, and the lane when the invoice carries one load (null for several). */
   customer: string | null;
   lane: string | null;
@@ -76,10 +79,12 @@ export function cashEvents(i: CashInvoice): CashEvent[] {
     }
   }
   for (const p of i.payments) {
-    if (p.source === "credit") continue;
+    // A credit memo applied, or the customer's credit spent: no money moved then (the credit's cash was counted when it came in).
+    if (p.source === "credit" || p.source === "credit_balance") continue;
     if (factoringOk && owns(new Date(p.at))) continue;
     out.push({ ...base, source: "customer", at: p.at, cents: p.cents });
   }
+  for (const k of i.credits ?? []) if (k.cents !== 0) out.push({ ...base, source: "customer", at: k.at, cents: k.cents });
   return out;
 }
 

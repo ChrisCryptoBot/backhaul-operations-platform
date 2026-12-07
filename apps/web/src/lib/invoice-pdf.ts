@@ -34,6 +34,8 @@ export type InvoicePdfData = {
   due: string | null;
   termsLabel: string;
   status: string;
+  /** Why a void invoice was taken back: printed on its VOID stamp (Invoices review 1.6). */
+  voidReason?: string | null;
   issuer: { name: string; address: string | null; mc: string | null; dot: string | null; phone: string | null; email: string | null; remitTo: string | null; paymentNote: string | null };
   billTo: { name: string | null; mc: string | null; email: string | null; phone: string | null };
   loads: InvoicePdfLoad[];
@@ -92,7 +94,9 @@ export function wrap(text: string, font: PDFFont, size: number, width: number): 
 export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const docNoun = d.kind === "credit_memo" ? "Credit memo" : d.supplementOf ? "Supplemental invoice" : "Invoice";
-  const docHeading = d.kind === "credit_memo" ? "CREDIT MEMO" : d.supplementOf ? "SUPPLEMENTAL INVOICE" : "INVOICE";
+  // A void invoice must never read as payable (Invoices review 1.6): its heading says VOID, a stamp gives the reason, and it carries no due date and no remit-to.
+  const isVoid = d.status === "Void";
+  const docHeading = `${isVoid ? "VOID " : ""}${d.kind === "credit_memo" ? "CREDIT MEMO" : d.supplementOf ? "SUPPLEMENTAL INVOICE" : "INVOICE"}`;
   doc.setTitle(pdfSafe(`${docNoun} ${d.number}`));
   doc.setAuthor(pdfSafe(d.issuer.name));
   doc.setCreator("TrueLane Desk");
@@ -126,7 +130,7 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
     ["Number", d.number],
     ["Issued", d.issued],
     ["Terms", d.termsLabel],
-    ...(d.due ? ([["Due", d.due]] as Array<[string, string]>) : []),
+    ...(d.due && !isVoid ? ([["Due", d.due]] as Array<[string, string]>) : []),
     ...(d.creditOf ? ([["Credits invoice", d.creditOf]] as Array<[string, string]>) : []),
     ...(d.supplementOf ? ([["Supplemental to", d.supplementOf]] as Array<[string, string]>) : [])
   ];
@@ -156,8 +160,23 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
   }
   y -= 6;
 
-  // Notice of assignment (rule C): only when the invoice has gone to a factor.
-  if (d.factoring) {
+  // The VOID stamp: what this copy is, and why, before anything that could be read as a request to pay.
+  if (isVoid) {
+    const said = `VOID. This ${docNoun.toLowerCase()} was taken back and is not payable. Do not pay it.${d.voidReason ? ` Reason: ${d.voidReason}` : ""}`;
+    const lines = wrap(pdfSafe(said), bold, 10, PAGE_W - 2 * M - 16);
+    const h = lines.length * 13 + 12;
+    ensure(h + 10);
+    page.drawRectangle({ x: M, y: y - h + 10, width: PAGE_W - 2 * M, height: h, borderColor: INK, borderWidth: 2 });
+    y -= 4;
+    for (const l of lines) {
+      text(l, M + 8, 10, bold);
+      y -= 13;
+    }
+    y -= 10;
+  }
+
+  // Notice of assignment (rule C): only when the invoice has gone to a factor, and never on a void copy.
+  if (d.factoring && !isVoid) {
     const noa = pdfSafe(noticeOfAssignment(d.factoring, d.number));
     const lines = wrap(noa, font, 9, PAGE_W - 2 * M - 16);
     const h = lines.length * 12 + 12;
@@ -235,7 +254,7 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
 
   // Remit to: the factor's when factored (rule C), else the carrier's own.
   const remit = d.factoring ? d.factoring.remitTo ?? `${d.factoring.factor} (address from the factor)` : d.issuer.remitTo;
-  if (remit || d.issuer.paymentNote) {
+  if (!isVoid && (remit || d.issuer.paymentNote)) {
     ensure(40);
     text("REMIT TO", M, 8, bold, DIM);
     y -= 13;

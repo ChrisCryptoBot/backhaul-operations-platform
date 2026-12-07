@@ -15,7 +15,7 @@ export const CAPABILITIES = [
   "roster", // who works when and from where: shifts and time off, driver codes, each driver's home terminal
   "documents", // view and upload rate confirmations and proof of delivery
   "documents_remove", // remove kept documents on a load
-  "figures", // a trip's costs, miles, waits and seals
+  "figures", // a trip's costs, miles, waits and seals; and invoice money: the Invoices screens, what customers owe (Invoices Q-1A)
   "billing_details", // the customer, PO, bill-to contact and revenue note on a load
   "bill", // invoice, record payments, chase, factoring steps, driver statements
   "payout", // send statements to payroll, mark a statement paid

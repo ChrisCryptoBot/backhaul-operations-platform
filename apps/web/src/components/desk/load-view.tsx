@@ -5,6 +5,7 @@ import { dueAt as dueAtOf } from "@/lib/overdue";
 import React from "react";
 import { getLoadDetail } from "@/server/tl/queries";
 import { getAlerts } from "@/server/tl/alerts";
+import { alertsFor } from "@/lib/alerts";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { checkAccess } from "@/server/tl/access";
 import { canAny, type Capability } from "@/lib/roles";
@@ -38,8 +39,8 @@ import { moneyState } from "@/lib/money-state";
 import { daysPastDue } from "@/lib/overdue";
 import { canInvoiceStatus, invoiceBasis, invoiceReadiness, owedOf, termsLabel } from "@/lib/invoicing";
 import { toEditValues } from "@/lib/load-edit";
-import { customerTermsMap } from "@/server/tl/customers";
-import { alreadyBilledFor, primaryInvoiceOfLoad, suggestedInvoiceNumber, supplementalsByLoad } from "@/server/tl/invoicing";
+import { customerTermsMap, termsIn } from "@/server/tl/customers";
+import { alreadyBilledFor, pairedExcessOf, podRequiredFor, primaryInvoiceOfLoad, suggestedInvoiceNumber, supplementalsByLoad } from "@/server/tl/invoicing";
 import { DeleteLoadButton } from "./delete-load";
 import { deriveTimeline } from "@/lib/desk-timeline";
 import { CAN_CANCEL, CAN_RESCHEDULE, CAN_TONU, reasonLabel } from "@/lib/disruptions";
@@ -99,6 +100,8 @@ export async function LoadView({ id }: { id: string }) {
   const access = await checkAccess("read");
   const me = access.ok ? access.identity : null;
   const may = (...caps: Capability[]) => !!me && canAny(me.role, me.grants, caps);
+  // Invoice money (what was billed, what is owed, the invoice itself) is for someone with figures: a viewer or a driver manager reads the load without it (Chris, Invoices Q-1A).
+  const seesAr = may("figures");
   // Driver pay is left out on the server for someone who may not see it (not hidden in the page: it is not in what the page is sent).
   const seesPay = may("billing_details");
   const detail = await getLoadDetail(id, undefined, undefined, { seesPay });
@@ -144,7 +147,7 @@ export async function LoadView({ id }: { id: string }) {
         }
       : null;
   const a = load.assignment;
-  const alerts = byLoad.get(id) ?? [];
+  const alerts = alertsFor(byLoad.get(id) ?? [], seesAr);
 
   const canAssign = (load.status === "draft" || load.status === "accepted") && (!a || a.status === "draft" || a.status === "declined");
   const canUnassign = !!a && ["draft", "accepted"].includes(load.status) && ["draft", "dispatched", "accepted", "declined"].includes(a.status);
@@ -209,13 +212,13 @@ export async function LoadView({ id }: { id: string }) {
   const actualTotal = num(load.pickupDeadheadMiles) + num(load.loadedMiles) + (load.isBackhaul ? 0 : num(load.returnDeadheadMiles));
   const milesVariance = load.quotedLoadedMiles != null && quotedTotal > 0 && actualTotal > 0 && Math.round(quotedTotal) !== Math.round(actualTotal) ? { quoted: Math.round(quotedTotal), actual: Math.round(actualTotal), pct: (actualTotal - quotedTotal) / quotedTotal, over: Math.abs(actualTotal - quotedTotal) / quotedTotal > 0.08 } : null;
   const suggestedNumber = load.paymentStatus ? "" : await suggestedInvoiceNumber(load);
-  const readiness = invoiceReadiness({ ...load, quotedRevenue: basis.rate, paidLinehaul: numOrNull(load.actualRevenue), podStopsMissing: (await podStopsMissing([load.id])).get(load.id) ?? null, alreadyBilled: load.paymentStatus ? null : ((await alreadyBilledFor([load])).get(load.id) ?? null) });
+  const readiness = invoiceReadiness({ ...load, quotedRevenue: basis.rate, paidLinehaul: numOrNull(load.actualRevenue), podStopsMissing: (await podStopsMissing([load.id])).get(load.id) ?? null, alreadyBilled: load.paymentStatus ? null : ((await alreadyBilledFor([load])).get(load.id) ?? null), podRequired: load.paymentStatus ? false : await podRequiredFor() });
   const invoiceContext = {
     rate: basis.rate,
     surcharge: basis.surcharge,
     detention: basis.tonu ? 0 : dt.billable,
     rateLabel: basis.label,
-    defaultTerms: load.payTermsDays ?? (await customerTermsMap()).get((load.brokerName ?? "").trim().toLowerCase()) ?? thresholds.defaultPayTermsDays,
+    defaultTerms: load.payTermsDays ?? termsIn(await customerTermsMap(), load) ?? thresholds.defaultPayTermsDays,
     billedExtras: parseBilledExtras(load.billedExtras)
   };
   const billed = billedOf({ invoicedAmount: numOrNull(load.invoicedAmount), status: load.status, quotedRevenue: num(load.quotedRevenue), fuelSurcharge: numOrNull(load.fuelSurcharge), tonuRevenue: numOrNull(load.tonuRevenue) });
@@ -1029,7 +1032,7 @@ export async function LoadView({ id }: { id: string }) {
           {canInvoiceStatus(load.status, load.tonuRevenue != null ? num(load.tonuRevenue) : null) && !load.paymentStatus ? (
             <InvoiceDialog loadId={load.id} loadNumber={load.loadNumber ?? "This load"} defaults={{ number: suggestedNumber }} context={invoiceContext} blockers={readiness.blockers} cautions={readiness.cautions} />
           ) : null}
-          {load.paymentStatus ? (
+          {load.paymentStatus && seesAr ? (
             <Link href={`/invoices/${load.id}`} className="tl-btn">
               View invoice
             </Link>
@@ -1063,6 +1066,8 @@ export async function LoadView({ id }: { id: string }) {
   const undoDelivery = load.status === "completed" && !load.paymentStatus && !anySettled && !!a;
   const undoInvoice = load.paymentStatus === "invoiced" && (load.factoringStatus === "none" || load.factoringStatus === "rejected") && !(paidAmount != null && paidAmount > 0);
   const undoPaid = load.paymentStatus === "paid" || (load.paymentStatus === "invoiced" && paidAmount != null && paidAmount > 0);
+  // The supplemental billed from the latest payment's extra is voided with it: the confirm names it (Invoices review 1.2).
+  const pairedExcess = undoPaid && primaryInv && may("admin") ? await pairedExcessOf(primaryInv.id) : null;
   const correctionsSec =
     undoPickup || undoCancel || undoDelivery || undoInvoice || undoPaid ? (
       <div className="lv-more">
@@ -1089,13 +1094,14 @@ export async function LoadView({ id }: { id: string }) {
         {gate(
           <>
           {undoInvoice ? (
-            <ConfirmForm action={voidInvoiceAction} fields={{ loadId: load.id }} label="Take the invoice back" title={`Take back ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Invoice" confirmLabel="Take it back" destructive askReason>
+            <ConfirmForm action={voidInvoiceAction} fields={{ loadId: load.id }} label="Take the invoice back" title={`Take back ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Invoice" confirmLabel="Take it back" destructive askReason draftKey={`invoice-take-back:${load.id}`}>
               <p className="tl-note">For an invoice made for the wrong amount or the wrong customer.</p>
             </ConfirmForm>
           ) : null}
           {undoPaid ? (
-            <ConfirmForm action={undoPaidAction} fields={{ loadId: load.id }} label="Undo payment" title={`Take back the latest payment on ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Payment" confirmLabel="Take it back" destructive askReason>
+            <ConfirmForm action={undoPaidAction} fields={{ loadId: load.id }} label="Undo payment" title={`Take back the latest payment on ${load.invoiceNumber ?? "this invoice"}?`} eyebrow="Payment" confirmLabel="Take it back" destructive askReason draftKey={`invoice-undo-paid:${load.id}`}>
               <p className="tl-note">For a payment entered against the wrong invoice.</p>
+              {pairedExcess ? <p className="tl-note">{pairedExcess}, billed from that payment&apos;s extra, is voided with it.</p> : null}
             </ConfirmForm>
           ) : null}
           </>,
@@ -1138,10 +1144,10 @@ export async function LoadView({ id }: { id: string }) {
     ? null
     : load.paymentStatus === "paid"
       ? suppOpen > 0
-        ? `Paid on ${load.invoiceNumber ?? "original invoice"}. Waiting on ${usd(suppOpen, 2)} supplemental from ${load.brokerName ?? "the customer"}.`
+        ? `Paid on ${load.invoiceNumber ?? "original invoice"}. Waiting on ${seesAr ? `${usd(suppOpen, 2)} ` : "a "}supplemental from ${load.brokerName ?? "the customer"}.`
         : "Paid. Nothing left to do on this load."
       : load.paymentStatus === "invoiced"
-        ? `Invoiced${load.invoiceNumber ? ` ${load.invoiceNumber}` : ""}. Waiting on ${usd(owing, 2)} from ${load.brokerName ?? "the customer"}.`
+        ? `Invoiced${load.invoiceNumber ? ` ${load.invoiceNumber}` : ""}. Waiting on ${seesAr ? usd(owing, 2) : "payment"} from ${load.brokerName ?? "the customer"}.`
         : delivered
           ? readiness.blockers.length > 0
             ? `Delivered. Before it can be invoiced: ${readiness.blockers[0]}`
@@ -1542,7 +1548,7 @@ export async function LoadView({ id }: { id: string }) {
           />
         </div>
       </section>
-      {gate(invoiceSec, "bill")}
+      {seesAr ? gate(invoiceSec, "bill") : null}
     </>
   );
   // More: the record of the load and what is reached for now and then.

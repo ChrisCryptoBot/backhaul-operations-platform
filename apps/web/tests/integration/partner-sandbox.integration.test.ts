@@ -158,6 +158,9 @@ describe.skipIf(!run)("the partner pipeline on the sandbox simulator", () => {
     const sent = await factorInvoice(loadId, { sendAnyway: true }, new Date(), W);
     expect(sent).toEqual({ ok: true, referenceId: "TP-SBX-SBX-INV-1", status: "submitted" });
     expect((await prisma.load.findUniqueOrThrow({ where: { id: loadId } })).factoringStatus).toBe("submitted");
+    // Sent to the factor counts as sent to the customer (Invoices review 2.2), when the load has an invoice record.
+    const record = await prisma.invoice.findFirst({ where: { workspaceId: W, loads: { some: { loadId } } }, select: { sentVia: true } });
+    if (record) expect(record.sentVia).toBe("factor");
 
     // The factor's funding confirmation, in the factor's shape and signed, delivered to the real route at the factoring address.
     const post = (raw: string, signature: string | null, kind: string = "factoring") =>

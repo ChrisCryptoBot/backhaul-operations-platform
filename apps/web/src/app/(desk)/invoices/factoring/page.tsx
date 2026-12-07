@@ -7,7 +7,7 @@ import { dayYear, usd } from "@/lib/desk-format";
 import { can } from "@/lib/roles";
 import { factoringLabel } from "@/server/partners/factoring";
 import { factoringReconciliation, RECON_CAP } from "@/server/partners/factoring-reconciliation";
-import { checkAccess } from "@/server/tl/access";
+import { checkAccess, requirePage } from "@/server/tl/access";
 import { currentTerminal } from "@/server/tl/terminal";
 
 export const metadata = { title: "Factoring · TrueLane" };
@@ -19,6 +19,8 @@ export const dynamic = "force-dynamic";
  */
 export default async function FactoringPage() {
   const terminal = await currentTerminal();
+  // What factors advanced and customers paid is invoice money: for someone with figures (Chris, Invoices Q-1A).
+  await requirePage("figures");
   const access = await checkAccess("read");
   const me = access.ok ? access.identity : null;
   const canBill = !!me && can(me.role, me.grants, "bill");
@@ -66,11 +68,14 @@ export default async function FactoringPage() {
                 <tr key={r.invoiceId}>
                   <td>
                     {r.loadId ? <Link href={`/invoices/${r.loadId}`}>{r.number}</Link> : r.number}
-                    <span className="sub">{r.customer ?? "No customer"}</span>
+                    <span className="sub one" title={r.customer ?? undefined}>
+                      {r.customer ?? "No customer"}
+                    </span>
                   </td>
                   <td>
                     <span className={`tl-chip ${r.factoring === "rejected" ? "bad" : r.factoring === "funded" || r.factoring === "paid" ? "ok" : "info"}`}>{r.chargeback != null ? "Charged back" : factoringLabel(r.factoring)}</span>
-                    <span className="sub">
+                    {/* One line, so a long reference or customer never wraps the row taller (the whole of it is in the title). */}
+                    <span className="sub one" title={[r.reference ? `Ref ${r.reference}` : "", r.updatedAt ? dayYear(r.updatedAt) : ""].filter(Boolean).join(" · ") || undefined}>
                       {r.reference ? `Ref ${r.reference}` : ""}
                       {r.updatedAt ? `${r.reference ? " · " : ""}${dayYear(r.updatedAt)}` : ""}
                     </span>

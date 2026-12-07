@@ -34,7 +34,7 @@ export default async function KpiPage({ searchParams }: { searchParams?: Record<
   const params = parseKpiParams(searchParams);
   // Everything on this page is for the terminals in view (the header's scope, inside what the person may see).
   const scope = termList(await currentTerminal());
-  const [k, fuelAccess, billAccess] = await Promise.all([getDeskKpi({ period: params.period, compare: params.compare, filters: params.filters, terminals: scope }), checkAccess("quote", "figures"), checkAccess("bill")]);
+  const [k, fuelAccess, billAccess, arAccess] = await Promise.all([getDeskKpi({ period: params.period, compare: params.compare, filters: params.filters, terminals: scope }), checkAccess("quote", "figures"), checkAccess("bill"), checkAccess("figures")]);
   // The headline from the Leak Ledger, for the billing office only, and only on the unfiltered dashboard.
   // The carrier's own imported weekly history belongs to no terminal, so it is shown to people who can see every terminal, on the unfiltered dashboard.
   const history = !hasFilters(params.filters) && (await currentAllowed()) == null ? await getImportedHistory() : null;
@@ -148,12 +148,15 @@ export default async function KpiPage({ searchParams }: { searchParams?: Record<
             <Link href="/loads">Open loads below your cost</Link>
             <span className="v">{k.verdictMix.reject}</span>
           </li>
+          {/* What customers still owe is for someone with figures (Chris, Invoices Q-1A). */}
+          {arAccess.ok ? (
           <li>
             <Link href="/invoices">Still out</Link>
             <span className={`v${k.aging.overdueCount > 0 ? " bad" : ""}`}>
               {k.aging.count === 0 ? "nothing" : `${usd(k.aging.totalOutstanding)} · ${k.aging.overdueCount > 0 ? `${k.aging.overdueCount} overdue${k.aging.oldestDaysOverdue != null ? `, oldest ${k.aging.oldestDaysOverdue} days` : ""}` : "none overdue"}`}
             </span>
           </li>
+          ) : null}
         </ul>
         <p className="tl-note t-after">
           The scorecards for <Link href="/lanes">each lane</Link> and <Link href="/customers">each customer</Link> are on their own pages.

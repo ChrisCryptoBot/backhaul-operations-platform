@@ -24,6 +24,8 @@ export type NewInvoice = {
   issuedAt: Date;
   termsDays: number;
   billTo: { name: string | null; mc: string | null; email: string | null; phone: string | null };
+  /** The customer record it bills (Invoices review 3.1): the lead load's link. */
+  customerId?: string | null;
   /** In billing order. A line with no load is an invoice-level line (rule A): it stays on the invoice and never enters a load's projection. */
   lines: Array<{ loadId: string | null; label: string; amount: number }>;
   loadIds: string[];
@@ -43,6 +45,7 @@ export async function createInvoiceRecord(tx: Tx, i: NewInvoice): Promise<string
       billToMc: i.billTo.mc,
       billToEmail: i.billTo.email,
       billToPhone: i.billTo.phone,
+      customerId: i.customerId ?? null,
       lines: { create: i.lines.map((l, n) => ({ loadId: l.loadId, kind: lineKindOf(l.label), label: l.label, amount: cents(l.amount), sort: n + 1 })) },
       loads: { create: i.loadIds.map((loadId) => ({ loadId })) }
     },
@@ -62,12 +65,12 @@ export type PaymentIn = {
   reference?: string | null;
   payer?: string | null;
   note?: string | null;
-  source?: "desk" | "factor" | "accounting" | "import" | "credit";
+  source?: "desk" | "factor" | "accounting" | "import" | "credit" | "credit_balance";
   externalId?: string | null;
 };
 
 /** Record money received and bring the invoice's total received up to date. Closing is the caller's choice (closeInvoiceRecord). */
-export async function addInvoicePayment(tx: Tx, p: PaymentIn): Promise<void> {
+export async function addInvoicePayment(tx: Tx, p: PaymentIn): Promise<{ id: string }> {
   const row = await tx.invoicePayment.create({
     data: {
       workspaceId: p.workspaceId,
@@ -85,6 +88,7 @@ export async function addInvoicePayment(tx: Tx, p: PaymentIn): Promise<void> {
   await refreshPaidTotal(tx, p.invoiceId);
   // Every payment, from any path (the desk, a factor's status file, QuickBooks, a credit memo), passes here: payment.applied is queued with it.
   await emitPayment(tx, p.workspaceId, row, "applied");
+  return { id: row.id };
 }
 
 /** Close an invoice as paid, with what was written off when it closed short and why. */
@@ -160,7 +164,7 @@ export async function setInvoiceFactoring(tx: Tx, invoiceId: string, f: { status
 
 /**
  * Make the record for every load in a workspace that carries invoice fields but is on no invoice that is not void: loads written in bulk by the importer and the demo seeds,
- * which do not go through invoiceLoad. Idempotent (a load that already has its record is skipped; ids are derived from the load and its invoice number). Returns how many it made.
+ * which do not go through invoiceLoad. Each counts as sent on its invoice date (via other): it went out before the desk saw it. Idempotent (a load that already has its record is skipped; ids are derived from the load and its invoice number). Returns how many it made.
  */
 export async function ensureInvoiceRecords(db: Tx | Prisma.DefaultPrismaClient, workspaceId: string): Promise<number> {
   const rows = await db.$queryRaw<Array<{ made: number }>>`
@@ -168,13 +172,16 @@ export async function ensureInvoiceRecords(db: Tx | Prisma.DefaultPrismaClient, 
       SELECT l.* FROM "loads" l
       WHERE l."workspace_id" = ${workspaceId} AND l."invoice_number" IS NOT NULL AND l."invoiced_at" IS NOT NULL AND l."payment_status" IN ('invoiced', 'paid')
         AND NOT EXISTS (SELECT 1 FROM "invoice_loads" il JOIN "invoices" i ON i."id" = il."invoice_id" WHERE il."load_id" = l."id" AND i."status" <> 'void')
-        AND NOT EXISTS (SELECT 1 FROM "invoices" i WHERE i."workspace_id" = l."workspace_id" AND i."number" = l."invoice_number")
+        -- A number on a void invoice is free again (Invoices review 2.5: the unique index covers only invoices that are not void), so an import may use it.
+        AND NOT EXISTS (SELECT 1 FROM "invoices" i WHERE i."workspace_id" = l."workspace_id" AND i."number" = l."invoice_number" AND i."status" <> 'void')
     ), inv AS (
-      INSERT INTO "invoices" ("id", "workspace_id", "number", "kind", "status", "bill_to_name", "bill_to_mc", "bill_to_email", "bill_to_phone", "issued_at", "terms_days", "total", "paid_total", "paid_at", "write_off_amount", "write_off_reason", "factoring_status", "factoring_reference_id", "factoring_updated_at", "created_at", "updated_at")
+      INSERT INTO "invoices" ("id", "workspace_id", "number", "kind", "status", "bill_to_name", "bill_to_mc", "bill_to_email", "bill_to_phone", "issued_at", "terms_days", "total", "paid_total", "paid_at", "write_off_amount", "write_off_reason", "factoring_status", "factoring_reference_id", "factoring_updated_at", "sent_at", "sent_via", "customer_id", "created_at", "updated_at")
       SELECT 'ini_' || t."id", t."workspace_id", t."invoice_number", 'invoice', CASE WHEN t."payment_status" = 'paid' THEN 'paid' ELSE 'open' END,
         t."broker_name", t."broker_mc_number", t."broker_email", t."broker_phone", t."invoiced_at", COALESCE(t."pay_terms_days", 0),
         ROUND(COALESCE(t."invoiced_amount", CASE WHEN t."status" = 'tonu' THEN COALESCE(t."tonu_revenue", 0) ELSE t."quoted_revenue" + COALESCE(t."fuel_surcharge", 0) END), 2),
-        ROUND(COALESCE(t."paid_amount", 0), 2), t."paid_at", t."write_off_amount", t."write_off_reason", t."factoring_status", t."factoring_reference_id", t."factoring_updated_at", t."invoiced_at", CURRENT_TIMESTAMP
+        ROUND(COALESCE(t."paid_amount", 0), 2), t."paid_at", t."write_off_amount", t."write_off_reason", t."factoring_status", t."factoring_reference_id", t."factoring_updated_at",
+        -- Imported or seeded invoices are history that already went to the customer (Chris, 2026-12-06: "Count them as sent"): sent on their invoice date, via other.
+        t."invoiced_at", 'other', t."customer_id", t."invoiced_at", CURRENT_TIMESTAMP
       FROM todo t
       ON CONFLICT DO NOTHING
       RETURNING "id", "total", "paid_total", "paid_at", "issued_at", "workspace_id"
@@ -194,6 +201,46 @@ export async function ensureInvoiceRecords(db: Tx | Prisma.DefaultPrismaClient, 
     )
     SELECT (SELECT count(*) FROM inv)::int AS made, ((SELECT count(*) FROM links) + (SELECT count(*) FROM lines) + (SELECT count(*) FROM pays))::int AS rest`;
   return rows[0]?.made ?? 0;
+}
+
+/**
+ * Fill invoices.customer_id for invoices made before an invoice named its customer (Invoices review 3.1; scripts/link-invoices-to-customers.ts): a primary invoice takes its lead load's
+ * link (the load on its first line, else its first load), then a supplemental and a credit memo take their parent's. Unlinked loads leave the invoice unlinked. Returns how many it links;
+ * a dry run (`apply` false) does the same in a transaction it rolls back.
+ */
+export async function linkInvoicesToCustomers(db: Prisma.DefaultPrismaClient, workspaceId: string, opts: { apply: boolean }): Promise<number> {
+  class DryRun extends Error {
+    constructor(readonly n: number) {
+      super("dry run");
+    }
+  }
+  try {
+    return await db.$transaction(async (tx) => {
+      const primaries = await tx.$executeRaw`
+        WITH lead AS (
+          SELECT i."id", COALESCE(
+            (SELECT ln."load_id" FROM "invoice_lines" ln WHERE ln."invoice_id" = i."id" AND ln."load_id" IS NOT NULL ORDER BY ln."sort" ASC, ln."id" ASC LIMIT 1),
+            (SELECT il."load_id" FROM "invoice_loads" il WHERE il."invoice_id" = i."id" ORDER BY il."load_id" ASC LIMIT 1)) AS load_id
+          FROM "invoices" i
+          WHERE i."workspace_id" = ${workspaceId} AND i."kind" = 'invoice' AND i."supplement_of_id" IS NULL AND i."customer_id" IS NULL
+        )
+        UPDATE "invoices" i SET "customer_id" = l."customer_id" FROM lead JOIN "loads" l ON l."id" = lead.load_id
+        WHERE i."id" = lead."id" AND l."customer_id" IS NOT NULL`;
+      // Supplementals first: a credit memo may credit a supplemental.
+      const supplementals = await tx.$executeRaw`
+        UPDATE "invoices" c SET "customer_id" = p."customer_id" FROM "invoices" p
+        WHERE c."workspace_id" = ${workspaceId} AND c."customer_id" IS NULL AND c."supplement_of_id" = p."id" AND p."customer_id" IS NOT NULL`;
+      const memos = await tx.$executeRaw`
+        UPDATE "invoices" c SET "customer_id" = p."customer_id" FROM "invoices" p
+        WHERE c."workspace_id" = ${workspaceId} AND c."customer_id" IS NULL AND c."credit_of_id" = p."id" AND p."customer_id" IS NOT NULL`;
+      const n = primaries + supplementals + memos;
+      if (!opts.apply) throw new DryRun(n);
+      return n;
+    });
+  } catch (e) {
+    if (e instanceof DryRun) return e.n;
+    throw e;
+  }
 }
 
 async function refreshPaidTotal(tx: Tx, invoiceId: string): Promise<void> {

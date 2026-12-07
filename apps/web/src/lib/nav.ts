@@ -51,7 +51,8 @@ export const NAV: Array<{ label: string; items: NavItem[] }> = [
   {
     label: "Money",
     items: [
-      { href: "/invoices", label: "Invoices", code: "IV", pill: "invoices" },
+      // Invoice money is for the roles with figures (Chris, Invoices Q-1A): a viewer or a driver manager has no Invoices.
+      { href: "/invoices", label: "Invoices", code: "IV", pill: "invoices", roles: ["admin", "dispatcher", "accounting"] },
       { href: "/settlements", label: "Settlements", code: "ST", billing: true },
       { href: "/payroll", label: "Payroll", code: "PY", billing: true },
       { href: "/fuel", label: "Fuel", code: "FU", roles: ["admin", "dispatcher", "accounting"] },

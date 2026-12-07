@@ -1043,6 +1043,7 @@ mod(
     plans=[
         "module-under-review-invoices-swirling-balloon-of-21bdc5d2-99ff-422a-b4c7-501e012e7c97.md",
         "i-want-to-focus-federated-plum.md",
+        "hazy-skipping-quilt-of-b0f54c84-8e8d-40ec-97cf-ea6603da1146.md",
     ],
     docs=["INVOICES_MODULE_STATUS.md", "MONEY_PLAN.md", "DESIGN_BRIEF.md"],
     handoff=["Money.dc.html"],
