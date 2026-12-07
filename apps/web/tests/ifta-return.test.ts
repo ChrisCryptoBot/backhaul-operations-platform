@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { IFTA_ROUNDING, iftaReturnMath, roundGallons, roundMoney, roundMpg, type ReturnFuel, type ReturnMiles, type ReturnRate } from "@/lib/ifta-return";
+import { Prisma } from "@prisma/client";
+import { canadaBlockerText, IFTA_ROUNDING, iftaReturnMath, isOnReturn, isZeroReturn, pieceCounted, pieceWhy, receiptWhy, roundGallons, roundMoney, roundMpg, type ReturnFuel, type ReturnMiles, type ReturnRate } from "@/lib/ifta-return";
 
 /**
  * Wave 5 step 6: a quarter's return worked by hand, then by the code.
@@ -10,7 +11,7 @@ import { IFTA_ROUNDING, iftaReturnMath, roundGallons, roundMoney, roundMpg, type
  * Settled road diesel:
  *   T1 TX 300.4 tax paid · T2 IN 250 tax paid · T2 KY 50.5 tax paid · T3 TX 101 BULK (no tax paid) · T3 MO 20 tax paid (no miles in MO)
  *   All of it into the tanks: 721.9 gallons.  Fleet MPG = 4500 / 721.9 = 6.23355... → 6.23
- * Not counted: reefer 40 (TX), DEF 10 (TX), pending road diesel 80 (TX), declined road diesel 60 (OK), Canadian fill 30 (ON, counted aside).
+ * Not counted: reefer 40 (TX), DEF 10 (TX), pending road diesel 80 (TX), declined road diesel 60 (OK), Canadian fill 30 (ON: Canada is held, so it is the canada_activity blocker).
  *
  *   state  miles  taxable = miles/6.23   paid   net    rate    tax                 surcharge
  *   AR      400   64.205 → 64              0     64   .2850    18.24                0
@@ -67,7 +68,9 @@ describe("the IFTA return, worked by hand", () => {
       ["TX", "2300.0", "369", "300", "69", "0.2000", "0.0000", "13.80", "0.00", "13.80"]
     ]);
     expect(r).toMatchObject({ tax: "-36.08", surcharge: "14.69", total: "-21.39" });
-    expect(r.blockers).toEqual([]);
+    // The one thing between this and a filed return: the Canadian fill (Canada is held, IFTA review B3).
+    expect(r.blockers).toEqual([{ code: "canada_activity", count: 1, items: ["ON"], text: "0.0 mi and 30.0 gal in Canada: the desk does not work out Canadian fuel tax; file this quarter outside the desk." }]);
+    expect(r.canada).toEqual({ miles: "0.0", gallons: "30.000", jurisdictions: ["ON"] });
     // Reefer, DEF and the Canadian fill are settled but not counted; pending and declined are not settled.
     expect(r.notes).toEqual({ canadaGallons: "30.000", notFuel: 2, notSettled: 2 });
   });
@@ -98,6 +101,7 @@ describe("the IFTA return, worked by hand", () => {
       ["fuel_no_state", 1, ["n1"]],
       ["fuel_no_truck", 1, ["n2"]],
       ["fuel_unknown_product", 1, ["n3"]],
+      ["canada_activity", 1, ["ON"]],
       ["sample_rates", 1, ["OK"]]
     ]);
     // A missing rate leaves that line and the totals blank, never a guessed number.
@@ -124,7 +128,90 @@ describe("the IFTA return, worked by hand", () => {
       ["MO", "0", "-20"],
       ["TX", "0", "-300"]
     ]);
-    expect(r.blockers.map((b) => b.code)).toEqual(["no_miles"]);
+    expect(r.blockers.map((b) => b.code)).toEqual(["no_miles", "canada_activity"]);
+  });
+
+  test("non-members (AK, HI, DC) count in total miles and MPG, get no line, no rate and no credit; territory fuel stays Canadian (IFTA review B2)", () => {
+    // TX 1200 + DC 12 + HI 3 = 1215 mi. Fuel into the tanks: TX 150 + DC 20 = 170 gal (YT 10 is Canadian, aside). MPG 1215 / 170 = 7.147 → 7.15.
+    // TX: 1200 / 7.15 = 167.83 → 168 taxable, 150 paid, net 18 × .2000 = 3.60. DC's 20 tax-paid gallons earn no credit and ask for no rate.
+    const r = iftaReturnMath({
+      miles: [
+        { vehicleId: "T9", jurisdiction: "TX", miles: "1200.0" },
+        { vehicleId: "T9", jurisdiction: "DC", miles: "12.0" },
+        { vehicleId: "T9", jurisdiction: "HI", miles: "3.0" }
+      ],
+      fuel: [f("d1", "T9", "TX", "150"), f("d2", "T9", "DC", "20"), f("d3", "T9", "YT", "10")],
+      rates: [rate("TX", "0.2000")],
+      trucks: [{ vehicleId: "T9", name: "Unit 9", method: "routed", source: "promiles" }],
+      openFlags: noFlags
+    });
+    expect(r).toMatchObject({ miles: "1215.0", gallons: "170.000", taxPaidGallons: "150.000", mpg: "7.15", tax: "3.60", surcharge: "0.00", total: "3.60" });
+    // The Yukon fill is Canada's: held, so it blocks (its miles would have been non-IFTA miles, not Canada's).
+    expect(r.blockers.map((b) => [b.code, b.items])).toEqual([["canada_activity", ["YT"]]]);
+    expect(r.lines.map((l) => [l.jurisdiction, l.miles, l.taxableGallons, l.taxPaidGallons, l.netGallons, l.tax])).toEqual([["TX", "1200.0", "168", "150", "18", "3.60"]]);
+    expect(r.nonIfta).toEqual({ miles: "15.0", jurisdictions: [{ jurisdiction: "DC", miles: "12.0" }, { jurisdiction: "HI", miles: "3.0" }] });
+    expect(r.notes.canadaGallons).toBe("10.000");
+    expect(r.trucks[0]).toMatchObject({ miles: "1215.0", gallons: "170.000", taxPaidByState: [{ jurisdiction: "TX", gallons: "150.000" }] });
+    expect(r.trucks[0]!.milesByState.map((m) => m.jurisdiction)).toEqual(["DC", "HI", "TX"]);
+    // No IFTA miles at all: nothing outside IFTA either.
+    expect(iftaReturnMath({ miles, fuel, rates, trucks, openFlags: noFlags }).nonIfta).toEqual({ miles: "0.0", jurisdictions: [] });
+  });
+
+  test("Canada is held (IFTA review B3): province miles and Canadian fuel are never on the return, and any of it blocks filing with its own words", () => {
+    // TX 1000, ON 300.5, QC 99.5, YT 40 (a territory: non-IFTA miles, not Canada's). US road diesel 200; Canadian 50 (ON) + 25.25 (NT).
+    const r = iftaReturnMath({
+      miles: [
+        { vehicleId: "T7", jurisdiction: "TX", miles: "1000.0" },
+        { vehicleId: "T7", jurisdiction: "ON", miles: "300.5" },
+        { vehicleId: "T7", jurisdiction: "QC", miles: "99.5" },
+        { vehicleId: "T7", jurisdiction: "YT", miles: "40.0" }
+      ],
+      fuel: [f("c1", "T7", "TX", "200"), f("c2", "T7", "ON", "50"), f("c3", "T7", "NT", "25.25")],
+      rates: [rate("TX", "0.2000")],
+      trucks: [{ vehicleId: "T7", name: "Unit 7", method: "eld", source: "motive" }],
+      openFlags: noFlags
+    });
+    // Miles on the return: TX and the Yukon's non-IFTA miles; MPG from US fuel only: 1040 / 200 = 5.20.
+    expect(r).toMatchObject({ miles: "1040.0", gallons: "200.000", mpg: "5.20" });
+    expect(r.lines.map((l) => l.jurisdiction)).toEqual(["TX"]);
+    expect(r.nonIfta.jurisdictions).toEqual([{ jurisdiction: "YT", miles: "40.0" }]);
+    expect(r.canada).toEqual({ miles: "400.0", gallons: "75.250", jurisdictions: ["NT", "ON", "QC"] });
+    expect(r.blockers).toEqual([{ code: "canada_activity", count: 3, items: ["NT", "ON", "QC"], text: "400.0 mi and 75.3 gal in Canada: the desk does not work out Canadian fuel tax; file this quarter outside the desk." }]);
+    expect(canadaBlockerText(new Prisma.Decimal("12345.67"), new Prisma.Decimal("1500"))).toMatch(/^12,345\.7 mi and 1,500\.0 gal in Canada: /);
+
+    // Territory miles alone do not block: they are non-IFTA miles, counted in MPG (IFTA review B2).
+    const yukonOnly = iftaReturnMath({ miles: [{ vehicleId: "T7", jurisdiction: "TX", miles: "500.0" }, { vehicleId: "T7", jurisdiction: "YT", miles: "40.0" }], fuel: [f("u1", "T7", "TX", "90")], rates: [rate("TX", "0.2000")], trucks: [], openFlags: noFlags });
+    expect(yukonOnly.blockers).toEqual([]);
+    expect(yukonOnly.canada).toEqual({ miles: "0.0", gallons: "0.000", jurisdictions: [] });
+
+    // How a piece and a receipt read on the truck page and in the Audit CSV.
+    expect(["TX", "AK", "YT", "ON"].map((j) => [j, pieceCounted(j), pieceWhy(j)])).toEqual([
+      ["TX", true, "On the return"],
+      ["AK", true, "Non-IFTA miles (MPG only)"],
+      ["YT", true, "Non-IFTA miles (MPG only)"],
+      ["ON", false, "No, Canada (held)"]
+    ]);
+    const on = f("c2", "T7", "ON", "50");
+    expect(isOnReturn(on)).toBe(false);
+    expect(receiptWhy({ ...on, counted: isOnReturn(on) })).toBe("No, bought in Canada");
+    const tx = f("c1", "T7", "TX", "200");
+    expect(receiptWhy({ ...tx, counted: isOnReturn(tx) })).toBe("Yes, credited");
+    // A Canadian reefer fill is still "not IFTA fuel", not "bought in Canada".
+    const reefer = f("c4", "T7", "ON", "20", { product: "reefer_diesel" });
+    expect(receiptWhy({ ...reefer, counted: isOnReturn(reefer) })).toBe("No, reefer diesel");
+  });
+
+  test("a zero return (IFTA review MINOR 2): no miles, no road diesel, no line, and no Canada either", () => {
+    const none = iftaReturnMath({ miles: [], fuel: [f("z1", "T1", "TX", "40", { product: "reefer_diesel" })], rates: [], trucks, openFlags: noFlags });
+    expect(none).toMatchObject({ miles: "0.0", gallons: "0.000", lines: [], blockers: [], tax: "0.00", surcharge: "0.00", total: "0.00" });
+    expect(isZeroReturn(none)).toBe(true);
+    // Canadian activity alone is not a zero return: it is held and blocks.
+    const canadaOnly = iftaReturnMath({ miles: [{ vehicleId: "T1", jurisdiction: "ON", miles: "120.0" }], fuel: [], rates: [], trucks, openFlags: noFlags });
+    expect(canadaOnly.lines).toEqual([]);
+    expect(isZeroReturn(canadaOnly)).toBe(false);
+    expect(canadaOnly.blockers.map((b) => b.code)).toEqual(["canada_activity"]);
+    // Non-IFTA miles alone are miles: not a zero return.
+    expect(isZeroReturn(iftaReturnMath({ miles: [{ vehicleId: "T1", jurisdiction: "AK", miles: "10.0" }], fuel: [], rates: [], trucks, openFlags: noFlags }))).toBe(false);
   });
 
   test("the rounding is one rule: half up, MPG to 2 places, gallons whole, money to the cent", () => {

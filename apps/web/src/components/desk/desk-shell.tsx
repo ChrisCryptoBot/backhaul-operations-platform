@@ -18,7 +18,7 @@ import { useUnderlay } from "./underlay";
 import { perMile, pct, usd } from "@/lib/desk-format";
 import type { ShellData } from "@/server/tl/shell";
 import { type Role } from "@/lib/roles";
-import { NAV, activeItem, railPill } from "@/lib/nav";
+import { NAV, activeItem, railItems, railPill } from "@/lib/nav";
 import { DEMO_USERS } from "@/lib/demo-session";
 
 /** What the demo calls each way of using the desk ("Billing" for the accounting role). */
@@ -137,8 +137,7 @@ export function DeskShell({ children, drawer, data, initialCollapsed, sleepMinut
           <div><span>Empty miles</span><b>{pct(t.emptyShare)}</b></div>
         </div>
         <nav id="t-sections" className="t-rail" aria-label="Sections">
-          {NAV.map((group) => ({ ...group, items: group.items.filter((i) => (!role || !i.roles || i.roles.includes(role as Role)) && (!i.billing || data.account.billing)) }))
-            .filter((group) => group.items.length > 0)
+          {railItems({ role: (role as Role | null) ?? null, billing: data.account.billing, limited: data.scope.limited })
             .map((group) => (
             <React.Fragment key={group.label}>
               <h2>{group.label}</h2>

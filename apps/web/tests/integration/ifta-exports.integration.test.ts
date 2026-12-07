@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { prisma } from "@/lib/db";
 import { parseCsv } from "@/lib/import-csv";
+import { saveIftaId } from "@/server/partners/ifta-id";
 import { commitIftaRates } from "@/server/partners/ifta-rates";
 import { iftaReturn, iftaReturnDetail } from "@/server/partners/ifta-return";
 import { buildExport } from "@/server/tl/exports";
@@ -80,10 +81,12 @@ describe.skipIf(!run)("the IFTA return, its audit and both CSVs agree", () => {
   test("the return CSV is the return: every line, then the totals, MPG and due date", async () => {
     const r = await iftaReturn(Q, NOW, W);
     if (!r.ok) throw new Error(r.error);
-    expect(r).toMatchObject({ dueDate: "2026-10-31", rateState: "final", miles: "2000.0", gallons: "300.500" });
+    expect(r).toMatchObject({ dueDate: "2026-11-02", rateState: "final", miles: "2000.0", gallons: "300.500" });
     const csv = (await buildExport("ifta", { quarter: Q }, NOW))!;
     const [head, ...rows] = lines(csv.csv);
-    expect(head).toEqual(["Quarter", "Jurisdiction", "Name", "Miles", "Taxable gallons", "Tax-paid gallons", "Net gallons", "Rate", "Tax", "Surcharge rate", "Surcharge", "Total", "Fleet MPG", "Due"]);
+    expect(head).toEqual(["Quarter", "Jurisdiction", "Name", "Miles", "Taxable gallons", "Tax-paid gallons", "Net gallons", "Rate", "Tax", "Surcharge rate", "Surcharge", "Total", "Fleet MPG", "Due", "License", "Base jurisdiction"]);
+    // No IFTA license details saved: the two columns are there and blank.
+    expect(rows.every((c) => c[14] === "" && c[15] === "")).toBe(true);
     // Figures are written as numbers: compare them as exact decimals. A credit is a plain negative number, never defused text.
     const eq = (cell: string, v: string | null) => (v == null ? cell === "" : D(cell).equals(v));
     expect(rows).toHaveLength(r.lines.length + 1);
@@ -95,7 +98,7 @@ describe.skipIf(!run)("the IFTA return, its audit and both CSVs agree", () => {
     });
     const all = rows[rows.length - 1]!;
     expect(all.slice(1, 3)).toEqual(["ALL", "All jurisdictions"]);
-    expect([eq(all[3]!, r.miles), eq(all[8]!, r.tax), eq(all[10]!, r.surcharge), eq(all[11]!, r.total), all[13]]).toEqual([true, true, true, true, "2026-10-31"]);
+    expect([eq(all[3]!, r.miles), eq(all[8]!, r.tax), eq(all[10]!, r.surcharge), eq(all[11]!, r.total), all[13]]).toEqual([true, true, true, true, "2026-11-02"]);
     expect(r.lines.some((l) => l.total!.startsWith("-"))).toBe(true); // AR is a credit
   });
 
@@ -130,6 +133,73 @@ describe.skipIf(!run)("the IFTA return, its audit and both CSVs agree", () => {
     const [, ...rows] = lines((await buildExport("ifta-audit", { quarter: Q, truck: truckB }, NOW))!.csv);
     expect(rows.every((c) => c[2] === "Unit 602")).toBe(true);
     expect(rows).toHaveLength(4);
+  });
+
+  test("DC is not in IFTA: its miles go in total miles and a NON-IFTA row, its fill earns no credit, and nothing asks for a DC rate (IFTA review B2)", async () => {
+    await prisma.iftaMileage.create({ data: piece(truckB, "routed", "promiles", "DC", 12, 6) });
+    const dc = await fill(truckB, "DC", 20, "2026-08-06T15:00:00Z");
+    try {
+      const r = await iftaReturn(Q, NOW, W);
+      if (!r.ok) throw new Error(r.error);
+      expect(r).toMatchObject({ miles: "2012.0", gallons: "320.500", taxPaidGallons: "220.500", blockers: [] });
+      expect(r.lines.map((l) => l.jurisdiction)).not.toContain("DC");
+      expect(r.nonIfta).toEqual({ miles: "12.0", jurisdictions: [{ jurisdiction: "DC", miles: "12.0" }] });
+      const [, ...rows] = lines((await buildExport("ifta", { quarter: Q }, NOW))!.csv);
+      const non = rows.find((c) => c[1] === "NON-IFTA")!;
+      expect(non.slice(1, 4)).toEqual(["NON-IFTA", "Non-IFTA miles (DC)", "12"]);
+      expect(rows[rows.length - 1]!.slice(1, 4)).toEqual(["ALL", "All jurisdictions", "2012"]);
+      const d = await iftaReturnDetail(Q, { vehicleId: truckB }, NOW, W);
+      if (!d.ok) throw new Error(d.error);
+      expect(d.trucks.find((t) => t.vehicleId === truckB)).toMatchObject({ miles: "1012.0", taxPaidByState: [{ jurisdiction: "AR", gallons: "100.000" }] });
+    } finally {
+      await prisma.iftaMileage.deleteMany({ where: { workspaceId: W, jurisdiction: "DC" } });
+      await prisma.fuelTransaction.delete({ where: { id: dc.id } });
+    }
+  });
+
+  test("Canada is kept and held (IFTA review B3): an Ontario piece and fill block the return, count nowhere, and the audit CSV says why", async () => {
+    await prisma.iftaMileage.create({ data: piece(truckB, "routed", "promiles", "ON", 150, 7) });
+    const on = await fill(truckB, "ON", 40, "2026-08-07T15:00:00Z");
+    try {
+      const r = await iftaReturn(Q, NOW, W);
+      if (!r.ok) throw new Error(r.error);
+      // The US return is as it was; Canada stands beside it, and blocks.
+      expect(r).toMatchObject({ miles: "2000.0", gallons: "300.500", canada: { miles: "150.0", gallons: "40.000", jurisdictions: ["ON"] } });
+      expect(r.blockers.map((b) => [b.code, b.text])).toEqual([["canada_activity", "150.0 mi and 40.0 gal in Canada: the desk does not work out Canadian fuel tax; file this quarter outside the desk."]]);
+      expect(r.lines.map((l) => l.jurisdiction)).not.toContain("ON");
+      const [head, ...rows] = lines((await buildExport("ifta-audit", { quarter: Q }, NOW))!.csv);
+      expect(head!.slice(21)).toEqual(["Counted", "Why"]);
+      expect(rows.find((c) => c[1] === "miles" && c[5] === "ON")).toMatchObject({ 12: "150", 21: "no", 22: "No, Canada (held)" });
+      expect(rows.find((c) => c[1] === "fuel" && c[13] === on.externalId)).toMatchObject({ 21: "no", 22: "No, bought in Canada" });
+      expect(rows.find((c) => c[1] === "fuel" && c[13] === "rcpt-2")).toMatchObject({ 21: "yes", 22: "Yes, credited" });
+      expect(rows.find((c) => c[1] === "fuel" && c[13] === "rcpt-3")).toMatchObject({ 21: "yes", 22: "Yes, MPG only (bulk)" });
+      // The truck's page keeps the Ontario piece with its detail.
+      const d = await iftaReturnDetail(Q, { vehicleId: truckB }, NOW, W);
+      if (!d.ok) throw new Error(d.error);
+      expect(d.pieces.map((p) => p.jurisdiction)).toContain("ON");
+      expect(d.receipts.find((f) => f.externalId === on.externalId)).toMatchObject({ counted: false });
+    } finally {
+      await prisma.iftaMileage.deleteMany({ where: { workspaceId: W, jurisdiction: "ON" } });
+      await prisma.fuelTransaction.delete({ where: { id: on.id } });
+    }
+  });
+
+  test("the IFTA license and base jurisdiction (IFTA review Q5) print on every row of the return CSV, saved once with an audit entry", async () => {
+    expect(await saveIftaId({ licenseNumber: "tx 4455-01", baseJurisdiction: "tx" }, NOW, W)).toEqual({ ok: true, changed: true });
+    expect(await saveIftaId({ licenseNumber: "TX 4455-01", baseJurisdiction: "TX" }, NOW, W)).toEqual({ ok: true, changed: false });
+    expect(await saveIftaId({ licenseNumber: "TX#1", baseJurisdiction: "AK" }, NOW, W)).toMatchObject({ ok: false, errors: { licenseNumber: expect.any(String), baseJurisdiction: expect.any(String) } });
+    try {
+      const [, ...rows] = lines((await buildExport("ifta", { quarter: Q }, NOW))!.csv);
+      expect(rows.length).toBeGreaterThan(1);
+      expect(rows.every((c) => c[14] === "TX 4455-01" && c[15] === "TX")).toBe(true);
+      const events = await prisma.auditEvent.findMany({ where: { workspaceId: W, action: "ifta_id_changed" } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ entity: "settings", summary: "IFTA license details changed: license number, base jurisdiction", after: { "IFTA license number": "TX 4455-01", "Base jurisdiction": "TX" }, before: { "IFTA license number": null, "Base jurisdiction": null } });
+      // The database holds the same rule for the base.
+      await expect(prisma.workspace.update({ where: { id: W }, data: { iftaBaseJurisdiction: "AK" } })).rejects.toThrow();
+    } finally {
+      expect(await saveIftaId({ licenseNumber: "", baseJurisdiction: "" }, NOW, W)).toEqual({ ok: true, changed: true });
+    }
   });
 
   test("a quarter that is not one gives no file", async () => {

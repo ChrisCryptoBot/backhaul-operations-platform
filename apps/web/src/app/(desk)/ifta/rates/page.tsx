@@ -8,6 +8,8 @@ import { dateTime } from "@/lib/desk-format";
 import { RATE_STATUS_LABEL, recentQuarters } from "@/lib/ifta-rates-csv";
 import { iftaRateQuarters, listIftaRates } from "@/server/partners/ifta-rates";
 import { requirePage } from "@/server/tl/access";
+import { IftaRefused } from "@/components/desk/ifta-refused";
+import { iftaRefused } from "@/server/partners/ifta-access";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
 
@@ -28,6 +30,8 @@ const COLUMNS: Column[] = [
  */
 export default async function IftaRatesPage({ searchParams }: { searchParams?: { quarter?: string } }) {
   await requirePage("bill");
+  // The quarter's rates are the whole fleet's return's (IFTA review M2).
+  if (await iftaRefused()) return <IftaRefused />;
   const tz = await workspaceTimezone(currentWorkspaceId());
   const options = recentQuarters(new Date(), tz);
   const quarter = options.includes(searchParams?.quarter ?? "") ? searchParams!.quarter! : options[0]!;

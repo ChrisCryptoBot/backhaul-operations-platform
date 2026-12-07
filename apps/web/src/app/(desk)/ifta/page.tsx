@@ -8,13 +8,17 @@ import { EmptyState } from "@/components/desk/kit/states";
 import { Card, PageHead, Stat } from "@/components/desk/ui";
 import { dateTime, dayYear } from "@/lib/desk-format";
 import { IftaFileButton, IftaReopenForm } from "@/components/desk/ifta-filing-panel";
-import { daysUntil, RATE_STATE_LABEL, returnDrift, returnMoney, type Blocker, type DriftField } from "@/lib/ifta-return";
+import { IftaMilesImportPanel } from "@/components/desk/ifta-miles-import-panel";
+import { methodLabel } from "@/lib/ifta-mileage";
+import { daysUntil, iftaDueMovedFrom, isZeroReturn, RATE_STATE_LABEL, returnDrift, returnMoney, type Blocker, type DriftField } from "@/lib/ifta-return";
 import { recentQuarters } from "@/lib/ifta-rates-csv";
 import { partnerState, providerName } from "@/server/partners/call";
 import { iftaFiling } from "@/server/partners/ifta-filing";
 import { iftaQuarterMiles } from "@/server/partners/ifta-mileage";
 import { iftaReturn } from "@/server/partners/ifta-return";
 import { requirePage } from "@/server/tl/access";
+import { IftaRefused } from "@/components/desk/ifta-refused";
+import { iftaRefused } from "@/server/partners/ifta-access";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
 
@@ -70,6 +74,8 @@ function fixFor(b: Blocker, quarter: string): { href: string; label: string } {
       return { href: "/fuel?flagged=1&days=90", label: "Flagged fuel" };
     case "no_miles":
       return { href: "#ifta-miles", label: "Read or route miles" };
+    case "canada_activity":
+      return { href: "#ifta-trucks", label: "Trucks" };
     default:
       return { href: "/fuel?days=90", label: "Fuel" };
   }
@@ -81,7 +87,9 @@ function fixFor(b: Blocker, quarter: string): { href: string; label: string } {
  * each with where to fix it.
  */
 export default async function IftaPage({ searchParams }: { searchParams?: { quarter?: string } }) {
-  await requirePage("read");
+  // The billing office's (bill), and the whole fleet's: someone limited to some terminals is told why (IFTA review M2).
+  await requirePage("bill");
+  if (await iftaRefused()) return <IftaRefused />;
   const tz = await workspaceTimezone(currentWorkspaceId());
   const options = recentQuarters(new Date(), tz);
   const quarter = options.includes(searchParams?.quarter ?? "") ? searchParams!.quarter! : options[0]!;
@@ -91,12 +99,16 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
   const drift = filed ? returnDrift(filed, r) : null;
   const reopened = filing.history.filter((h) => h.status === "reopened");
   const totalWords = (t: string | null) => (t == null ? "not worked out" : t.startsWith("-") ? `${returnMoney(t.slice(1))} credit` : `${returnMoney(t)} due`);
+  // A quarter with no operations files as a zero return, whatever the rates (MINOR 2).
+  const zero = isZeroReturn(r);
   const fileBlocked =
     r.blockers.length > 0
       ? "Clear what blocks the return first."
       : r.flagsPartial
         ? "The fuel flags could only be read in part."
-        : r.rateState === "none"
+        : zero
+          ? null
+          : r.rateState === "none"
           ? "Import the quarter's rate table first."
           : r.rateState === "sample"
             ? "Sample rates are never filed."
@@ -108,6 +120,9 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
   const driftLines: Row[] = drift ? drift.lines.flatMap((l) => (l.kind === "changed" ? l.fields.map((f) => driftRow(f, l.jurisdiction)) : [driftRow({ field: "line", label: l.kind === "added" ? "New since filed" : "Gone since filed", filed: l.kind === "removed" ? (l.fields.find((f) => f.field === "total")?.filed ?? null) : null, now: l.kind === "added" ? (l.fields.find((f) => f.field === "total")?.now ?? null) : null, delta: null }, l.jurisdiction)])) : [];
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const left = daysUntil(r.dueDate, today);
+  // R960.100: a weekend last day moves to the Monday after.
+  const movedFrom = iftaDueMovedFrom(quarter);
+  const movedNote = movedFrom ? ` · ${new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${movedFrom}T12:00:00Z`))} is a weekend` : "";
   const due = r.total == null ? null : Number(r.total);
 
   const lineRows: Row[] = r.lines.map((l) => ({
@@ -134,7 +149,7 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
     href: `/ifta/trucks/${t.vehicleId}?quarter=${quarter}`,
     cells: {
       truck: <b>{t.name ?? "Unnamed truck"}</b>,
-      source: t.method == null ? <span className="dim">No miles</span> : `${t.method === "eld" ? "ELD" : "Routed"} (${providerName(t.source ?? "")})`,
+      source: t.method == null ? <span className="dim">No miles</span> : t.method === "import" ? methodLabel(t.method) : `${methodLabel(t.method)} (${providerName(t.source ?? "")})`,
       miles: n1(t.miles),
       gallons: n1(t.gallons),
       bulk: Number(t.bulkGallons) > 0 ? n1(t.bulkGallons) : <span className="dim">—</span>,
@@ -142,11 +157,12 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
       purchases: String(t.purchases)
     }
   }));
-  const sourceLine = (q?.sources ?? []).map((s) => (s.method === "eld" ? `ELD miles (${providerName(s.source)}) for ${trucks(s.trucks)}` : `routed (${providerName(s.source)}) for ${trucks(s.trucks)}`)).join(" · ");
+  const sourceLine = (q?.sources ?? []).map((s) => s.method === "import" ? `a miles file for ${trucks(s.trucks)}` : `${s.method === "eld" ? "ELD miles" : "routed"} (${providerName(s.source)}) for ${trucks(s.trucks)}`).join(" · ");
   const hasEld = (q?.sources ?? []).some((s) => s.method === "eld");
+  const imported = (q?.sources ?? []).filter((s) => s.method === "import").reduce((n, s) => n + s.trucks, 0);
+  const sourceText = sourceLine ? sourceLine.charAt(0).toUpperCase() + sourceLine.slice(1) : "";
   const hasRouted = (q?.sources ?? []).some((s) => s.method === "routed") || (q?.setAside ?? 0) > 0;
   const notCounted = [
-    Number(r.notes.canadaGallons) > 0 ? `${n1(r.notes.canadaGallons)} gallons bought in Canada (gap 15)` : null,
     r.notes.notFuel > 0 ? `${r.notes.notFuel} settled ${r.notes.notFuel === 1 ? "purchase" : "purchases"} of reefer diesel, DEF or other fuel` : null,
     r.notes.notSettled > 0 ? `${r.notes.notSettled} pending, declined or void ${r.notes.notSettled === 1 ? "purchase" : "purchases"}` : null
   ].filter(Boolean);
@@ -155,8 +171,9 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
     <>
       <PageHead title="IFTA" sub="The quarter's fuel-tax return: miles by state, fuel bought by state, and the tax due or credited in each.">
         <CanGate caps={["bill"]}>
-          <a className="tl-btn" href={`/export/ifta?quarter=${quarter}`} aria-disabled={r.lines.length === 0}>Return CSV</a>
-          <a className="tl-btn" href={`/export/ifta-audit?quarter=${quarter}`} aria-disabled={r.lines.length === 0}>Audit CSV</a>
+          <a className="tl-btn" href={`/export/ifta?quarter=${quarter}`} aria-disabled={r.lines.length === 0 && !zero}>Return CSV</a>
+          <a className="tl-btn" href={`/export/ifta-audit?quarter=${quarter}`} aria-disabled={r.lines.length === 0 && !zero}>Audit CSV</a>
+          <a className="tl-btn" href={`/export/ifta-monthly?quarter=${quarter}`} aria-disabled={r.lines.length === 0 && !zero}>Monthly CSV</a>
           <Link className="tl-btn" href={`/ifta/rates?quarter=${quarter}`}>Tax rates</Link>
         </CanGate>
       </PageHead>
@@ -175,12 +192,12 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
           tone={r.blockers.length > 0 ? "warn" : undefined}
         />
         <Stat label="Fleet MPG" value={r.mpg ?? "—"} sub={`${n1(r.miles)} mi ÷ ${n1(r.gallons)} gal road diesel`} />
-        <Stat label="Filing due" value={dayYear(new Date(`${r.dueDate}T12:00:00Z`), "UTC")} sub={filed ? `Filed ${dayYear(filed.filedAt)}` : left < 0 ? `${-left} ${left === -1 ? "day" : "days"} past due` : left === 0 ? "Due today" : `In ${left} ${left === 1 ? "day" : "days"}`} tone={filed ? undefined : left < 0 ? "bad" : left <= 14 ? "warn" : undefined} />
+        <Stat label="Filing due" value={dayYear(new Date(`${r.dueDate}T12:00:00Z`), "UTC")} sub={`${filed ? `Filed ${dayYear(filed.filedAt)}` : left < 0 ? `${-left} ${left === -1 ? "day" : "days"} past due` : left === 0 ? "Due today" : `In ${left} ${left === 1 ? "day" : "days"}`}${movedNote}`} tone={filed ? undefined : left < 0 ? "bad" : left <= 14 ? "warn" : undefined} />
         <Stat
           label="Tax rates"
           value={RATE_STATE_LABEL[r.rateState]}
-          sub={r.rateCount > 0 ? `${r.rateFinal} final of ${r.rateCount}${r.rateSample > 0 ? ", sample, not for filing" : ""}` : "Import the quarter's rate table"}
-          tone={r.rateState === "final" ? "ok" : r.rateState === "sample" || r.rateState === "none" ? "bad" : "warn"}
+          sub={zero ? "Not needed for a zero return" : r.rateCount > 0 ? `${r.rateFinal} final of ${r.rateCount}${r.rateSample > 0 ? ", sample, not for filing" : ""}` : "Import the quarter's rate table"}
+          tone={zero ? undefined : r.rateState === "final" ? "ok" : r.rateState === "sample" || r.rateState === "none" ? "bad" : "warn"}
         />
       </div>
 
@@ -191,7 +208,7 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
             {filed.amends ? " (amended)" : ""}: {totalWords(filed.total)}
           </h2>
           <p className="tl-note">
-            {filed.lines.length} {filed.lines.length === 1 ? "jurisdiction" : "jurisdictions"}, {n1(filed.miles)} miles, fleet MPG {filed.mpg ?? "—"}; rates {filed.rateState === "final" ? "final" : `${filed.rateState === "mixed" ? "partly final" : "provisional"} (confirmed when filed)`}. Miles, rates and fuel files for this quarter are locked while it is filed.
+            {filed.lines.length} {filed.lines.length === 1 ? "jurisdiction" : "jurisdictions"}, {n1(filed.miles)} miles, fleet MPG {filed.mpg ?? "—"}; rates {filed.rateState === "final" ? "final" : filed.rateState === "none" ? "none needed (a zero return)" : `${filed.rateState === "mixed" ? "partly final" : "provisional"} (confirmed when filed)`}. Miles, rates and fuel files for this quarter are locked while it is filed.
           </p>
           {drift?.changed ? (
             <>
@@ -242,9 +259,12 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
             </>
           ) : r.lines.length > 0 ? (
             <p className="tl-note ok ifta-eld-line">Nothing stands in the way of this return.{r.rateState !== "final" ? " The rates are not all final yet." : ""}</p>
+          ) : zero ? (
+            <p className="tl-note ok ifta-eld-line">No miles and no fuel this quarter: it files as a zero return, with no rates.</p>
           ) : null}
+          {r.flagWindow === "quarter" ? <p className="tl-note">Fuel flags for this return are read from {quarter}&apos;s own purchases: the fleet has more than Fuel reads at once, so price outliers are measured against this quarter&apos;s prices.</p> : null}
           <CanGate caps={["bill"]}>
-            <IftaFileButton quarter={quarter} blocked={fileBlocked} provisional={r.rateState === "provisional" || r.rateState === "mixed"} amount={totalWords(r.total)} />
+            <IftaFileButton quarter={quarter} blocked={fileBlocked} provisional={!zero && (r.rateState === "provisional" || r.rateState === "mixed")} amount={totalWords(r.total)} />
           </CanGate>
         </Card>
       )}
@@ -272,22 +292,29 @@ export default async function IftaPage({ searchParams }: { searchParams?: { quar
         rows={lineRows}
         empty={
           <EmptyState icon="chart" title={`${quarter} has no miles or fuel yet`}>
-            Read ELD miles for the trucks your ELD reports and route the rest, below. Fuel comes from the card company or a fuel file on Fuel.
+            Read ELD miles for the trucks your ELD reports, import a miles file, or route the rest, below. Fuel comes from the card company or a fuel file on Fuel.
           </EmptyState>
         }
       />
+      {Number(r.nonIfta.miles) > 0 ? (
+        <p className="tl-note ifta-non-member">
+          Non-IFTA miles: {n1(r.nonIfta.miles)} ({r.nonIfta.jurisdictions.map((j) => (r.nonIfta.jurisdictions.length > 1 ? `${j.jurisdiction} ${n1(j.miles)}` : j.jurisdiction)).join(", ")}). Alaska, Hawaii, DC and the Canadian territories are not IFTA members: their miles count in total miles and the fleet MPG, with no line and no tax.
+        </p>
+      ) : null}
 
       <section id="ifta-miles" className="tl-card ifta-miles">
         <h2>Miles</h2>
         <p className="tl-note">
-          {sourceLine ? `${sourceLine}.` : "No miles kept for this quarter."} {q?.syncedAt ? `Last read ${dateTime(q.syncedAt)}.` : null} A truck the ELD reported counts its ELD miles only; any other truck counts its loads routed stop by stop, with the empty runs between them.
+          {sourceText ? `${sourceText}.` : "No miles kept for this quarter."} {q?.syncedAt ? `Last read ${dateTime(q.syncedAt)}.` : null} A truck the ELD reported counts its ELD miles only; a truck in a miles file counts the file&apos;s miles; any other truck counts its loads routed stop by stop, with the empty runs between them.
         </p>
-        {q && q.setAside > 0 ? <p className="tl-note">{trucks(q.setAside)} also {q.setAside === 1 ? "has" : "have"} routed miles, set aside: the ELD reported {q.setAside === 1 ? "it" : "them"}.</p> : null}
+        {q && q.setAside > 0 ? <p className="tl-note">{trucks(q.setAside)} also {q.setAside === 1 ? "has" : "have"} routed miles, set aside: the ELD or a miles file covers {q.setAside === 1 ? "it" : "them"}.</p> : null}
         <CanGate caps={["bill"]}>
           <div className="ifta-actions">
             <IftaEldMilesButton quarter={quarter} reason={eld.reason} again={hasEld} />
             <IftaCalcButton quarter={quarter} reason={router.reason} again={hasRouted} />
           </div>
+          {/* Keyed by quarter: another quarter is another import, nothing chosen for this one carries over. */}
+          <IftaMilesImportPanel key={quarter} quarter={quarter} filed={filed != null} imported={imported} />
         </CanGate>
         <DataTable id="ifta-trucks" label={`Trucks, ${quarter}`} columns={TRUCKS} rows={truckRows} empty={<EmptyState icon="trucks" title="No truck has miles or fuel this quarter" />} />
       </section>

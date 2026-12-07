@@ -108,6 +108,7 @@ for m in \
   20270128000000_invoices_sent_backfill \
   20270129000000_invoices_customer_money \
   20270130000000_invoice_loads_is_lead \
-  20270131000000_fuel_flag_canada; do
+  20270131000000_fuel_flag_canada \
+  20270201000000_ifta_canada_import_zero; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

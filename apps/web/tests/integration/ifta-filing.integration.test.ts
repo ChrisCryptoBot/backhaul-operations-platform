@@ -68,7 +68,7 @@ describe.skipIf(!run)("filing an IFTA return", () => {
     const out = await fileIftaReturn(Q, { confirmProvisional: true }, NOW, W);
     expect(out).toMatchObject({ ok: true, total: "1.89", amended: false });
     const { filed, history } = await iftaFiling(Q, W);
-    expect(filed).toMatchObject({ quarter: Q, rateState: "provisional", provisionalConfirmed: true, dueDate: "2026-10-31", miles: "2500.0", gallons: "400.000", bulkGallons: "50.000", mpg: "6.25", tax: "1.89", total: "1.89", trucks: 1, amends: false });
+    expect(filed).toMatchObject({ quarter: Q, rateState: "provisional", provisionalConfirmed: true, dueDate: "2026-11-02", miles: "2500.0", gallons: "400.000", bulkGallons: "50.000", mpg: "6.25", tax: "1.89", total: "1.89", trucks: 1, amends: false });
     expect(filed!.lines).toEqual(live.lines.map(({ name: _n, ...l }) => l));
     expect(returnDrift(filed!, live).changed).toBe(false);
     expect(history).toHaveLength(1);
@@ -134,5 +134,22 @@ describe.skipIf(!run)("filing an IFTA return", () => {
     const second = await prisma.iftaReturn.findFirstOrThrow({ where: { workspaceId: W, status: "filed" } });
     expect(second.amendsId).toBe(first.id);
     expect([await audits("ifta_return_reopened"), await audits("ifta_return_amended"), await audits("ifta_return_filed")]).toEqual([1, 1, 1]);
+  });
+
+  test("a quarter with no operations files as a zero return (IFTA review MINOR 2): no rate table, sample rates change nothing, rate state none, every figure 0", async () => {
+    const Q2 = "2026-Q2";
+    // Sample rates for the quarter would block any other return; a zero return multiplies nothing by them.
+    expect(await loadSampleIftaRates(Q2, NOW, W)).toMatchObject({ ok: true });
+    const live = await iftaReturn(Q2, NOW, W);
+    if (!live.ok) throw new Error(live.error);
+    expect(live).toMatchObject({ lines: [], miles: "0.0", gallons: "0.000", total: "0.00", blockers: [], rateState: "sample" });
+    expect(await fileIftaReturn(Q2, {}, NOW, W)).toMatchObject({ ok: true });
+    const { filed } = await iftaFiling(Q2, W);
+    expect(filed).toMatchObject({ rateState: "none", provisionalConfirmed: false, total: "0.00", miles: "0.0", gallons: "0.000", lines: [] });
+    const row = await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "ifta_return_filed", summary: { startsWith: `${Q2} ` } } });
+    expect(row.summary).toContain("a zero return (no miles, no fuel)");
+    // The database holds the rule too: rate state "none" only with every figure 0 (migration 20270201000000).
+    const [check] = await prisma.$queryRaw<Array<{ def: string }>>`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'ifta_returns_zero_check'`;
+    expect(check?.def).toMatch(/rate_state.*<>.*'none'.*total = .*0.*miles = .*0.*gallons = .*0/s);
   });
 });

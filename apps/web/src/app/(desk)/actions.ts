@@ -103,7 +103,11 @@ import { clearFuelFlag, clearFuelFlags, reopenFuelFlag, type FlagReviewResult, t
 import { commitFuelImport, previewFuelImport, removeFuelImport, type FuelImportMap, type FuelImportPreview, type FuelImportResult, type RemoveFuelImportResult } from "@/server/partners/fuel-import";
 import { calculateIfta, type IftaResult } from "@/server/partners/ifta";
 import { syncIftaMileage, type IftaMileageSync } from "@/server/partners/ifta-mileage";
+import { clearMilesImport, commitMilesImport, previewMilesImport, type ClearMilesImportResult, type MilesImportMap, type MilesImportPreview, type MilesImportResult } from "@/server/partners/ifta-mileage-import";
 import { fileIftaReturn, reopenIftaReturn, type FileResult, type ReopenResult } from "@/server/partners/ifta-filing";
+import { IFTA_LIMITED, iftaRefused } from "@/server/partners/ifta-access";
+import { saveIftaId, type SaveIftaIdResult } from "@/server/partners/ifta-id";
+import type { IftaIdValues } from "@/lib/ifta-id";
 import { clearIftaRates, commitIftaRates, loadSampleIftaRates, previewIftaRates, type IftaClearResult, type IftaRateImportMap, type IftaRateImportResult, type IftaRatePreview, type IftaSampleResult } from "@/server/partners/ifta-rates";
 import { applyFactoringUpdate, factorInvoice, type FactorResult } from "@/server/partners/factoring";
 import { syncEld, type SyncResult } from "@/server/partners/eld";
@@ -1048,6 +1052,14 @@ export async function saveCompanyAction(values: CompanyValues): Promise<{ ok: tr
   if (!out.ok) return { ok: false, errors: out.errors };
   revalidatePath("/", "layout");
   return { ok: true, changed: out.changed ?? false };
+}
+
+/** The carrier's IFTA license number and base jurisdiction, printed on the Return CSV (IFTA review Q5): the company's details, so an admin's, like the Company card. */
+export async function saveIftaIdAction(values: IftaIdValues): Promise<SaveIftaIdResult> {
+  await requireCan("admin");
+  const out = await saveIftaId(values && typeof values === "object" ? { licenseNumber: String(values.licenseNumber ?? ""), baseJurisdiction: String(values.baseJurisdiction ?? "") } : { licenseNumber: "", baseJurisdiction: "" });
+  if (out.ok && out.changed) revalidatePath("/settings");
+  return out;
 }
 
 /** Who may pass a customer's credit stop (Invoices review 3.3): a limit needs someone who bills, a hold an admin. */
@@ -2317,6 +2329,7 @@ export async function reopenFuelFlagAction(id: string, code: string): Promise<Fl
 /** Work out a quarter's fuel-tax miles by state and keep them. The billing office's work. */
 export async function calculateIftaAction(quarter: string): Promise<IftaResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED, code: "limited" };
   const out = await calculateIfta(String(quarter));
   if (out.ok) revalidatePath("/ifta");
   return out;
@@ -2325,14 +2338,43 @@ export async function calculateIftaAction(quarter: string): Promise<IftaResult> 
 /** Read a quarter's miles by state from the ELD and keep them, replacing what the trucks it answered for had. The billing office's work, like the IFTA calculation. */
 export async function syncIftaMileageAction(quarter: string): Promise<IftaMileageSync> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED, code: "limited" };
   const out = await syncIftaMileage(String(quarter));
   if (out.ok) revalidatePath("/ifta");
+  return out;
+}
+
+/** Checks a jurisdiction-miles file for a quarter and says what importing it would do (IFTA review M1). Nothing is written. The billing office's, whole fleet only (M2). */
+export async function previewMilesImportAction(text: string, mapping: MilesImportMap | null, quarter: string): Promise<MilesImportPreview> {
+  await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
+  if (typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
+  return previewMilesImport(text, mapping && typeof mapping === "object" ? mapping : null, String(quarter));
+}
+
+/** Imports a jurisdiction-miles file: replaces the imported rows of the trucks it names for the quarter, with one audit event. A file with any problem row is refused whole. */
+export async function commitMilesImportAction(text: string, mapping: MilesImportMap | null, quarter: string, fileName: string): Promise<MilesImportResult> {
+  await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
+  if (typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
+  const out = await commitMilesImport(text, mapping && typeof mapping === "object" ? mapping : null, String(quarter), typeof fileName === "string" ? fileName : "");
+  if (out.ok) revalidatePath("/ifta", "layout");
+  return out;
+}
+
+/** Removes every imported mileage row of a quarter, with one audit event. Refused on a filed quarter. */
+export async function clearMilesImportAction(quarter: string): Promise<ClearMilesImportResult> {
+  await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
+  const out = await clearMilesImport(String(quarter));
+  if (out.ok) revalidatePath("/ifta", "layout");
   return out;
 }
 
 /** Mark a quarter's IFTA return filed: refused while anything blocks it; provisional rates need `confirmProvisional`. The billing office's. */
 export async function fileIftaReturnAction(quarter: string, confirmProvisional: boolean): Promise<FileResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED, code: "limited" };
   const out = await fileIftaReturn(String(quarter), { confirmProvisional: confirmProvisional === true });
   if (out.ok) revalidatePath("/ifta", "layout");
   return out;
@@ -2341,6 +2383,7 @@ export async function fileIftaReturnAction(quarter: string, confirmProvisional: 
 /** Reopen a filed IFTA return for a real correction, with why. The billing office's. */
 export async function reopenIftaReturnAction(quarter: string, reason: string): Promise<ReopenResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
   const out = await reopenIftaReturn(String(quarter), typeof reason === "string" ? reason : "");
   if (out.ok) revalidatePath("/ifta", "layout");
   return out;
@@ -2349,6 +2392,7 @@ export async function reopenIftaReturnAction(quarter: string, reason: string): P
 /** Reads an IFTA rate file for a quarter and says what it would keep; writes nothing. The billing office only, like the IFTA calculation. */
 export async function previewIftaRatesAction(text: string, mapping: IftaRateImportMap | null, quarter: string, status: string): Promise<IftaRatePreview> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
   if (typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
   return previewIftaRates(text, mapping && typeof mapping === "object" ? mapping : null, String(quarter), status === "final" ? "final" : "provisional");
 }
@@ -2356,6 +2400,7 @@ export async function previewIftaRatesAction(text: string, mapping: IftaRateImpo
 /** Imports an IFTA rate file, replacing the quarter's rates whole, with one entry in the audit log. */
 export async function commitIftaRatesAction(text: string, mapping: IftaRateImportMap | null, quarter: string, status: string, fileName: string): Promise<IftaRateImportResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
   if (typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
   const out = await commitIftaRates(text, mapping && typeof mapping === "object" ? mapping : null, String(quarter), status === "final" ? "final" : "provisional", typeof fileName === "string" ? fileName : "");
   if (out.ok) revalidatePath("/ifta", "layout");
@@ -2365,6 +2410,7 @@ export async function commitIftaRatesAction(text: string, mapping: IftaRateImpor
 /** Loads made-up sample rates for a quarter (a demo), never over real ones. */
 export async function loadSampleIftaRatesAction(quarter: string): Promise<IftaSampleResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
   const out = await loadSampleIftaRates(String(quarter));
   if (out.ok) revalidatePath("/ifta", "layout");
   return out;
@@ -2373,6 +2419,7 @@ export async function loadSampleIftaRatesAction(quarter: string): Promise<IftaSa
 /** Clears a quarter's rates. */
 export async function clearIftaRatesAction(quarter: string): Promise<IftaClearResult> {
   await requireCan("bill");
+  if (await iftaRefused()) return { ok: false, error: IFTA_LIMITED };
   const out = await clearIftaRates(String(quarter));
   if (out.ok) revalidatePath("/ifta", "layout");
   return out;

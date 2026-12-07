@@ -6,13 +6,16 @@ import { CanGate } from "@/components/desk/kit/can-gate";
 import { EmptyState } from "@/components/desk/kit/states";
 import { PageHead, Stat } from "@/components/desk/ui";
 import { prisma } from "@/lib/db";
-import { dateTime } from "@/lib/desk-format";
-import { PRODUCT_LABEL, STATUS_LABEL, type FuelProduct, type FuelStatus } from "@/lib/fuel-normalize";
-import { returnMoney } from "@/lib/ifta-return";
+import { dateTime, dayYear } from "@/lib/desk-format";
+import { isIftaUsMember, PRODUCT_LABEL, STATUS_LABEL, type FuelProduct, type FuelStatus } from "@/lib/fuel-normalize";
+import { methodLabel, methodSplits } from "@/lib/ifta-mileage";
+import { pieceWhy, receiptWhy, returnMoney } from "@/lib/ifta-return";
 import { recentQuarters } from "@/lib/ifta-rates-csv";
 import { providerName } from "@/server/partners/call";
 import { iftaReturnDetail } from "@/server/partners/ifta-return";
 import { requirePage } from "@/server/tl/access";
+import { IftaRefused } from "@/components/desk/ifta-refused";
+import { iftaRefused } from "@/server/partners/ifta-access";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { workspaceTimezone } from "@/server/tl/zone";
 
@@ -41,10 +44,11 @@ const PIECES: Column[] = [
 const RECEIPTS: Column[] = [
   { key: "at", label: "Bought", group: "When", sticky: true, width: 150 },
   { key: "receipt", label: "Receipt", group: "Receipt" },
-  { key: "location", label: "Location", group: "Receipt" },
+  // At 1024 the location and status fold into the first cell's second line (IFTA review MINOR 4): nothing scrolls sideways, nothing is lost.
+  { key: "location", label: "Location", group: "Receipt", priority: 2 },
   { key: "state", label: "State", group: "Receipt" },
   { key: "product", label: "Product", group: "Receipt" },
-  { key: "status", label: "Status", group: "Receipt" },
+  { key: "status", label: "Status", group: "Receipt", priority: 2 },
   { key: "taxPaid", label: "Tax paid", group: "Receipt" },
   { key: "gallons", label: "Gallons", group: "Money", align: "num" },
   { key: "amount", label: "Amount", group: "Money", align: "num" },
@@ -54,11 +58,13 @@ const RECEIPTS: Column[] = [
 const n1 = (s: string | null) => (s == null ? "—" : Number(s).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
 
 /**
- * One truck's IFTA quarter, line by line (money plan Wave 5 step 7): every counted mileage piece (ELD or routed, the same rows its return figures are summed from) and every fuel receipt of the
+ * One truck's IFTA quarter, line by line (money plan Wave 5 step 7): every counted mileage piece (ELD, a miles file or routed, the same rows its return figures are summed from) and every fuel receipt of the
  * quarter, counted or not and why. Read from the same call as the return screen and the audit CSV, so the state totals here are the return's.
  */
 export default async function IftaTruckAuditPage({ params, searchParams }: { params: { id: string }; searchParams?: { quarter?: string } }) {
-  await requirePage("read");
+  // Like the return: the billing office's, and refused before the truck is read to someone limited to some terminals (IFTA review M2).
+  await requirePage("bill");
+  if (await iftaRefused()) return <IftaRefused />;
   const workspaceId = currentWorkspaceId();
   const truck = await prisma.vehicle.findFirst({ where: { id: params.id, workspaceId }, select: { id: true, name: true } });
   if (!truck) notFound();
@@ -78,26 +84,36 @@ export default async function IftaTruckAuditPage({ params, searchParams }: { par
     id: j,
     cells: { state: <b>{j}</b>, miles: n1(t?.milesByState.find((m) => m.jurisdiction === j)?.miles ?? "0"), pieces: String(piecesBy.get(j) ?? 0), paid: paid.has(j) ? n1(paid.get(j)!) : <span className="dim">—</span> }
   }));
+  // A miles file's row is a day, a month or the quarter's total (IFTA review M1): shown as days, never as made-up times; its odometers are the file's or none.
+  const fromFile = (p: (typeof r.pieces)[number]) => p.method === "import";
+  const noOdo = (p: (typeof r.pieces)[number]) => <span className="dim">{fromFile(p) ? "Not in the file" : "Routed"}</span>;
   const pieceRows: Row[] = r.pieces.map((p) => ({
     id: p.id,
     cells: {
-      started: dateTime(p.startedAt),
-      ended: dateTime(p.endedAt),
-      state: <b>{p.jurisdiction}</b>,
-      kind: p.loaded ? "Loaded" : <span className="dim">Empty</span>,
+      started: fromFile(p) ? (p.startedAt ? dayYear(p.startedAt, tz) : "Quarter total") : dateTime(p.startedAt),
+      ended: fromFile(p) ? (p.endedAt ? dayYear(new Date(p.endedAt.getTime() - 1), tz) : <span className="dim">No trip dates</span>) : dateTime(p.endedAt),
+      // A piece off the member lines says where it went: non-IFTA miles, or Canada (held, IFTA review B3).
+      state: isIftaUsMember(p.jurisdiction) ? <b>{p.jurisdiction}</b> : <><b>{p.jurisdiction}</b> <span className="dim">{pieceWhy(p.jurisdiction)}</span></>,
+      kind: !methodSplits(p.method) ? <span className="dim">Not split</span> : p.loaded ? "Loaded" : <span className="dim">Empty</span>,
       load: p.loadId ? <Link href={`/loads/${p.loadId}`}>{p.loadNumber ?? "Load"}</Link> : p.loaded ? <span className="dim">Load removed</span> : <span className="dim">—</span>,
-      odoStart: p.startOdometer ? n1(p.startOdometer) : <span className="dim">Routed</span>,
-      odoEnd: p.endOdometer ? n1(p.endOdometer) : <span className="dim">Routed</span>,
+      odoStart: p.startOdometer ? n1(p.startOdometer) : noOdo(p),
+      odoEnd: p.endOdometer ? n1(p.endOdometer) : noOdo(p),
       miles: n1(p.miles),
       id: <span className="dim">{p.externalId}</span>
     }
   }));
-  const why = (f: (typeof r.receipts)[number]) =>
-    f.counted ? (f.taxPaid ? "Yes, credited" : "Yes, MPG only (bulk)") : f.status !== "settled" ? `No, ${STATUS_LABEL[f.status as FuelStatus]?.toLowerCase() ?? f.status}` : f.product === "road_diesel" ? "No, no gallons" : `No, ${PRODUCT_LABEL[f.product as FuelProduct]?.toLowerCase() ?? f.product}`;
+  const why = (f: (typeof r.receipts)[number]) => receiptWhy(f);
   const receiptRows: Row[] = r.receipts.map((f) => ({
     id: f.id,
     cells: {
-      at: dateTime(f.at),
+      at: (
+        <>
+          {dateTime(f.at)}
+          <span className="sub fold-2 ifta-fold" title={[f.location, STATUS_LABEL[f.status as FuelStatus] ?? f.status].filter(Boolean).join(" · ")}>
+            {[f.location, STATUS_LABEL[f.status as FuelStatus] ?? f.status].filter(Boolean).join(" · ")}
+          </span>
+        </>
+      ),
       receipt: (
         <>
           {f.externalId} <span className="dim">{providerName(f.provider)}</span>
@@ -120,6 +136,7 @@ export default async function IftaTruckAuditPage({ params, searchParams }: { par
         <Link className="tl-btn" href={`/ifta?quarter=${quarter}`}>Back to the return</Link>
         <CanGate caps={["bill"]}>
           <a className="tl-btn" href={`/export/ifta-audit?quarter=${quarter}&truck=${truck.id}`}>Audit CSV</a>
+          <a className="tl-btn" href={`/export/ifta-monthly?quarter=${quarter}&truck=${truck.id}`}>Monthly CSV</a>
         </CanGate>
       </PageHead>
       <div className="tl-tabs ifta-tabs" role="tablist" aria-label="Quarter">
@@ -130,7 +147,7 @@ export default async function IftaTruckAuditPage({ params, searchParams }: { par
         ))}
       </div>
       <div className="tl-grid cols-4">
-        <Stat label="Miles" value={t ? n1(t.miles) : "—"} sub={t?.method ? `${t.method === "eld" ? "ELD" : "Routed"} (${providerName(t.source ?? "")})` : "No miles this quarter"} />
+        <Stat label="Miles" value={t ? n1(t.miles) : "—"} sub={t?.method === "import" ? "Miles file" : t?.method ? `${methodLabel(t.method)} (${providerName(t.source ?? "")})` : "No miles this quarter"} />
         <Stat label="Road diesel" value={t ? `${n1(t.gallons)} gal` : "—"} sub={t && Number(t.bulkGallons) > 0 ? `${n1(t.bulkGallons)} gal of it bulk` : undefined} />
         <Stat label="Own MPG" value={t?.mpg ?? "—"} sub={r.mpg ? `Fleet ${r.mpg}: the return uses the fleet's` : undefined} />
         <Stat label="Receipts" value={String(r.receipts.length)} sub={`${r.receipts.filter((f) => f.counted).length} on the return`} />

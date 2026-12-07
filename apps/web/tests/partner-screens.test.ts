@@ -73,7 +73,8 @@ describe("the screens are on the rail for the people who use them", () => {
 
   it("Fuel is for dispatch and billing, IFTA is billing's, each with its two-letter code", () => {
     expect(shell).toMatch(/href: "\/fuel", label: "Fuel", code: "FU", roles: \["admin", "dispatcher", "accounting"\]/);
-    expect(shell).toMatch(/href: "\/ifta", label: "IFTA", code: "IF", roles: \["admin", "accounting"\]/);
+    // IFTA follows bill (admin, accounting, a dispatcher with the bill grant) and the whole fleet (IFTA review M2).
+    expect(shell).toMatch(/href: "\/ifta", label: "IFTA", code: "IF", billing: true, wholeFleet: true \}/);
     expect(MODULE_CODE).toMatchObject({ Fuel: "FU", IFTA: "IF" });
   });
 

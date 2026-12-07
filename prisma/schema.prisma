@@ -67,6 +67,9 @@ model Workspace {
   /// Where a broker sends the payment (a bank, a factor, a lockbox), printed on the invoice.
   remitTo     String? @map("remit_to")
   paymentNote String? @map("payment_note")
+  /// IFTA (review Q5, migration 20270201000000): the license number and base jurisdiction (one of the 58 members), printed on the Return CSV when set. Admin sets them in Settings.
+  iftaLicenseNumber    String? @map("ifta_license_number")
+  iftaBaseJurisdiction String? @map("ifta_base_jurisdiction")
 
   /// The plan the workspace is on (starter | growth | pro | enterprise). A missing plan is read as Starter (src/lib/plans.ts effectivePlan), never as "no limit".
   plan                  String?                @default("starter")
@@ -1783,13 +1786,13 @@ model IftaMileage {
   vehicleId     String   @map("vehicle_id")
   /// "2026-Q3".
   quarter       String
-  /// Two-letter US code (DC included).
+  /// Two-letter code: a US state (DC included), or a Canadian province or territory (kept since IFTA review B3; Canada is held off the return as a blocker).
   jurisdiction  String
   /// The company that reported it ("motive").
   source        String
   /// The company's piece id and jurisdiction.
   externalId    String   @map("external_id")
-  /// "eld" (the ELD reported it) or "routed" (the mileage company routed it from the truck's loads, step 5b). A truck with ELD rows for the quarter uses only those.
+  /// "eld" (the ELD reported it), "routed" (the mileage company routed it from the truck's loads, step 5b) or "import" (a jurisdiction-miles file, IFTA review M1). A truck with ELD rows for the quarter uses only those.
   method        String   @default("eld")
   loadId        String?  @map("load_id")
   loaded        Boolean
@@ -1798,8 +1801,9 @@ model IftaMileage {
   endOdometer   Decimal? @map("end_odometer") @db.Decimal(12, 1)
   /// What the ELD measured (or the router routed) for the piece.
   miles         Decimal  @db.Decimal(12, 1)
-  startedAt     DateTime @map("started_at")
-  endedAt       DateTime @map("ended_at")
+  /// Blank (both together) only on an imported quarter total with no trip dates.
+  startedAt     DateTime? @map("started_at")
+  endedAt       DateTime? @map("ended_at")
   syncBatchId   String   @map("sync_batch_id")
   syncedAt      DateTime @map("synced_at")
 
@@ -1815,7 +1819,7 @@ model IftaMileage {
 
 /// A filed IFTA return, frozen as it was worked out at the moment of filing (money plan Wave 5 step 8; server/partners/ifta-filing.ts). At most one FILED return per workspace and quarter (a partial
 /// unique index in the migration). Reopening keeps the row ("reopened", who, when, why) and frees the quarter; filing again is an amendment (`amendsId`). A database trigger refuses any edit of
-/// the figures. `rateState` is provisional | mixed | final; anything short of final was confirmed by the person filing.
+/// the figures. `rateState` is provisional | mixed | final; anything short of final was confirmed by the person filing. "none" is a zero return (no operations: no rate used, totals 0).
 model IftaReturn {
   id                   String    @id @default(cuid())
   workspaceId          String    @map("workspace_id")

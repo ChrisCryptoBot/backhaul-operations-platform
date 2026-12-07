@@ -93,8 +93,10 @@ describe("what each person is shown", () => {
   const nav = src("src/lib/nav.ts");
 
   it("the rail hides what a role does not use, and a heading with nothing under it", () => {
-    expect(shell).toContain("i.roles.includes(role as Role)");
-    expect(shell).toContain(".filter((group) => group.items.length > 0)");
+    // The rail's one filter lives in lib/nav.ts (railItems, IFTA review M2); the shell draws what it returns.
+    expect(shell).toContain("railItems({ role: (role as Role | null) ?? null");
+    expect(nav).toContain("i.roles.includes(who.role)");
+    expect(nav).toContain(".filter((group) => group.items.length > 0)");
     // Dispatching is not for the billing office; billing is not for a dispatcher.
     expect(nav).toMatch(/label: "Quote"[^}]*roles: \["admin", "dispatcher"\]/);
     // Driver pay links follow billing_details (a dispatcher with the billing grant sees them too), not a role list.

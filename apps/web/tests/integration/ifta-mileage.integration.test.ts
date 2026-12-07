@@ -113,7 +113,14 @@ describe.skipIf(!run)("ELD miles by state for a quarter", () => {
   test("the database refuses a bad row whatever the code does", async () => {
     const base = { workspaceId: W, vehicleId: truckA, quarter: Q, jurisdiction: "TX", source: "test", loaded: false, startOdometer: 10, endOdometer: 20, miles: 10, startedAt: new Date("2026-07-02T10:00:00Z"), endedAt: new Date("2026-07-02T11:00:00Z"), syncBatchId: "x", syncedAt: NOW };
     await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c1", quarter: "2026Q3" } })).rejects.toThrow();
-    await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c2", jurisdiction: "ON" } })).rejects.toThrow();
+    await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c2", jurisdiction: "ZZ" } })).rejects.toThrow();
+    // IFTA review migration 20270201000000: a province or territory is kept now (Canada is held on the return, B3); only an import may carry no trip dates, and then neither.
+    await prisma.iftaMileage.create({ data: { ...base, externalId: "c2-on", jurisdiction: "ON" } });
+    await prisma.iftaMileage.create({ data: { ...base, externalId: "c2-yt", jurisdiction: "YT" } });
+    await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c8", startedAt: null, endedAt: null } })).rejects.toThrow();
+    await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c9", method: "import", startOdometer: null, endOdometer: null, startedAt: null } })).rejects.toThrow();
+    await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c10", method: "manual" } })).rejects.toThrow();
+    await prisma.iftaMileage.create({ data: { ...base, externalId: "c11", method: "import", startOdometer: null, endOdometer: null, startedAt: null, endedAt: null } });
     await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c3", endOdometer: 5 } })).rejects.toThrow();
     await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c4", miles: -1 } })).rejects.toThrow();
     await expect(prisma.iftaMileage.create({ data: { ...base, externalId: "c5", endedAt: new Date("2026-07-02T09:00:00Z") } })).rejects.toThrow();
@@ -123,14 +130,16 @@ describe.skipIf(!run)("ELD miles by state for a quarter", () => {
     await prisma.iftaMileage.deleteMany({ where: { workspaceId: W, source: "test" } });
   });
 
-  test("a read keeps every US piece, loaded and empty, with odometers and times; Canada is counted and not kept", async () => {
+  test("a read keeps every piece, loaded and empty, with odometers and times; Canada is kept and its miles said apart", async () => {
     const out = await syncIftaMileage(Q, NOW, W);
     if (!out.ok) throw new Error(out.error);
     expect(out).toMatchObject({ provider: "motive", quarter: Q, trucks: 2, notAnswered: 1, replaced: 0, canadaMiles: "115.0" });
     const a = await rows({ vehicleId: truckA });
     const b = await rows({ vehicleId: truckB });
     expect(out.pieces).toBe(a.length + b.length);
-    expect(out.miles).toBe(total([...a, ...b]));
+    // The read's miles are the US miles: the Ontario piece is kept, and said apart as Canada's.
+    const usRows = [...a, ...b].filter((r) => r.jurisdiction !== "ON");
+    expect(out.miles).toBe(total(usRows));
     // Truck A: the empty run to load 1 (Texas), load 1 over TX>GA, load 2 over GA>NC, and the part of the boundary load that starts in Q3 (TX, LA).
     expect(a.map((r) => [r.jurisdiction, r.loaded, r.loadId === load1 ? "load1" : r.loadId === load2 ? "load2" : r.loadId === loadOver ? "over" : r.loadId])).toEqual([
       ["TX", false, null],
@@ -147,27 +156,31 @@ describe.skipIf(!run)("ELD miles by state for a quarter", () => {
     ]);
     expect(total(a.filter((r) => r.loadId === load1))).toBe("781.0");
     expect(total(a.filter((r) => !r.loaded))).toBe("42.0");
-    expect(out.loadedMiles).toBe(total([...a, ...b].filter((r) => r.loaded)));
+    expect(out.loadedMiles).toBe(total(usRows.filter((r) => r.loaded)));
     expect(out.emptyMiles).toBe("42.0");
     // The odometer runs on piece to piece, and a piece's miles are its odometer's.
     for (let i = 1; i < a.length; i++) expect(a[i]!.startOdometer!.toFixed(1)).toBe(a[i - 1]!.endOdometer!.toFixed(1));
     for (const r of a) {
       expect(r.endOdometer!.minus(r.startOdometer!).toFixed(1)).toBe(r.miles.toFixed(1));
-      expect(r.endedAt.getTime()).toBeGreaterThan(r.startedAt.getTime());
-      expect(r.startedAt.getTime()).toBeLessThan(new Date("2026-10-01T05:00:00Z").getTime());
+      expect(r.endedAt!.getTime()).toBeGreaterThan(r.startedAt!.getTime());
+      expect(r.startedAt!.getTime()).toBeLessThan(new Date("2026-10-01T05:00:00Z").getTime());
       expect(r).toMatchObject({ quarter: Q, source: "motive", syncBatchId: out.batchId, syncedAt: NOW });
     }
-    // Truck B's Detroit to Toronto run: half in Michigan, kept; half in Ontario, counted and not kept.
-    expect(b.map((r) => [r.jurisdiction, r.miles.toFixed(1), r.loadId === loadCanada])).toEqual([["MI", "115.0", true]]);
+    // Truck B's Detroit to Toronto run: half in Michigan, half in Ontario, both kept (the return holds Ontario's as Canada's, IFTA review B3).
+    expect(b.map((r) => [r.jurisdiction, r.miles.toFixed(1), r.loadId === loadCanada])).toEqual([
+      ["MI", "115.0", true],
+      ["ON", "115.0", true]
+    ]);
+    expect(b[1]!.endOdometer!.minus(b[1]!.startOdometer!).toFixed(1)).toBe("115.0");
     // Truck C keeps what it had.
     expect((await rows({ vehicleId: truckC })).map((r) => r.externalId)).toEqual(["earlier-1:OK"]);
 
     const [event] = await audits();
     expect(event).toBeTruthy();
     expect(event!.summary).toContain(`${Q} ELD miles read from Motive`);
-    expect(event!.summary).toContain("115.0 miles in Canada not counted (gap 15)");
+    expect(event!.summary).toContain("115.0 miles in Canada kept and held off the return (the desk does not work out Canadian fuel tax)");
     expect(event!.summary).toContain("1 truck with no ELD miles");
-    expect(event!.after).toMatchObject({ Quarter: Q, Trucks: "2", "No ELD miles": "1", Pieces: String(out.pieces), Miles: out.miles, "Canada, not counted (gap 15)": "115.0" });
+    expect(event!.after).toMatchObject({ Quarter: Q, Trucks: "2", "No ELD miles": "1", Pieces: String(out.pieces), Miles: out.miles, "Canada, held": "115.0" });
     // Another desk's quarter is untouched.
     expect(await prisma.iftaMileage.count({ where: { workspaceId: OTHER } })).toBe(0);
   });
@@ -204,8 +217,8 @@ describe.skipIf(!run)("ELD miles by state for a quarter", () => {
     // The run home after the boundary load (Atlanta to Dallas, back down the corridor) is empty, and in Q4.
     expect(q4.filter((r) => !r.loaded).length).toBeGreaterThan(0);
     for (const r of q4) {
-      expect(r.startedAt.getTime()).toBeGreaterThanOrEqual(new Date("2026-10-01T05:00:00Z").getTime());
-      expect(r.endedAt.getTime()).toBeLessThanOrEqual(NOW.getTime());
+      expect(r.startedAt!.getTime()).toBeGreaterThanOrEqual(new Date("2026-10-01T05:00:00Z").getTime());
+      expect(r.endedAt!.getTime()).toBeLessThanOrEqual(NOW.getTime());
     }
     expect(total(q4.filter((r) => r.loadId === loadOver)) !== "0.0").toBe(true);
     expect((await rows({ quarter: Q })).map((r) => r.externalId)).toEqual(q3);

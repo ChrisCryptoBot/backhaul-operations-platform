@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
-import { clearFuelFlag } from "@/server/partners/fuel-flags";
+import { clearFuelFlag, readFlags } from "@/server/partners/fuel-flags";
 import { iftaQuarterMiles } from "@/server/partners/ifta-mileage";
 import { commitIftaRates, loadSampleIftaRates, clearIftaRates } from "@/server/partners/ifta-rates";
 import { iftaReturn } from "@/server/partners/ifta-return";
@@ -122,6 +122,37 @@ describe.skipIf(!run)("the IFTA return from the records", () => {
     expect(await clearFuelFlag(overfill, "over_capacity", "Saddle tanks added, 200 gallons", NOW, W)).toEqual({ ok: true });
     const cleared = await iftaReturn(Q, NOW, W);
     expect(cleared.ok && cleared.blockers).toEqual([]);
+  });
+
+  test("Fuel's \"bought in Canada\" flag is never an open flag here: IFTA's own canada_activity blocker says it; any other flag on the same fill still blocks (IFTA review MINOR 7, Fuel hand-off)", async () => {
+    const on = await fill(truckA, "ON", 90, { purchasedAt: "2026-08-20T15:00:00Z", postedAt: "2026-08-20T12:00:00Z" });
+    try {
+      const r = await iftaReturn(Q, NOW, W);
+      if (!r.ok) throw new Error(r.error);
+      // Fuel raised its flag on the fill, and left it open (it is the Fuel screen's to handle).
+      const flags = await readFlags(new Date("2026-07-01T00:00:00Z"), W);
+      expect(flags.byId.get(on.id)?.open.map((f) => f.code)).toEqual(["canada"]);
+      // One blocker, IFTA's own; the US return is unchanged (Canadian gallons are not in the MPG).
+      expect(r.blockers.map((b) => [b.code, b.items])).toEqual([["canada_activity", ["ON"]]]);
+      expect(r).toMatchObject({ gallons: "400.000", mpg: "6.25", canada: { miles: "0.0", gallons: "90.000", jurisdictions: ["ON"] } });
+      // The same fill twice: Fuel's duplicate flag on both is an open flag, beside the Canada blocker.
+      const twin = await fill(truckA, "ON", 90, { purchasedAt: "2026-08-20T15:05:00Z", postedAt: "2026-08-20T12:00:00Z" });
+      try {
+        const both = await iftaReturn(Q, NOW, W);
+        if (!both.ok) throw new Error(both.error);
+        expect((await readFlags(new Date("2026-07-01T00:00:00Z"), W)).byId.get(twin.id)?.open.map((f) => f.code).sort()).toEqual(["canada", "duplicate"]);
+        expect(both.blockers.map((b) => [b.code, b.items])).toEqual([
+          ["open_flags", [on.id, twin.id].sort()],
+          ["canada_activity", ["ON"]]
+        ]);
+      } finally {
+        await prisma.fuelTransaction.delete({ where: { id: twin.id } });
+      }
+    } finally {
+      await prisma.fuelTransaction.delete({ where: { id: on.id } });
+    }
+    const after = await iftaReturn(Q, NOW, W);
+    expect(after.ok && after.blockers).toEqual([]);
   });
 
   test("sample rates are a blocker; reading the return writes nothing", async () => {

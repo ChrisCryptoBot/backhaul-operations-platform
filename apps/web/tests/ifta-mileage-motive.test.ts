@@ -118,7 +118,7 @@ describe("the IFTA trips normalizer", () => {
     ifta_trip: { id, date: start.slice(0, 10), jurisdiction, vehicle, start_time: start, end_time: end, start_odometer: odo[0], end_odometer: odo[1], distance }
   });
 
-  test("keeps US pieces tied to their load, counts Canada, leaves out what is outside the quarter, after the clock, unreadable or doubled", () => {
+  test("keeps US and Canadian pieces with their detail, tied to their load, and leaves out what is outside the quarter, after the clock, unreadable or doubled", () => {
     const answer: MotiveIftaTrips = {
       ifta_trips: [
         piece(1, "TX", "2026-07-10T08:00:00Z", "2026-07-10T14:00:00Z", [1000, 1042.3], 42.25), // empty run before load-1
@@ -134,11 +134,14 @@ describe("the IFTA trips normalizer", () => {
     };
     const out = normalizeMotiveIfta(input({ asOf: at("2026-10-01T10:00:00Z") }), answer);
     expect(out.answered).toEqual(["truck-a"]);
-    expect(out.canada).toEqual([{ vehicleId: "truck-a", jurisdiction: "ON", miles: "100.0" }]);
+    // Canada is kept with its odometers and times (IFTA review B3), not reduced to a mileage count.
+    expect(out).not.toHaveProperty("canada");
+    expect(out.pieces.find((p) => p.jurisdiction === "ON")).toEqual({ vehicleId: "truck-a", externalId: "3:ON", jurisdiction: "ON", loaded: false, loadId: null, startOdometer: "2000.0", endOdometer: "2100.0", miles: "100.0", startedAt: "2026-07-20T10:00:00.000Z", endedAt: "2026-07-20T12:00:00.000Z" });
     expect(out.skipped).toEqual({ outsideQuarter: 1, afterAsOf: 0, unreadable: 3, duplicate: 1 });
     expect(out.pieces.map((p) => [p.externalId, p.jurisdiction, p.loaded, p.loadId, p.startOdometer, p.endOdometer, p.miles])).toEqual([
       ["1:TX", "TX", false, null, "1000.0", "1042.3", "42.3"],
       ["2:TX", "TX", true, "load-1", "1042.3", "1308.0", "265.7"],
+      ["3:ON", "ON", false, null, "2000.0", "2100.0", "100.0"],
       ["5:TX", "TX", false, null, "3000.0", "3100.0", "100.0"]
     ]);
     // The piece over the quarter's end is left out when the desk's clock is before its end.

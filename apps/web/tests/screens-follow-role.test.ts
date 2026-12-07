@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ROLES, can, type Capability } from "@/lib/roles";
-import { NAV } from "@/lib/nav";
+import { NAV, railItems } from "@/lib/nav";
 import { alertsFor, type Alert } from "@/lib/alerts";
 
 const src = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8").replace(/\r\n/g, "\n");
@@ -183,5 +183,47 @@ describe("screens switch off the controls a role cannot use", () => {
     const all = [a("INVOICE_OVERDUE"), a("READY_TO_INVOICE")];
     expect(alertsFor(all, true).map((x) => x.code)).toEqual(["INVOICE_OVERDUE", "READY_TO_INVOICE"]);
     expect(alertsFor(all, false).map((x) => x.code)).toEqual(["READY_TO_INVOICE"]);
+  });
+
+  it("IFTA is the billing office's and the whole fleet's: bill on every page, action and file, and nothing for someone limited to some terminals (IFTA review M2)", () => {
+    // bill and billing_details are the same people, so the rail's billing flag is the page's bill.
+    for (const r of ROLES) for (const grants of [[], ["bill"]]) expect(can(r, grants, "bill"), `${r} ${grants.join()}`).toBe(can(r, grants, "billing_details"));
+    const rail = NAV.flatMap((g) => g.items).find((i) => i.href === "/ifta")!;
+    expect(rail).toMatchObject({ billing: true, wholeFleet: true });
+    expect(rail.roles).toBeUndefined();
+    expect(src("src/components/desk/desk-shell.tsx")).toContain("railItems({ role: (role as Role | null) ?? null, billing: data.account.billing, limited: data.scope.limited })");
+    const has = (who: Parameters<typeof railItems>[0]) => railItems(who).some((g) => g.items.some((i) => i.href === "/ifta"));
+    expect(has({ role: "accounting", billing: true, limited: false })).toBe(true);
+    expect(has({ role: "dispatcher", billing: true, limited: false })).toBe(true); // the bill grant
+    expect(has({ role: "dispatcher", billing: false, limited: false })).toBe(false);
+    expect(has({ role: "viewer", billing: false, limited: false })).toBe(false);
+    expect(has({ role: "driver_manager", billing: false, limited: false })).toBe(false);
+    expect(has({ role: "accounting", billing: true, limited: true })).toBe(false);
+    // Every page: bill first, then the terminal refusal before anything of the return is read.
+    for (const page of ["src/app/(desk)/ifta/page.tsx", "src/app/(desk)/ifta/trucks/[id]/page.tsx", "src/app/(desk)/ifta/rates/page.tsx"]) {
+      const text = src(page).slice(src(page).indexOf("export default async function"));
+      expect(text, page).toContain('await requirePage("bill");');
+      expect(text, page).not.toContain('requirePage("read")');
+      const refused = text.indexOf("if (await iftaRefused()) return <IftaRefused />;");
+      expect(refused, page).toBeGreaterThan(text.indexOf('await requirePage("bill");'));
+      expect(refused, page).toBeLessThan(text.search(/prisma\.|iftaReturn|listIftaRates|recentQuarters\(/));
+    }
+    // Every IFTA action: bill, then the terminal refusal.
+    const actions = src("src/app/(desk)/actions.ts");
+    const names = ["calculateIftaAction", "syncIftaMileageAction", "fileIftaReturnAction", "reopenIftaReturnAction", "previewIftaRatesAction", "commitIftaRatesAction", "loadSampleIftaRatesAction", "clearIftaRatesAction"];
+    // saveIftaIdAction is the company's IFTA license details, set by an admin in Settings (IFTA review Q5): not a return action.
+    expect([...actions.matchAll(/export async function (\w*Ifta\w*Action)\(/g)].map((m) => m[1]).sort()).toEqual([...names, "saveIftaIdAction"].sort());
+    expect(actions.slice(actions.indexOf("export async function saveIftaIdAction(")), "saveIftaIdAction").toMatch(/^[^\n]*\n\s*await requireCan\("admin"\);/);
+    // The miles file (IFTA review M1) is the return's too.
+    const milesFile = ["previewMilesImportAction", "commitMilesImportAction", "clearMilesImportAction"];
+    expect([...actions.matchAll(/export async function (\w*MilesImport\w*Action)\(/g)].map((m) => m[1]).sort()).toEqual([...milesFile].sort());
+    for (const name of [...names, ...milesFile]) {
+      const body = actions.slice(actions.indexOf(`export async function ${name}(`));
+      expect(body, name).toMatch(/^[^\n]*\n\s*await requireCan\("bill"\);\n\s*if \(await iftaRefused\(\)\) return \{ ok: false, error: IFTA_LIMITED/);
+    }
+    // The files: bill and every terminal together.
+    const route = src("src/app/(desk)/export/[kind]/route.ts");
+    expect(route).toContain('const IFTA_EXPORTS: ReadonlySet<string> = new Set(["ifta", "ifta-audit", "ifta-monthly"]);');
+    expect(route).toMatch(/if \(IFTA_EXPORTS\.has\(params\.kind\)\) \{\n\s+const noBill = await guardRoute\("bill"\);\n\s+if \(noBill\) return noBill;\n\s+if \(await iftaRefused\(\)\) return new Response\(IFTA_LIMITED, \{ status: 403/);
   });
 });

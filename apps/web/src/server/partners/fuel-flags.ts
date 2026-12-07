@@ -34,19 +34,23 @@ export type FlagReading = { byId: Map<string, PurchaseFlags>; tankUnknownIds: Se
 /** The day a flag reading starts: the period's first day, or FLAG_CONTEXT_DAYS back, whichever is earlier. */
 export const flagContextStart = (viewStart: Date, now: Date): Date => new Date(Math.min(viewStart.getTime(), now.getTime() - FLAG_CONTEXT_DAYS * DAY));
 
-/** Every purchase's flags from `from` on, for the whole fleet, with what a person has cleared. `max` is the row limit (FLAG_MAX_ROWS; the scale test measures others). */
-export async function readFlags(from: Date, workspaceId = currentWorkspaceId(), max = FLAG_MAX_ROWS): Promise<FlagReading> {
+/**
+ * Every purchase's flags from `from` on, for the whole fleet, with what a person has cleared. `max` is the row limit (FLAG_MAX_ROWS; the scale test measures others). `to` (exclusive) bounds
+ * the read at the other end: IFTA reads one quarter's own purchases this way when the fleet has more than one reading takes (IFTA review M3). Fuel's own reads pass none.
+ */
+export async function readFlags(from: Date, workspaceId = currentWorkspaceId(), max = FLAG_MAX_ROWS, to?: Date): Promise<FlagReading> {
+  const posted = to ? { gte: from, lt: to } : { gte: from };
   // The purchases flat, and their trucks and clearances each in a read of their own (Fuel review 3.1): read as relations, every purchase id was bound into the clearance query, which at 20,000
   // purchases cost seconds for a list that is nearly always short.
   const [rows, trucks, reviews] = await Promise.all([
     prisma.fuelTransaction.findMany({
-      where: { workspaceId, postedAt: { gte: from } },
+      where: { workspaceId, postedAt: posted },
       select: { id: true, vehicleId: true, product: true, status: true, gallons: true, amount: true, pricePerGallon: true, discountPerGallon: true, discount: true, purchasedAt: true, postedAt: true, purchaseState: true },
       orderBy: [{ postedAt: "desc" }, { id: "asc" }],
       take: max + 1
     }),
     prisma.vehicle.findMany({ where: { workspaceId }, select: { id: true, tankCapacityGallons: true, terminal: true } }),
-    prisma.fuelFlagReview.findMany({ where: { workspaceId, fuelTransaction: { postedAt: { gte: from } } }, select: { fuelTransactionId: true, code: true, note: true, reviewedBy: true, reviewedAt: true } })
+    prisma.fuelFlagReview.findMany({ where: { workspaceId, fuelTransaction: { postedAt: posted } }, select: { fuelTransactionId: true, code: true, note: true, reviewedBy: true, reviewedAt: true } })
   ]);
   const truckOf = new Map(trucks.map((t) => [t.id, t]));
   const reviewsOf = new Map<string, typeof reviews>();

@@ -174,8 +174,11 @@ export type PartnerInvoice = {
   place: { loadId: string; lane: string | null; truck: string | null } | null;
 };
 export type PartnerFuel = { id: string; label: string; at: number; truck: string | null };
-/** A filed IFTA return and the same quarter recalculated now. Totals are exact decimal text ("123.45"); `liveTotal` is null when the recalculation has no total. */
-export type PartnerIfta = { id: string; quarter: string; filedAt: number; filedTotal: string; liveTotal: string | null; liveRatesFinal: boolean; liveMissingRate: boolean };
+/**
+ * A filed IFTA return and the same quarter recalculated now. Totals are exact decimal text ("123.45"); `liveTotal` is null when the recalculation has no total. `liveZero`: the quarter
+ * recalculated has no miles, fuel or line (a zero return, IFTA review MINOR 2), so its total of 0 stands with no rates at all.
+ */
+export type PartnerIfta = { id: string; quarter: string; filedAt: number; filedTotal: string; liveTotal: string | null; liveRatesFinal: boolean; liveMissingRate: boolean; liveZero?: boolean };
 export type PartnerRecords = { invoices: readonly PartnerInvoice[]; fuel: readonly PartnerFuel[]; ifta: readonly PartnerIfta[] };
 
 /** "123.45" or "-0.10" as whole cents (exact; never through a float sum). */
@@ -206,7 +209,7 @@ export function partnerLeaks(r: PartnerRecords): LeakItem[] {
   for (const f of r.fuel) out.push({ key: "fuel_no_discount", at: f.at, dollars: null, miles: 0, loadId: null, label: f.label, lane: null, customer: null, truck: f.truck, href: "/fuel?days=90", recordId: `fuel:${f.id}` });
   for (const q of r.ifta) {
     const base = { key: "ifta_overpaid" as const, at: q.filedAt, miles: 0, loadId: null, label: `${q.quarter} IFTA return`, lane: null, customer: null, truck: null, href: `/ifta?quarter=${q.quarter}`, recordId: `ifta:${q.id}` };
-    if (!q.liveRatesFinal || q.liveMissingRate || q.liveTotal == null) {
+    if (q.liveTotal == null || (!q.liveZero && (!q.liveRatesFinal || q.liveMissingRate))) {
       out.push({ ...base, dollars: null });
       continue;
     }

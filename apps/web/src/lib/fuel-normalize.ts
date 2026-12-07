@@ -23,6 +23,22 @@ export const CA_PROVINCES: Readonly<Record<string, string>> = {
 export const CANADA_CODES: readonly string[] = Object.keys(CA_PROVINCES);
 export const isCanadian = (state: string | null | undefined): boolean => state != null && Object.prototype.hasOwnProperty.call(CA_PROVINCES, state);
 
+/**
+ * Who is in IFTA (IFTA review B2): 58 member jurisdictions, the 48 contiguous US states and the 10 Canadian provinces. Alaska, Hawaii and the District of Columbia are not members, nor are the
+ * Northwest Territories, Yukon and Nunavut. Miles driven in a non-member still count in a return's total miles (Articles R266: total distance, taxable or not), but such a jurisdiction gets no
+ * line, no rate and no credit. Fuel keeps its own rule: `isCanadian` covers all 13 Canadian codes, so territory litres never land in US gallons.
+ */
+export const IFTA_US_MEMBERS: readonly string[] = Object.keys(US_STATES).filter((c) => c !== "AK" && c !== "HI" && c !== "DC");
+export const CA_TERRITORIES: readonly string[] = ["NT", "NU", "YT"];
+export const CA_IFTA_PROVINCES: readonly string[] = Object.keys(CA_PROVINCES).filter((c) => !CA_TERRITORIES.includes(c));
+export const IFTA_MEMBERS: readonly string[] = [...IFTA_US_MEMBERS, ...CA_IFTA_PROVINCES];
+const MEMBERS = new Set(IFTA_MEMBERS);
+const US_MEMBERS = new Set(IFTA_US_MEMBERS);
+export const isIftaMember = (code: string | null | undefined): boolean => code != null && MEMBERS.has(code);
+export const isIftaUsMember = (code: string | null | undefined): boolean => code != null && US_MEMBERS.has(code);
+/** A US jurisdiction or Canadian territory outside IFTA: its miles count toward the total and nothing else. */
+export const isNonIftaMiles = (code: string | null | undefined): boolean => code != null && !MEMBERS.has(code) && (Object.prototype.hasOwnProperty.call(US_STATES, code) || CA_TERRITORIES.includes(code));
+
 /** Every code a purchase's state can be stored as. The migration's backfill holds the same list. */
 export const JURISDICTION_CODES: readonly string[] = [...Object.keys(US_STATES), ...Object.keys(CA_PROVINCES)];
 const CODES = new Set(JURISDICTION_CODES);

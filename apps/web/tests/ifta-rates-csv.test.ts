@@ -1,8 +1,15 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { IFTA_US_MEMBERS } from "@/lib/fuel-normalize";
 import {
   autoIftaRateMap,
   checkIftaRateRows,
   cleanIftaRateMap,
+  guessIftaRateMap,
+  iftaRateFirstRow,
+  iftaRateHeader,
+  iftaRateLayout,
   iftaRateTemplate,
   isIftaQuarter,
   missingIftaRateFields,
@@ -36,6 +43,10 @@ describe("IFTA rate file: reading cells (Wave 5 step 4)", () => {
     expect(readRate("0.0000")).toBe("0.0000");
     expect(readRate("")).toBeNull();
     expect(readRate("   ")).toBeNull();
+    // Accounting-format zero, as IFTA, Inc.'s chart writes it (Oregon's diesel, a surcharge with no diesel part).
+    expect(readRate("$-")).toBe("0.0000");
+    expect(readRate(" $ - ")).toBe("0.0000");
+    expect(readRate("$ 0.3575 ")).toBe("0.3575");
   });
 
   it("refuses negative, split, over-precise, too-large and non-numeric cells with a reason", () => {
@@ -62,6 +73,11 @@ describe("IFTA rate file: reading cells (Wave 5 step 4)", () => {
     expect(readJurisdiction("District of Columbia")).toEqual({ code: "DC", surcharge: false, canada: false });
     expect(readJurisdiction("Ontario")).toEqual({ code: "ON", surcharge: false, canada: true });
     expect(readJurisdiction("Rates effective July 1")).toEqual({ code: null, surcharge: false, canada: false });
+    // IFTA, Inc.'s chart: footnote numbers and "SurChg".
+    expect(readJurisdiction("TEXAS #12")).toEqual({ code: "TX", surcharge: false, canada: false });
+    expect(readJurisdiction("KENTUCKY SurChg ")).toEqual({ code: "KY", surcharge: true, canada: false });
+    expect(readJurisdiction("INDIANA SurChg #31")).toEqual({ code: "IN", surcharge: true, canada: false });
+    expect(readJurisdiction("NEW BRUNSWICK ")).toEqual({ code: "NB", surcharge: false, canada: true });
   });
 });
 
@@ -73,19 +89,17 @@ describe("IFTA rate file: checking a file", () => {
     expect(cleanIftaRateMap({ jurisdiction: 0, rate: 0, surcharge: 7 }, 3)).toMatchObject({ jurisdiction: 0, rate: null, surcharge: null });
   });
 
-  it("keeps US rows (DC too), skips Canadian rows with a count, and keeps rate and surcharge apart", () => {
+  it("keeps the 48 US members, skips Canadian rows and non-members (AK, HI, DC) with a count, and keeps rate and surcharge apart", () => {
     const c = run(["Jurisdiction,Diesel,Surcharge", "Texas,0.20,", "DC,0.235,", "Ontario,0.143,", "Quebec,,", "Indiana,0.55,0.12", "Alaska,0.0000,"].join("\n"));
-    expect(c).toMatchObject({ total: 6, canada: 2, problemCount: 0, duplicates: 0 });
+    expect(c).toMatchObject({ total: 6, canada: 2, problemCount: 0, duplicates: 0, notMembers: ["AK", "DC"], layout: "plain", skipped: 0 });
     expect(byCode(c)).toEqual({
-      AK: { jurisdiction: "AK", rate: "0.0000", surcharge: "0.0000", status: "provisional", surchargeLine: null },
-      DC: { jurisdiction: "DC", rate: "0.2350", surcharge: "0.0000", status: "provisional", surchargeLine: null },
       IN: { jurisdiction: "IN", rate: "0.5500", surcharge: "0.1200", status: "provisional", surchargeLine: 6 },
       TX: { jurisdiction: "TX", rate: "0.2000", surcharge: "0.0000", status: "provisional", surchargeLine: null }
     });
-    expect(c.good.map((g) => g.item.jurisdiction)).toEqual(["AK", "DC", "IN", "TX"]);
-    expect(c.summary).toEqual({ jurisdictions: 4, withSurcharge: 1, final: 0, provisional: 4 });
-    expect(c.missing).toHaveLength(51 - 4);
-    expect(c.missing).not.toContain("TX");
+    expect(c.summary).toEqual({ jurisdictions: 2, withSurcharge: 1, final: 0, provisional: 2 });
+    // Missing is measured against the 48 members: AK, HI and DC are never "missing".
+    expect(c.missing).toHaveLength(48 - 2);
+    for (const j of ["TX", "AK", "HI", "DC"]) expect(c.missing).not.toContain(j);
   });
 
   it("folds a surcharge row into its state, whether the number sits in Rate or in Surcharge", () => {
@@ -163,6 +177,80 @@ describe("IFTA rate file: checking a file", () => {
   it("refuses a file that is far longer than any rate table", () => {
     const rows = ["Jurisdiction,Rate", ...Array.from({ length: 501 }, () => "Texas,0.2")];
     expect(run(rows.join("\n")).tooMany).toBe(true);
+  });
+});
+
+describe("IFTA rate file: IFTA, Inc.'s chart as it downloads (IFTA review B1)", () => {
+  // Real rows of https://www.iftach.org/taxmatrix/charts/1Q2026.csv, trimmed: title, the two-row header (and a repeat of it), U.S./Can pairs, SurChg rows, "$-", Oregon.
+  const text = readFileSync(path.join(__dirname, "fixtures", "iftach-1Q2026-trimmed.csv"), "utf8");
+  const chart = (edit: (lines: string[]) => void = () => {}) => {
+    const lines = text.split("\r\n");
+    edit(lines);
+    const table = parseCsv(lines.join("\r\n"));
+    return { table, layout: iftaRateLayout(table), map: guessIftaRateMap(table) };
+  };
+
+  it("finds the chart's header under its title, names its columns, and maps diesel without help", () => {
+    const { table, layout, map } = chart();
+    expect(layout).toEqual({ kind: "iftach", headerAt: 1, countryAt: 1 });
+    const header = iftaRateHeader(table, layout);
+    expect(header.slice(0, 5)).toEqual(["Jurisdiction", "U.S. or Can", "Gasoline", "Special Diesel", "Gasohol"]);
+    expect(map).toMatchObject({ jurisdiction: 0, rate: 3, surcharge: null });
+    expect(missingIftaRateFields(map)).toEqual([]);
+    expect(iftaRateFirstRow(table, layout).slice(0, 2)).toEqual(["ALBERTA #14", "U.S."]);
+    // A plain file is unchanged: header on line 1.
+    expect(iftaRateLayout(parseCsv(iftaRateTemplate()))).toEqual({ kind: "plain", headerAt: 0 });
+  });
+
+  it("reads the U.S. rows, folds the SurChg rows, reads $- as zero, and reads past Can lines and page headers", () => {
+    const { table, map } = chart();
+    const c = checkIftaRateRows(table, map, ctx({ quarter: "2026-Q1" }));
+    expect(c).toMatchObject({ layout: "iftach", problemCount: 0, duplicates: 0, canada: 1, notMembers: [], total: 10, skipped: 12 });
+    expect(byCode(c)).toEqual({
+      IN: { jurisdiction: "IN", rate: "0.6100", surcharge: "0.0000", status: "provisional", surchargeLine: 10 },
+      KY: { jurisdiction: "KY", rate: "0.2200", surcharge: "0.1050", status: "provisional", surchargeLine: 16 },
+      OK: { jurisdiction: "OK", rate: "0.1900", surcharge: "0.0000", status: "provisional", surchargeLine: null },
+      OR: { jurisdiction: "OR", rate: "0.0000", surcharge: "0.0000", status: "provisional", surchargeLine: null },
+      TX: { jurisdiction: "TX", rate: "0.2000", surcharge: "0.0000", status: "provisional", surchargeLine: null },
+      VA: { jurisdiction: "VA", rate: "0.3270", surcharge: "0.1430", status: "provisional", surchargeLine: 33 }
+    });
+    expect(c.good.map((g) => g.line)).toEqual([7, 13, 21, 24, 27, 30]);
+    expect(c.summary.withSurcharge).toBe(2);
+    expect(c.missing).toHaveLength(48 - 6);
+  });
+
+  it("a broken surcharge cell is a problem on its own file line, so the file cannot go in without it", () => {
+    const { table, map } = chart((lines) => {
+      lines[15] = lines[15]!.replace("$ 0.1050 ", "abc");
+    });
+    const c = checkIftaRateRows(table, map, ctx({ quarter: "2026-Q1" }));
+    expect(c.problemCount).toBe(1);
+    expect(errorsOn(c, 16)).toEqual([expect.stringContaining("not a number")]);
+    expect(byCode(c).KY).toMatchObject({ surcharge: "0.0000", surchargeLine: null });
+  });
+
+  it("a member row that lost its U.S./Can cell is said, not read past", () => {
+    const { table, map } = chart((lines) => {
+      lines[26] = lines[26]!.replace("TEXAS #12,U.S.,", "TEXAS #12,,");
+    });
+    const c = checkIftaRateRows(table, map, ctx({ quarter: "2026-Q1" }));
+    expect(errorsOn(c, 27)).toEqual([expect.stringContaining("Texas has neither U.S. nor Can")]);
+    expect(byCode(c).TX).toBeUndefined();
+  });
+
+  it("matching a column by hand keeps the chart's layout", () => {
+    const { table, layout } = chart();
+    const c = checkIftaRateRows(table, cleanIftaRateMap({ jurisdiction: 0, rate: 3 }, iftaRateHeader(table, layout).length), ctx({ quarter: "2026-Q1" }));
+    expect(c.layout).toBe("iftach");
+    expect(c.problemCount).toBe(0);
+    expect(c.good).toHaveLength(6);
+  });
+});
+
+describe("IFTA members (IFTA review B2)", () => {
+  it("are the 48 contiguous states: no AK, HI or DC", () => {
+    expect(IFTA_US_MEMBERS).toHaveLength(48);
+    for (const j of ["AK", "HI", "DC"]) expect(IFTA_US_MEMBERS).not.toContain(j);
   });
 });
 

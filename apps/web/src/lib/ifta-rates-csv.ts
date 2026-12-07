@@ -1,5 +1,5 @@
 import { toCsv } from "./csv";
-import { CA_PROVINCES, stateCode, US_STATES } from "./fuel-normalize";
+import { CA_PROVINCES, IFTA_US_MEMBERS, isIftaUsMember, stateCode, US_STATES } from "./fuel-normalize";
 import { IMPORT_MAX_PROBLEMS, type ProblemRow } from "./import-csv";
 import { matchHeader } from "./load-import";
 import { centralParts } from "./zoned";
@@ -7,12 +7,16 @@ import { centralParts } from "./zoned";
 /**
  * Loading a quarter's IFTA tax rates from a CSV (money plan Wave 5 step 4). Pure: the server reads and writes the database (server/partners/ifta-rates.ts); this decides what a file means.
  *
- * The file shape is modelled on IFTA, Inc.'s quarterly rate table. That is an ASSUMPTION, the same way the partner adapters are shaped on documents rather than a live feed: one row per
- * jurisdiction with its diesel rate, and a state that charges a surcharge either in a Surcharge column or on a second row of its own ("Kentucky Surcharge"). Either way the surcharge is folded
- * into the base state's row and kept in its own column, never added to the rate: the return credits fuel bought against `rate` only.
+ * Two shapes are read (IFTA review B1, checked against IFTA, Inc.'s real 1Q2026 chart):
+ *  - "plain": a header row, then one row per jurisdiction with its diesel rate, and a state's surcharge either in a Surcharge column or on a row of its own ("Kentucky Surcharge").
+ *  - "iftach": IFTA, Inc.'s quarterly chart as it downloads. A title line, then a two-row header ("Special" over "Diesel") that repeats on every printed page; each jurisdiction is a "U.S." row
+ *    (US dollars a US gallon) and a "Can" row (Canadian dollars a litre) and a blank line; names carry a footnote number ("TEXAS #12"); surcharges are rows of their own ("KENTUCKY SurChg");
+ *    "$-" is zero (Oregon's diesel, a surcharge with no diesel part). Only "U.S." rows are read; every other line is a layout line, skipped and counted, never a problem.
+ * Either way the surcharge is folded into the base state's row and kept in its own column, never added to the rate: the return credits fuel bought against `rate` only.
  *
- * US dollars a gallon only. US jurisdictions (DC included) are kept; Canadian provinces are counted and skipped (gap 15, Canada not handled). An empty, negative, split ("0.285/0.31") or
- * over-precise cell is a row-level problem, never a silent skip. `0.0000` is a rate (a state with no diesel tax in that column); blank is not. Rates stay exact decimal strings, no floats.
+ * US dollars a gallon only. The 48 US IFTA members are kept; Canadian provinces are counted and skipped (Canada is held, review Q1); Alaska, Hawaii and DC are not IFTA members and are counted
+ * and skipped too. An empty, negative, split ("0.285/0.31") or over-precise cell is a problem, and one problem refuses the whole file (review Q3): a rate table is imported whole or not at all.
+ * `0.0000` and "$-" are a rate of zero; blank is not. Rates stay exact decimal strings, no floats.
  */
 
 export const IFTA_QUARTER = /^\d{4}-Q[1-4]$/;
@@ -86,6 +90,8 @@ export function iftaRateTemplate(): string {
 
 /** A rate cell as an exact decimal string with 4 places ("0.2850"), or why it is not one. Blank is null. */
 export function readRate(raw: string): string | null | { error: string } {
+  // "$-" (or "$ -") is how an accounting-format sheet, IFTA, Inc.'s chart among them, writes zero.
+  if (/^\$\s*-\s*$/.test(raw.trim())) return "0.0000";
   const t = raw.trim().replace(/^\$\s*/, "");
   if (t === "") return null;
   if (/^\(.*\)$/.test(t) || /^-/.test(t) || /^\$?\s*-/.test(raw.trim())) return { error: "is negative. A tax rate is never below 0.0000." };
@@ -118,13 +124,73 @@ export function readQuarter(raw: string): string | null {
   return null;
 }
 
-/** The jurisdiction a cell names, and whether it is that state's surcharge row ("Kentucky Surcharge", "KY - surcharge", "Kentucky (surcharge)"). */
+const SURCHARGE = /\bsur\s*-?\s*(?:charge|chg)\b/gi;
+
+/** The jurisdiction a cell names, and whether it is that state's surcharge row ("Kentucky Surcharge", "KY - surcharge", "Kentucky (surcharge)", IFTA, Inc.'s "KENTUCKY SurChg", "INDIANA SurChg #31"). */
 export function readJurisdiction(raw: string): { code: string | null; surcharge: boolean; canada: boolean } {
-  const surcharge = /\bsurcharge\b/i.test(raw);
-  const name = surcharge ? raw.replace(/\bsurcharge\b/gi, "").replace(/[()[\]\-–:]/g, " ").trim() : raw;
+  const surcharge = new RegExp(SURCHARGE.source, "i").test(raw);
+  // IFTA, Inc.'s chart numbers its footnotes after the name: "TEXAS #12".
+  const bare = raw.replace(/#\s*\d+\s*$/, "").trim();
+  const name = surcharge ? bare.replace(SURCHARGE, "").replace(/[()[\]\-–:]/g, " ").trim() : bare;
   const code = stateCode(name);
   if (code == null) return { code: null, surcharge, canada: false };
   return { code, surcharge, canada: code in CA_PROVINCES };
+}
+
+// ── The file's shape ─────────────────────────────────────────────────────────────────────────────
+
+export type IftaRateLayout = { kind: "plain"; headerAt: number } | { kind: "iftach"; headerAt: number; countryAt: number };
+
+const isSpecialCell = (c: string | undefined) => /^special$/i.test((c ?? "").trim());
+const isDieselCell = (c: string | undefined) => /^diesel$/i.test((c ?? "").trim());
+const isUsCell = (c: string | undefined) => /^u\.?\s?s\.?$/i.test((c ?? "").trim());
+const isCanCell = (c: string | undefined) => /^can\.?$/i.test((c ?? "").trim());
+
+/** Which shape a file is: IFTA, Inc.'s chart when, near the top, a "Special" header has "Diesel" under it and a later row says "U.S."; otherwise a plain table with its header on line 1. */
+export function iftaRateLayout(table: readonly string[][]): IftaRateLayout {
+  for (let i = 0; i + 1 < Math.min(table.length, 12); i += 1) {
+    const at = (table[i] ?? []).findIndex(isSpecialCell);
+    if (at < 0 || !isDieselCell(table[i + 1]?.[at])) continue;
+    for (const row of table.slice(i + 2, i + 60)) {
+      const countryAt = row.findIndex(isUsCell);
+      if (countryAt >= 0) return { kind: "iftach", headerAt: i, countryAt };
+    }
+  }
+  return { kind: "plain", headerAt: 0 };
+}
+
+/** The 0-based row the jurisdictions start on. */
+const bodyStart = (layout: IftaRateLayout) => layout.headerAt + (layout.kind === "iftach" ? 2 : 1);
+
+/**
+ * The header the columns are matched against. A plain file's own header row; IFTA, Inc.'s chart reads its two header rows together ("Special Diesel"), and names its first column (the
+ * jurisdiction, blank in the file) and its U.S./Can column.
+ */
+export function iftaRateHeader(table: readonly string[][], layout: IftaRateLayout = iftaRateLayout(table)): string[] {
+  if (layout.kind === "plain") return [...(table[layout.headerAt] ?? [])];
+  const a = table[layout.headerAt] ?? [];
+  const b = table[layout.headerAt + 1] ?? [];
+  return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => {
+    const joined = `${(a[i] ?? "").trim()} ${(b[i] ?? "").trim()}`.trim();
+    if (joined !== "") return joined;
+    if (i === 0) return "Jurisdiction";
+    if (i === layout.countryAt) return "U.S. or Can";
+    return "";
+  });
+}
+
+/** The first row a preview shows next to the columns: the first jurisdiction row. */
+export function iftaRateFirstRow(table: readonly string[][], layout: IftaRateLayout = iftaRateLayout(table)): string[] {
+  const rows = table.slice(bodyStart(layout));
+  const first = layout.kind === "iftach" ? rows.find((r) => isUsCell(r[layout.countryAt])) : rows.find((r) => r.some((c) => c.trim() !== ""));
+  return [...(first ?? [])];
+}
+
+/** The first guess at which column is which. IFTA, Inc.'s chart always has its names in the first column. */
+export function guessIftaRateMap(table: readonly string[][], layout: IftaRateLayout = iftaRateLayout(table)): IftaRateMap {
+  const map = autoIftaRateMap(iftaRateHeader(table, layout));
+  if (layout.kind === "iftach" && map.jurisdiction == null && !Object.values(map).includes(0)) map.jurisdiction = 0;
+  return map;
 }
 
 // ── Checking a file ──────────────────────────────────────────────────────────────────────────────
@@ -139,10 +205,15 @@ export type IftaRateCheck = {
   problemCount: number;
   /** The same row twice (same values): left out, counted apart from the mistakes. */
   duplicates: number;
-  /** Canadian rows, counted and skipped (gap 15). */
+  /** Canadian rows, counted and skipped (Canada is held, review Q1). */
   canada: number;
+  /** Rows for a US jurisdiction outside IFTA (Alaska, Hawaii, DC), counted and skipped: their miles carry no tax line. */
+  notMembers: string[];
+  /** IFTA, Inc.'s chart only: header, title and Canadian-dollar ("Can") lines, read past and counted. Never a problem. */
+  skipped: number;
+  layout: IftaRateLayout["kind"];
   tooMany: boolean;
-  /** US jurisdictions (DC included) the kept rows do not have. */
+  /** US IFTA members (48) the kept rows do not have. */
   missing: string[];
   summary: { jurisdictions: number; withSurcharge: number; final: number; provisional: number };
 };
@@ -151,10 +222,27 @@ export type IftaRateCheckContext = { quarter: string; status: IftaRateStatus };
 
 const cell = (row: string[], at: number | null) => (at == null ? "" : (row[at] ?? "").trim());
 
-export function checkIftaRateRows(table: string[][], map: IftaRateMap, ctx: IftaRateCheckContext): IftaRateCheck {
-  const body = table.slice(1);
-  const out: IftaRateCheck = { total: 0, good: [], problems: [], problemCount: 0, duplicates: 0, canada: 0, tooMany: body.length > MAX_IFTA_RATE_ROWS, missing: [], summary: { jurisdictions: 0, withSurcharge: 0, final: 0, provisional: 0 } };
+export const emptyIftaRateCheck = (layout: IftaRateLayout["kind"] = "plain"): IftaRateCheck => ({
+  total: 0,
+  good: [],
+  problems: [],
+  problemCount: 0,
+  duplicates: 0,
+  canada: 0,
+  notMembers: [],
+  skipped: 0,
+  layout,
+  tooMany: false,
+  missing: [],
+  summary: { jurisdictions: 0, withSurcharge: 0, final: 0, provisional: 0 }
+});
+
+export function checkIftaRateRows(table: string[][], map: IftaRateMap, ctx: IftaRateCheckContext, layout: IftaRateLayout = iftaRateLayout(table)): IftaRateCheck {
+  const start = bodyStart(layout);
+  const body = table.slice(start);
+  const out: IftaRateCheck = { ...emptyIftaRateCheck(layout.kind), tooMany: body.length > MAX_IFTA_RATE_ROWS };
   if (out.tooMany) return out;
+  const notMembers = new Set<string>();
 
   type Read = { line: number; cells: string[]; code: string; surcharge: boolean; rate: string | null; extra: string | null; status: IftaRateStatus | null };
   const reads: Read[] = [];
@@ -167,10 +255,25 @@ export function checkIftaRateRows(table: string[][], map: IftaRateMap, ctx: Ifta
 
   body.forEach((row, i) => {
     if (row.every((c) => c.trim() === "")) return;
-    out.total += 1;
-    const line = i + 2;
-    const errs: string[] = [];
+    // Lines are the file's own, counted from 1.
+    const line = start + i + 1;
     const rawJ = cell(row, map.jurisdiction);
+    if (layout.kind === "iftach") {
+      const country = row[layout.countryAt];
+      if (!isUsCell(country)) {
+        // A "Can" line, a repeated page header or a title: layout, read past. A named member with neither U.S. nor Can is a row the chart has broken, and is said.
+        const named = rawJ === "" ? null : readJurisdiction(rawJ);
+        if (!isCanCell(country) && named?.code != null && isIftaUsMember(named.code)) {
+          out.total += 1;
+          fail(line, row, `${US_STATES[named.code]} has neither U.S. nor Can in column ${layout.countryAt + 1}.`);
+          return;
+        }
+        out.skipped += 1;
+        return;
+      }
+    }
+    out.total += 1;
+    const errs: string[] = [];
     if (rawJ === "") {
       fail(line, row, "Jurisdiction is empty.");
       return;
@@ -182,6 +285,10 @@ export function checkIftaRateRows(table: string[][], map: IftaRateMap, ctx: Ifta
     }
     if (j.code == null) {
       fail(line, row, `"${rawJ.slice(0, 40)}" is not a US state or DC.`);
+      return;
+    }
+    if (!isIftaUsMember(j.code)) {
+      notMembers.add(j.code);
       return;
     }
     const rate = readRate(cell(row, map.rate));
@@ -275,14 +382,15 @@ export function checkIftaRateRows(table: string[][], map: IftaRateMap, ctx: Ifta
   const lines = [...bad.entries()].sort(([x], [y]) => x - y);
   out.problemCount = lines.length;
   out.problems = lines.slice(0, IMPORT_MAX_PROBLEMS).map(([line, b]) => ({ line, errors: b.errors, cells: b.cells }));
-  out.missing = Object.keys(US_STATES).filter((c) => !byCode.has(c));
+  out.missing = IFTA_US_MEMBERS.filter((c) => !byCode.has(c));
+  out.notMembers = [...notMembers].sort();
   return out;
 }
 
 // ── Sample rates ─────────────────────────────────────────────────────────────────────────────────
 
-/** The contiguous 48 states: the IFTA members a demo fleet runs in (AK, HI and DC are not IFTA members). */
-export const SAMPLE_JURISDICTIONS: readonly string[] = Object.keys(US_STATES).filter((c) => c !== "AK" && c !== "HI" && c !== "DC");
+/** The contiguous 48 states: the US IFTA members (AK, HI and DC are not). */
+export const SAMPLE_JURISDICTIONS: readonly string[] = IFTA_US_MEMBERS;
 /** States the sample gives a surcharge, so a demo shows the surcharge column working. The NUMBERS are made up. */
 export const SAMPLE_SURCHARGE_STATES: readonly string[] = ["IN", "KY", "VA"];
 

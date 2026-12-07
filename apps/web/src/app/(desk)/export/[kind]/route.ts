@@ -1,5 +1,9 @@
 import { buildExport } from "@/server/tl/exports";
 import { guardRoute } from "@/server/tl/access";
+import { IFTA_LIMITED, iftaRefused } from "@/server/partners/ifta-access";
+
+/** The IFTA files: bill and every terminal together (IFTA review M2). `ifta-monthly` joins them in IFTA Phase 5. */
+const IFTA_EXPORTS: ReadonlySet<string> = new Set(["ifta", "ifta-audit", "ifta-monthly"]);
 
 export const dynamic = "force-dynamic";
 
@@ -23,10 +27,12 @@ export async function GET(req: Request, { params }: { params: { kind: string } }
     const noFigures = await guardRoute("figures");
     if (noFigures) return noFigures;
   }
-  // A quarter's fuel-tax return and its audit file (tax owed, fuel receipts, every mile's backing) are the billing office's, like the work behind them.
-  if (params.kind === "ifta" || params.kind === "ifta-audit") {
+  // A quarter's fuel-tax return and its audit file (tax owed, fuel receipts, every mile's backing) are the billing office's, like the work behind them, and the whole fleet's: someone limited
+  // to some terminals is refused them, as on the IFTA pages (IFTA review M2).
+  if (IFTA_EXPORTS.has(params.kind)) {
     const noBill = await guardRoute("bill");
     if (noBill) return noBill;
+    if (await iftaRefused()) return new Response(IFTA_LIMITED, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   }
   // Driver pay statements and their lines are the billing office's, like their screens; so is the 1099 file (legal names, TIN last four, addresses).
   if (params.kind === "contractor-1099" || params.kind === "settlements" || params.kind === "settlement-lines") {

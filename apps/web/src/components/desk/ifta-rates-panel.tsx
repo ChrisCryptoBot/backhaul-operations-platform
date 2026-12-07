@@ -122,8 +122,8 @@ export function IftaRatesPanel({ quarter, kept }: { quarter: string; kept: IftaR
       <section className="tl-card">
         <h2>Import {quarter}&apos;s rate table</h2>
         <p className="tl-sub fimp-lead">
-          A CSV with a header row and one row per jurisdiction: its diesel rate in US dollars a gallon, and its surcharge if it has one. Importing <b>replaces every rate kept for {quarter}</b>, so a
-          state the file leaves out has no rate afterwards.
+          IFTA, Inc.&apos;s quarterly rate chart as it downloads, or a CSV with a header row and one row per jurisdiction: its diesel rate in US dollars a gallon, and its surcharge if it has one.
+          Importing <b>replaces every rate kept for {quarter}</b>, so a state the file leaves out has no rate afterwards. A file with any row the desk cannot read is not imported at all.
         </p>
         <div className="tl-form-row">
           <button type="button" className="tl-btn" onClick={() => save("ifta-rates-template.csv", iftaRateTemplate())}>
@@ -157,6 +157,7 @@ export function IftaRatesPanel({ quarter, kept }: { quarter: string; kept: IftaR
         {preview && map ? (
           <>
             <h3>Match the columns</h3>
+            {preview.layout === "iftach" ? <p className="tl-sub">Read as IFTA, Inc.&apos;s rate chart: its U.S. rows (US dollars a gallon) and diesel column. Canadian-dollar lines and page headers are read past.</p> : null}
             {preview.missing.length > 0 ? <p className="tl-sub neg">Still needed: {preview.missing.map((m) => m.label).join(", ")}.</p> : null}
             <table className="tl-table" aria-label="Column match">
               <thead>
@@ -199,8 +200,19 @@ export function IftaRatesPanel({ quarter, kept }: { quarter: string; kept: IftaR
                 <h3>Check it</h3>
                 <p className="fimp-count">
                   <b>{n(preview.total)}</b> {preview.total === 1 ? "row" : "rows"} read · <b>{n(preview.ready)}</b> US {preview.ready === 1 ? "rate" : "rates"} to keep ({n(preview.summary.withSurcharge)} with a surcharge) · <b>{n(preview.canada)}</b> Canadian skipped ·{" "}
-                  <b>{n(preview.duplicates)}</b> repeated · <b className={preview.problemCount > 0 ? "neg" : undefined}>{n(preview.problemCount)}</b> left out for a problem
+                  {preview.layout === "iftach" ? (
+                    <>
+                      <b>{n(preview.skipped)}</b> layout {preview.skipped === 1 ? "line" : "lines"} read past ·{" "}
+                    </>
+                  ) : null}
+                  <b>{n(preview.duplicates)}</b> repeated · <b className={preview.problemCount > 0 ? "neg" : undefined}>{n(preview.problemCount)}</b> cannot be read
                 </p>
+                {preview.notMembers.length > 0 ? <p className="tl-sub">Skipped, not IFTA members: {preview.notMembers.join(", ")}. Miles there count toward total miles and carry no tax line.</p> : null}
+                {preview.problemCount > 0 ? (
+                  <p className="tl-note warn" role="alert">
+                    {n(preview.problemCount)} {preview.problemCount === 1 ? "row cannot" : "rows cannot"} be read, so this file cannot be imported: a rate table goes in whole, never with a state or surcharge missing. Fix the {preview.problemCount === 1 ? "row" : "rows"} below and choose the file again.
+                  </p>
+                ) : null}
                 {preview.notInFile.length > 0 && preview.ready > 0 ? (
                   <p className="tl-note warn">
                     Not in the file, so no rate for {quarter} after the import: {preview.notInFile.join(", ")}. A return with miles in one of them cannot be worked out until it has a rate.
@@ -208,7 +220,7 @@ export function IftaRatesPanel({ quarter, kept }: { quarter: string; kept: IftaR
                 ) : null}
                 {preview.problemCount > 0 ? (
                   <div className="dt-wrap fimp-wrap fimp-gap">
-                    <table className="dt" aria-label="Rows left out">
+                    <table className="dt" aria-label="Rows that cannot be read">
                       <thead>
                         <tr>
                           <th scope="col">Line</th>
@@ -264,12 +276,12 @@ export function IftaRatesPanel({ quarter, kept }: { quarter: string; kept: IftaR
             )}
 
             <div className="tl-form-row fimp-gap">
-              <button type="button" className="tl-btn primary" disabled={blocked || preview.ready === 0 || busy != null} aria-busy={busy === "importing" || undefined} onClick={() => void importNow()}>
+              <button type="button" className="tl-btn primary" disabled={blocked || preview.ready === 0 || preview.problemCount > 0 || busy != null} aria-busy={busy === "importing" || undefined} onClick={() => void importNow()}>
                 {busy === "importing" ? "Importing…" : replaces.count > 0 ? `Replace ${quarter}'s ${n(replaces.count)} ${replaces.sample > 0 ? "sample " : ""}rates with ${n(preview.ready)}` : `Keep ${n(preview.ready)} ${preview.ready === 1 ? "rate" : "rates"} for ${quarter}`}
               </button>
               {preview.problemCount > 0 ? (
-                <button type="button" className="tl-btn" onClick={() => save("ifta-rates-left-out.csv", problemsCsv(preview.fileHeader, preview.problems))}>
-                  Download the rows left out
+                <button type="button" className="tl-btn" onClick={() => save("ifta-rates-cannot-read.csv", problemsCsv(preview.fileHeader, preview.problems))}>
+                  Download the rows that cannot be read
                 </button>
               ) : null}
               <button type="button" className="tl-btn" onClick={reset}>

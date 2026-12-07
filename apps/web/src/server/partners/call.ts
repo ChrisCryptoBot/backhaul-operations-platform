@@ -27,9 +27,10 @@ export const PARTNER_CALL_TIMEOUT_MS = 15_000;
 
 /**
  * The capabilities whose calls are held to PARTNER_CALL_TIMEOUT_MS: payroll (pays drivers), factoring (sells and settles invoices) and accounting (QuickBooks), the calls that move or book
- * money (Invoices review Phase 5, finding 13). A hung socket there would hold a person's request, or a nightly sync, for as long as the company's server cared to wait.
+ * money (Invoices review Phase 5, finding 13). A hung socket there would hold a person's request, or a nightly sync, for as long as the company's server cared to wait. The mileage router
+ * (ifta) too (IFTA review MINOR 8): a hung route held the billing person's "Route trucks" click with the workspace about to be locked.
  */
-export const TIMED_CAPABILITIES: ReadonlySet<string> = new Set(["payroll", "factoring", "accounting", "fuel_card"]);
+export const TIMED_CAPABILITIES: ReadonlySet<string> = new Set(["payroll", "factoring", "accounting", "fuel_card", "ifta"]);
 
 /** Races a call against `timeoutMs` (clearing the timer cleanly on settlement); a throw or the clock running out answers `failed()`. */
 export async function raceTimeout<T>(call: Promise<T>, failed: () => T, timeoutMs = PARTNER_CALL_TIMEOUT_MS): Promise<T> {
@@ -151,13 +152,12 @@ export type AdapterShapes = {
         drivers: Array<{ eldDriverId: string; name: string; licenseNumber: string | null; /** The company's vehicle this driver is assigned to. */ eldVehicleId?: string | null; driveMinutes: number; shiftMinutes: number; cycleMinutes: number }>;
       };
       /**
-       * With `op: "ifta_trips"` (then `vehicles` is empty): the quarter's US pieces; the desk trucks the ELD answered for (any piece at all, so a truck it reported nothing for is not here and
-       * keeps what it had); the Canadian miles counted and not kept (gap 15); and what was left out and why.
+       * With `op: "ifta_trips"` (then `vehicles` is empty): the quarter's pieces; the desk trucks the ELD answered for (any piece at all, so a truck it reported nothing for is not here and
+       * keeps what it had); Canadian provinces and territories among the pieces like any state (IFTA review B3); and what was left out and why.
        */
       iftaTrips?: {
         pieces: IftaMilePiece[];
         answered: string[];
-        canada: Array<{ vehicleId: string; jurisdiction: string; miles: string }>;
         skipped: { outsideQuarter: number; afterAsOf: number; unreadable: number; duplicate: number };
       };
     };

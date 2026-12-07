@@ -123,6 +123,7 @@ export type AuditAction =
   | "thresholds_changed"
   | "pay_settings_changed"
   | "company_changed"
+  | "ifta_id_changed"
   | "who_files_1099_set"
   | "escrow_rate_set"
   | "customer_added"
@@ -195,6 +196,8 @@ export type AuditAction =
   | "ifta_rates_cleared"
   | "ifta_miles_synced"
   | "ifta_miles_routed"
+  | "ifta_miles_imported"
+  | "ifta_miles_import_cleared"
   | "ifta_return_filed"
   | "ifta_return_amended"
   | "ifta_return_reopened"
@@ -320,6 +323,7 @@ export const ACTION_LABEL: Record<string, string> = {
   thresholds_changed: "Thresholds changed",
   pay_settings_changed: "Driver pay defaults changed",
   company_changed: "Company details changed",
+  ifta_id_changed: "IFTA license details changed",
   who_files_1099_set: "Who files 1099s",
   escrow_rate_set: "Escrow interest rate set",
   customer_added: "Customer added",
@@ -392,6 +396,8 @@ export const ACTION_LABEL: Record<string, string> = {
   ifta_rates_cleared: "IFTA tax rates cleared",
   ifta_miles_synced: "ELD miles by state read",
   ifta_miles_routed: "Miles by state routed",
+  ifta_miles_imported: "Miles by state imported from a file",
+  ifta_miles_import_cleared: "Imported miles cleared",
   ifta_return_filed: "IFTA return filed",
   ifta_return_amended: "IFTA return filed again (amended)",
   ifta_return_reopened: "IFTA return reopened",
@@ -507,6 +513,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   thresholds_changed: "muted",
   invoice_settings_changed: "muted",
   company_changed: "muted",
+  ifta_id_changed: "muted",
   who_files_1099_set: "muted",
   escrow_rate_set: "muted",
   customer_added: "info",
@@ -579,6 +586,8 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   ifta_rates_cleared: "warn",
   ifta_miles_synced: "info",
   ifta_miles_routed: "info",
+  ifta_miles_imported: "info",
+  ifta_miles_import_cleared: "warn",
   ifta_return_filed: "ok",
   ifta_return_amended: "ok",
   ifta_return_reopened: "warn",
@@ -627,6 +636,6 @@ export const AUDIT_GROUPS: Array<{ key: string; label: string; actions: string[]
   { key: "team", label: "Team", actions: ["member_added", "member_role_changed", "member_removed", "member_scope_changed"] },
   { key: "fleet", label: "Fleet", actions: ["driver_link_code_made", "driver_linked", "driver_unlinked", "driver_added", "driver_changed", "driver_tax_changed", "deduction_added", "deduction_changed", "deduction_started", "deduction_stopped", "advance_given", "advance_paused", "advance_resumed", "driver_deactivated", "driver_reactivated", "schedule_changed", "time_off_added", "time_off_removed", "terminal_added", "terminal_renamed", "terminal_archived", "driver_home_set", "driver_code_changed", "region_added", "region_renamed", "region_archived", "terminal_region_set", "check_call", "check_call_removed", "truck_added", "truck_changed", "truck_archived", "truck_restored", "import_completed", "cost_profile_changed", "trailer_added", "trailer_changed", "trailer_archived", "trailer_restored", "trailer_hooked", "trailer_unhooked", "trailer_assigned", "dwell_adjusted", "dwell_waived", "dwell_reset"] },
   { key: "customers", label: "Customers", actions: ["customer_added", "customer_changed", "customer_authority_checked", "customer_merged", "customer_credit_set", "customer_credit_kept", "customer_credit_refunded", "customer_credit_voided", "credit_limit_override"] },
-  { key: "partners", label: "Partners", actions: ["factoring_requested", "factoring_updated", "factoring_terms_saved", "factoring_chargeback", "factoring_batch_sent", "factoring_batch_failed", "factoring_batch_cancelled", "factoring_status_imported", "accounting_accounts_saved", "accounting_synced", "eld_linked", "hos_synced", "eld_fleet_imported", "fuel_imported", "fuel_csv_imported", "fuel_csv_removed", "fuel_flag_cleared", "fuel_flag_reopened", "ifta_rates_imported", "ifta_rates_sample_loaded", "ifta_rates_cleared", "ifta_miles_synced", "ifta_miles_routed", "ifta_return_filed", "ifta_return_amended", "ifta_return_reopened", "carrier_vetted", "payroll_sent", "payroll_unconfirmed", "payroll_status_resolved", "partner_connected", "money_moving_switched", "api_key_created", "api_key_revoked", "webhook_endpoint_created", "webhook_secret_rotated", "webhook_endpoint_switched", "webhook_test_sent", "partner_event_replayed", "webhook_delivery_retried", "partner_sync_retried", "partner_issue_resolved", "partner_credentials_saved", "partner_event", "driver_link_flag"] },
-  { key: "settings", label: "Settings", actions: ["thresholds_changed", "invoice_settings_changed", "company_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
+  { key: "partners", label: "Partners", actions: ["factoring_requested", "factoring_updated", "factoring_terms_saved", "factoring_chargeback", "factoring_batch_sent", "factoring_batch_failed", "factoring_batch_cancelled", "factoring_status_imported", "accounting_accounts_saved", "accounting_synced", "eld_linked", "hos_synced", "eld_fleet_imported", "fuel_imported", "fuel_csv_imported", "fuel_csv_removed", "fuel_flag_cleared", "fuel_flag_reopened", "ifta_rates_imported", "ifta_rates_sample_loaded", "ifta_rates_cleared", "ifta_miles_synced", "ifta_miles_routed", "ifta_miles_imported", "ifta_miles_import_cleared", "ifta_return_filed", "ifta_return_amended", "ifta_return_reopened", "carrier_vetted", "payroll_sent", "payroll_unconfirmed", "payroll_status_resolved", "partner_connected", "money_moving_switched", "api_key_created", "api_key_revoked", "webhook_endpoint_created", "webhook_secret_rotated", "webhook_endpoint_switched", "webhook_test_sent", "partner_event_replayed", "webhook_delivery_retried", "partner_sync_retried", "partner_issue_resolved", "partner_credentials_saved", "partner_event", "driver_link_flag"] },
+  { key: "settings", label: "Settings", actions: ["thresholds_changed", "invoice_settings_changed", "company_changed", "ifta_id_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
 ];

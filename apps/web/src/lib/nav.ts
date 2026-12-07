@@ -16,6 +16,8 @@ export type NavItem = {
   roles?: Role[];
   /** Shown only to someone who may see driver pay (billing_details), whatever their role: a dispatcher with the billing grant too. */
   billing?: boolean;
+  /** Shown only to someone who works every terminal: a page that is the whole fleet's, like the fuel-tax return (IFTA review M2). */
+  wholeFleet?: boolean;
 };
 
 export const NAV: Array<{ label: string; items: NavItem[] }> = [
@@ -56,7 +58,8 @@ export const NAV: Array<{ label: string; items: NavItem[] }> = [
       { href: "/settlements", label: "Settlements", code: "ST", billing: true },
       { href: "/payroll", label: "Payroll", code: "PY", billing: true },
       { href: "/fuel", label: "Fuel", code: "FU", roles: ["admin", "dispatcher", "accounting"] },
-      { href: "/ifta", label: "IFTA", code: "IF", roles: ["admin", "accounting"] },
+      // The fuel-tax return is the billing office's (bill, the same people as billing_details) and the whole fleet's (IFTA review M2).
+      { href: "/ifta", label: "IFTA", code: "IF", billing: true, wholeFleet: true },
       { href: "/leaks", label: "Leak ledger", code: "LK", roles: ["admin", "accounting"] },
       { href: "/data-health", label: "Data health", code: "DH", roles: ["admin", "accounting"] },
       { href: "/kpi/moved", label: "Why it moved", code: "WM", roles: ["admin", "accounting"] },
@@ -75,6 +78,17 @@ export const NAV: Array<{ label: string; items: NavItem[] }> = [
 
 /** The code a page head wears, by the page's title. A page that is not a module (a driver, a truck) has none. */
 export const MODULE_CODE: Record<string, string> = Object.fromEntries(NAV.flatMap((g) => g.items).map((i) => [i.label, i.code]));
+
+/**
+ * The rail a person sees: an item with `roles` for those roles only (no role yet: every item), a `billing` one for someone who may see driver pay, a `wholeFleet` one for someone who works every
+ * terminal. Empty groups are dropped. The server refuses what a person may not do whether or not the link is shown.
+ */
+export function railItems(who: { role: Role | null; billing: boolean; limited: boolean }): Array<{ label: string; items: NavItem[] }> {
+  return NAV.map((group) => ({
+    ...group,
+    items: group.items.filter((i) => (!who.role || !i.roles || i.roles.includes(who.role)) && (!i.billing || who.billing) && (!i.wholeFleet || !who.limited))
+  })).filter((group) => group.items.length > 0);
+}
 
 /** The rail item a path belongs to: the longest href that is the path or a parent of it, so /fleet/map is the Radar map and not also Trucks. */
 export function activeItem(path: string): NavItem | undefined {

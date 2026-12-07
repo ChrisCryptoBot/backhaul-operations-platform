@@ -19,9 +19,11 @@ import { toCentralLocal } from "@/lib/zoned";
 import { currentWorkspaceId } from "./workspace";
 import { workspaceTimezone } from "./zone";
 import { FLAG_LABEL } from "@/lib/fuel-exceptions";
-import { PRODUCT_LABEL, STATUS_LABEL } from "@/lib/fuel-normalize";
+import { isCanadian, PRODUCT_LABEL, STATUS_LABEL } from "@/lib/fuel-normalize";
 import { fuelExportRows } from "@/server/partners/fuel-store";
-import { iftaReturnDetail } from "@/server/partners/ifta-return";
+import { iftaMonthly, iftaReturnDetail } from "@/server/partners/ifta-return";
+import { methodLabel, methodSplits } from "@/lib/ifta-mileage";
+import { pieceCounted, pieceWhy, receiptWhy } from "@/lib/ifta-return";
 import { providerName } from "@/server/partners/call";
 import { factoringLabel } from "@/server/partners/factoring";
 import { listAudit } from "./audit";
@@ -61,7 +63,7 @@ export const MAX_EXPORT_ROWS = 25_000;
  * The CSV files the desk offers. Each is built from the same functions the screen uses (the Loads filter, the KPI engine),
  * so a file always matches what was on screen when it was asked for. Dates are the Central calendar date.
  */
-export const EXPORT_KINDS = ["loads", "invoices", "settlements", "settlement-lines", "audit", "trailers", "kpi-drivers", "kpi-lanes", "kpi-brokers", "kpi-weeks", "kpi-trucks", "kpi-cash", "leaks", "leaks-weeks", "leaks-items", "data-health", "data-health-checks", "quote-decisions", "fuel", "ifta", "ifta-audit", "contractor-1099", "payroll-import"] as const;
+export const EXPORT_KINDS = ["loads", "invoices", "settlements", "settlement-lines", "audit", "trailers", "kpi-drivers", "kpi-lanes", "kpi-brokers", "kpi-weeks", "kpi-trucks", "kpi-cash", "leaks", "leaks-weeks", "leaks-items", "data-health", "data-health-checks", "quote-decisions", "fuel", "ifta", "ifta-audit", "ifta-monthly", "contractor-1099", "payroll-import"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 type Query = Record<string, string | string[] | undefined>;
@@ -390,6 +392,34 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     return { filename: name(`contractor-1099-${year}`), csv: form1099Csv(report) };
   }
 
+  if (kind === "ifta-monthly") {
+    // The monthly per-vehicle summary P560 asks for (IFTA review MINOR 6): truck by month by jurisdiction, miles and fuel, each truck-month closed by an ALL line. The route lets only the
+    // billing office covering the whole fleet ask. `truck` narrows it to one truck (the truck audit page's button).
+    const quarter = first(query.quarter) ?? "";
+    if (!/^\d{4}-Q[1-4]$/.test(quarter)) return null;
+    const truck = first(query.truck) || null;
+    const r = await iftaMonthly(quarter, { vehicleId: truck });
+    if (!r.ok) return null;
+    const dn = (v: string) => new Prisma.Decimal(v).toNumber();
+    return {
+      filename: name(`ifta-monthly-${quarter}${truck ? `-${(r.lines[0]?.truck ?? "truck").replace(/[^A-Za-z0-9]+/g, "-")}` : ""}`),
+      csv: toCsv(
+        ["Quarter", "Truck", "Month", "Jurisdiction", "Miles", "Road diesel gallons", "Tax-paid gallons", "Miles from", "Note"],
+        r.lines.map((l): CsvCell[] => [
+          quarter,
+          l.truck ?? l.vehicleId,
+          l.month ?? "Quarter total (no trip dates)",
+          l.jurisdiction,
+          dn(l.miles),
+          dn(l.gallons),
+          dn(l.taxPaidGallons),
+          l.method ? methodLabel(l.method) : "No miles",
+          l.jurisdiction === "ALL" ? "Every mile driven; road diesel on the return" : isCanadian(l.jurisdiction) ? "Canada: held off the return (fuel as written)" : pieceWhy(l.jurisdiction)
+        ])
+      )
+    };
+  }
+
   if (kind === "ifta" || kind === "ifta-audit") {
     // The quarter's return and the rows behind it, from one read (server/partners/ifta-return.ts): the screen, the audit page and both files always agree. The route lets only the billing office ask.
     const quarter = first(query.quarter) ?? "";
@@ -400,26 +430,32 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
     // Figures go in as numbers (exact decimals, read once), so a credit's minus sign is a number's, not text the CSV writer has to defuse.
     const dn = (v: string | null) => (v == null ? null : new Prisma.Decimal(v).toNumber());
     if (kind === "ifta") {
+      // The carrier's IFTA license and base jurisdiction on every row, blank when not set in Settings (IFTA review Q5; Chris: two columns, one clean table).
+      const ws = await prisma.workspace.findUnique({ where: { id: currentWorkspaceId() }, select: { iftaLicenseNumber: true, iftaBaseJurisdiction: true } });
+      const id: CsvCell[] = [ws?.iftaLicenseNumber ?? null, ws?.iftaBaseJurisdiction ?? null];
       return {
         filename: name(`ifta-${quarter}`),
         csv: toCsv(
-          ["Quarter", "Jurisdiction", "Name", "Miles", "Taxable gallons", "Tax-paid gallons", "Net gallons", "Rate", "Tax", "Surcharge rate", "Surcharge", "Total", "Fleet MPG", "Due"],
+          ["Quarter", "Jurisdiction", "Name", "Miles", "Taxable gallons", "Tax-paid gallons", "Net gallons", "Rate", "Tax", "Surcharge rate", "Surcharge", "Total", "Fleet MPG", "Due", "License", "Base jurisdiction"],
           [
-            ...r.lines.map((l): CsvCell[] => [quarter, l.jurisdiction, l.name, dn(l.miles), dn(l.taxableGallons), dn(l.taxPaidGallons), dn(l.netGallons), dn(l.rate), dn(l.tax), dn(l.surchargeRate), dn(l.surcharge), dn(l.total), dn(r.mpg), r.dueDate]),
-            [quarter, "ALL", "All jurisdictions", dn(r.miles), null, null, null, null, dn(r.tax), null, dn(r.surcharge), dn(r.total), dn(r.mpg), r.dueDate]
+            ...r.lines.map((l): CsvCell[] => [quarter, l.jurisdiction, l.name, dn(l.miles), dn(l.taxableGallons), dn(l.taxPaidGallons), dn(l.netGallons), dn(l.rate), dn(l.tax), dn(l.surchargeRate), dn(l.surcharge), dn(l.total), dn(r.mpg), r.dueDate, ...id]),
+            // Miles outside IFTA (AK, HI, DC, the territories): in ALL's miles and the MPG, with no tax (IFTA review B2).
+            ...(new Prisma.Decimal(r.nonIfta.miles).gt(0) ? [[quarter, "NON-IFTA", `Non-IFTA miles (${r.nonIfta.jurisdictions.map((j) => j.jurisdiction).join(", ")})`, dn(r.nonIfta.miles), null, null, null, null, null, null, null, null, dn(r.mpg), r.dueDate, ...id] as CsvCell[]] : []),
+            [quarter, "ALL", "All jurisdictions", dn(r.miles), null, null, null, null, dn(r.tax), null, dn(r.surcharge), dn(r.total), dn(r.mpg), r.dueDate, ...id]
           ]
         )
       };
     }
     const names = new Map(r.trucks.map((t) => [t.vehicleId, t.name]));
-    const iso = (d: Date) => d.toISOString();
+    // An imported quarter total has no trip dates (IFTA review M1): blank, never a made-up day.
+    const iso = (d: Date | null) => d?.toISOString() ?? null;
     return {
       filename: name(`ifta-audit-${quarter}${truck ? `-${(names.get(truck) ?? "truck").replace(/[^A-Za-z0-9]+/g, "-")}` : ""}`),
       csv: toCsv(
-        ["Quarter", "Record", "Truck", "Method", "Source", "Jurisdiction", "Loaded", "Load", "Start odometer", "End odometer", "Started (UTC)", "Ended (UTC)", "Miles", "Piece or receipt id", "Bought (UTC)", "Location", "Product", "Status", "Tax paid", "Gallons", "Amount", "Counted"],
+        ["Quarter", "Record", "Truck", "Method", "Source", "Jurisdiction", "Loaded", "Load", "Start odometer", "End odometer", "Started (UTC)", "Ended (UTC)", "Miles", "Piece or receipt id", "Bought (UTC)", "Location", "Product", "Status", "Tax paid", "Gallons", "Amount", "Counted", "Why"],
         [
-          ...r.pieces.map((p): CsvCell[] => [quarter, "miles", names.get(p.vehicleId) ?? p.vehicleId, p.method === "eld" ? "ELD" : "Routed", providerName(p.source), p.jurisdiction, p.loaded ? "loaded" : "empty", p.loadNumber, dn(p.startOdometer), dn(p.endOdometer), iso(p.startedAt), iso(p.endedAt), dn(p.miles), p.externalId, null, null, null, null, null, null, null, "yes"]),
-          ...r.receipts.map((f): CsvCell[] => [quarter, "fuel", f.vehicleId ? (names.get(f.vehicleId) ?? f.vehicleId) : null, null, providerName(f.provider), f.state, null, null, null, null, null, null, null, f.externalId, iso(f.at), f.location, PRODUCT_LABEL[f.product as keyof typeof PRODUCT_LABEL] ?? f.product, STATUS_LABEL[f.status as keyof typeof STATUS_LABEL] ?? f.status, f.taxPaid ? "yes" : "no", dn(f.gallons), dn(f.amount), f.counted ? "yes" : "no"])
+          ...r.pieces.map((p): CsvCell[] => [quarter, "miles", names.get(p.vehicleId) ?? p.vehicleId, methodLabel(p.method), providerName(p.source), p.jurisdiction, !methodSplits(p.method) ? "not split" : p.loaded ? "loaded" : "empty", p.loadNumber, dn(p.startOdometer), dn(p.endOdometer), iso(p.startedAt), iso(p.endedAt), dn(p.miles), p.externalId, null, null, null, null, null, null, null, pieceCounted(p.jurisdiction) ? "yes" : "no", pieceWhy(p.jurisdiction)]),
+          ...r.receipts.map((f): CsvCell[] => [quarter, "fuel", f.vehicleId ? (names.get(f.vehicleId) ?? f.vehicleId) : null, null, providerName(f.provider), f.state, null, null, null, null, null, null, null, f.externalId, iso(f.at), f.location, PRODUCT_LABEL[f.product as keyof typeof PRODUCT_LABEL] ?? f.product, STATUS_LABEL[f.status as keyof typeof STATUS_LABEL] ?? f.status, f.taxPaid ? "yes" : "no", dn(f.gallons), dn(f.amount), f.counted ? "yes" : "no", receiptWhy(f)])
         ]
       )
     };

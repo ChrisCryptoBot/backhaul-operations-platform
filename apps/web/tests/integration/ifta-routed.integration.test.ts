@@ -111,7 +111,7 @@ describe.skipIf(!run)("routed miles for trucks the ELD did not report", () => {
     await prisma.iftaMileage.deleteMany({ where: { workspaceId: W, source: "test" } });
   });
 
-  test("routing keeps each truck's legs stop by stop, loaded and empty, with no odometer, Canada counted and not kept", async () => {
+  test("routing keeps each truck's legs stop by stop, loaded and empty, with no odometer, Canada kept and its miles said apart", async () => {
     const out = await calculateIfta(Q, W, NOW);
     if (!out.ok) throw new Error(out.error);
     expect(out).toMatchObject({ provider: "promiles", quarter: Q, trucks: 3, eldTrucks: 0, replaced: 0, canadaMiles: "115.0", noStart: 1, unrouted: 0, notYet: 0 });
@@ -134,11 +134,14 @@ describe.skipIf(!run)("routed miles for trucks the ELD did not report", () => {
       ["OK", true],
       ["TX", true]
     ]);
-    // C: Michigan kept, Ontario counted only.
-    expect((await rows({ vehicleId: truckC })).map((r) => [r.jurisdiction, r.miles.toFixed(1)])).toEqual([["MI", "115.0"]]);
+    // C: Michigan and Ontario both kept; the return holds Ontario's miles as Canada's (IFTA review B3).
+    expect((await rows({ vehicleId: truckC })).map((r) => [r.jurisdiction, r.miles.toFixed(1)])).toEqual([
+      ["MI", "115.0"],
+      ["ON", "115.0"]
+    ]);
     const [event] = await audits();
-    expect(event!.summary).toContain("routed by ProMiles for 3 trucks without ELD miles");
-    expect(event!.summary).toContain("115.0 miles in Canada not counted (gap 15)");
+    expect(event!.summary).toContain("routed by ProMiles for 3 trucks without ELD or imported miles");
+    expect(event!.summary).toContain("115.0 miles in Canada kept and held off the return (the desk does not work out Canadian fuel tax)");
     expect(event!.summary).toContain("1 first load with no home base to start from");
     expect(await prisma.iftaMileage.count({ where: { workspaceId: OTHER } })).toBe(0);
   });

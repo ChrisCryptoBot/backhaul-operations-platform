@@ -40,6 +40,9 @@ import { getStoredThresholds } from "@/server/tl/thresholds";
 import { CompanyForm } from "@/components/desk/company-form";
 import { toCompanyValues } from "@/lib/company";
 import { getCompany } from "@/server/tl/company";
+import { IftaIdForm } from "@/components/desk/ifta-id-form";
+import { toIftaIdValues } from "@/lib/ifta-id";
+import { getIftaId } from "@/server/partners/ifta-id";
 import { planSummary } from "@/server/tl/plan";
 import { partnerStatus } from "@/server/partners/connections";
 import { IntegrationsPanel } from "@/components/desk/integrations-panel";
@@ -127,6 +130,8 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const seats = plan.units.find((u) => u.kind === "member")!;
   const stored = Object.fromEntries(THRESHOLD_FIELDS.map((f) => [f.key, row[f.key] ?? null])) as Record<keyof Thresholds, number | null>;
 
+  // The IFTA license and base jurisdiction sit with the company's details: the admin's (IFTA review Q5).
+  const iftaId = await getIftaId();
   const companyTab = (
     <>
       <Card title="Company" className="tl-card">
@@ -134,6 +139,12 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
           Printed at the top of every invoice and driver statement, with where a customer should send the payment. Only the name is required; a sheet prints just what is filled in.
         </p>
         <CompanyForm stored={toCompanyValues(company)} />
+      </Card>
+      <Card title="IFTA" className="tl-card">
+        <p className="tl-note" style={{ marginBottom: 14, maxWidth: "72ch" }}>
+          The fuel-tax license, printed on every row of the IFTA Return CSV. Both are optional.
+        </p>
+        <IftaIdForm stored={toIftaIdValues(iftaId)} />
       </Card>
     </>
   );

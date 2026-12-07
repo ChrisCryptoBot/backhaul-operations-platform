@@ -1412,7 +1412,7 @@ mod(
     partners="fuel card providers (`wex.ts` sandbox vs live; AtoB, Comdata, EFS, Fleet One, TCS specs only as `[SOURCED]`); EIA diesel prices (`server/fuel/eia.ts`, `/fuel/eia`, API key, outage fallback, `DieselPrice` cache); `fuel-card-sync` Edge Function contract parity.",
     compliance="IFTA Procedures Manual fuel receipt requirements (retention, date, seller, fuel type, gallons/litres, price/total, unit/purchaser ID — fetch current text `[SOURCED]`); IRS substantiation for fuel expenses & excise/DEF separation.",
     infra="weekly fuel transaction volume & matching cost at 500 trucks; `FuelTransaction` & `FuelFlagReview` schema indexes; EIA API caching & spend budget; `/export/fuel` 25k cap & CSV formula safety; cron sync timeout & Partner Issues surfacing.",
-    roles="`dispatcher` sees Fuel in the rail (`lib/nav.ts:58`) and calls `saveFuelCardAction` (`dispatch`) & `importFuelAction` (`figures`); verify whether plain dispatchers should see card rebates/discounts/totals, `driver_manager` & `viewer` server guards on `/fuel`, `/fuel/import`, `/fuel/eia`, `/export/fuel`, and terminal scoping across imported batches.",
+    roles="`dispatcher` sees Fuel in the rail (`lib/nav.ts:60`) and calls `saveFuelCardAction` (`dispatch`) & `importFuelAction` (`figures`); verify whether plain dispatchers should see card rebates/discounts/totals, `driver_manager` & `viewer` server guards on `/fuel`, `/fuel/import`, `/fuel/eia`, `/export/fuel`, and terminal scoping across imported batches.",
     ux="`fuel-import-panel` column-mapping & preview `useDraft` survival; `fuel-flag-cell` clear/reopen interaction; `LiveFuelPrice` display; 1024/1440/1500/1700 table fit in Night & Day; honest empty/unmatched states.",
 )
 
@@ -1426,10 +1426,16 @@ mod(
         "src/app/(desk)/ifta",
         "src/components/desk/ifta-filing-panel.tsx",
         "src/components/desk/ifta-rates-panel.tsx",
+        "src/components/desk/ifta-refused.tsx",
+        "src/components/desk/ifta-id-form.tsx",
+        "src/components/desk/ifta-miles-import-panel.tsx",
         "src/server/partners/ifta.ts",
+        "src/server/partners/ifta-access.ts",
+        "src/server/partners/ifta-id.ts",
         "src/server/partners/ifta-filing.ts",
         "src/server/partners/ifta-lock.ts",
         "src/server/partners/ifta-mileage.ts",
+        "src/server/partners/ifta-mileage-import.ts",
         "src/server/partners/ifta-rates.ts",
         "src/server/partners/ifta-return.ts",
         "src/server/partners/adapters/promiles.ts",
@@ -1437,8 +1443,10 @@ mod(
         "src/server/partners/call.ts",
         "src/server/partners/eld.ts",
         "src/server/geo/road-route.ts",
+        "src/lib/ifta-id.ts",
         "src/lib/ifta-legs.ts",
         "src/lib/ifta-mileage.ts",
+        "src/lib/ifta-mileage-csv.ts",
         "src/lib/ifta-return.ts",
         "src/lib/ifta-rates-csv.ts",
         "src/lib/fuel-normalize.ts",
@@ -1452,27 +1460,37 @@ mod(
         "commitIftaRatesAction",
         "loadSampleIftaRatesAction",
         "clearIftaRatesAction",
+        "saveIftaIdAction",
+        "previewMilesImportAction",
+        "commitMilesImportAction",
+        "clearMilesImportAction",
     ],
     models=["IftaMileage", "IftaReturn", "IftaReturnLine", "IftaRate"],
-    exports=["ifta", "ifta-audit"],
+    exports=["ifta", "ifta-audit", "ifta-monthly"],
     tests=[
         "tests/ifta-filing.test.ts",
+        "tests/ifta-id.test.ts",
         "tests/ifta-legs.test.ts",
+        "tests/ifta-mileage-csv.test.ts",
         "tests/ifta-mileage-motive.test.ts",
         "tests/ifta-rates-csv.test.ts",
         "tests/ifta-return.test.ts",
         "tests/ifta-screen.test.ts",
+        "tests/integration/ifta-access.integration.test.ts",
         "tests/integration/ifta-exports.integration.test.ts",
         "tests/integration/ifta-filing.integration.test.ts",
         "tests/integration/ifta-mileage.integration.test.ts",
+        "tests/integration/ifta-miles-import.integration.test.ts",
         "tests/integration/ifta-parity.integration.test.ts",
+        "tests/integration/ifta-phase5.integration.test.ts",
         "tests/integration/ifta-rates.integration.test.ts",
         "tests/integration/ifta-return.integration.test.ts",
         "tests/integration/ifta-routed.integration.test.ts",
+        "tests/perf/ifta-flags.perf.test.ts",
     ],
     phone=["supabase/functions/ifta-calculate/index.ts"],
     memory=["money-plan-status.md", "roads-never-straight-lines.md"],
-    plans=["i-want-to-focus-federated-plum.md"],
+    plans=["i-want-to-focus-federated-plum.md", "compressed-wondering-aho-of-9598cfb8-8f4f-4846-8476-1ab3949eee3b.md"],
     docs=["MONEY_PLAN.md", "PARTNER_INTEGRATION_SPEC.md", "DESIGN_BRIEF.md"],
     handoff=["Money.dc.html"],
     workflows="close a quarter: load/check jurisdiction rates (`/ifta/rates`), sync ELD jurisdiction miles or calculate routed all-miles (empty + loaded), inspect per-truck audit (`/ifta/trucks/[id]`), compute & file the return (`fileIftaReturnAction`), lock the quarter, export `/export/ifta` & `/export/ifta-audit`, or reopen for an amended return.",
@@ -1780,7 +1798,7 @@ mod(
     partners="trailer telematics (Samsara, SkyBitz, ORBCOMM — `[SOURCED]` only); reefer telematics; Motive/ELD trailer locations where ingested.",
     compliance="49 CFR Part 396 for trailers (annual inspection 396.17, maintenance 396.3 — fetch current text `[SOURCED]`); UIIA (Uniform Intermodal Interchange Agreement) if relevant — check, never assume.",
     infra="dwell computation query cost across 500+ trailers; `TrailerMove` & `UnitStay` growth; `/trailers/pick` search speed; `/export/trailers` 25k cap & formula safety.",
-    roles="`driver_manager` and `accounting` hidden in rail (`lib/nav.ts:41`): check server enforcement on `/trailers`, `/trailers/[id]`, `/trailers/import`, `/trailers/pick`, `/export/trailers`, and all 7 actions (who may waive/adjust dwell money — `dispatch` vs `bill`?); terminal fence.",
+    roles="`driver_manager` and `accounting` hidden in rail (`lib/nav.ts:43`): check server enforcement on `/trailers`, `/trailers/[id]`, `/trailers/import`, `/trailers/pick`, `/export/trailers`, and all 7 actions (who may waive/adjust dwell money — `dispatch` vs `bill`?); terminal fence.",
     ux="`unit-tabs` & hidden-by-default map; `exact durationText` on dwell; `useDraft` on `trailer-forms.tsx`, `dwell.tsx`, and import; compliance dot+word chips; 1024/1440/1500/1700 table fit & CSV parity.",
 )
 
@@ -1869,7 +1887,7 @@ mod(
     partners="ELD/telematics feeds (`motive.ts`, Samsara/Geotab as `[SOURCED]` only); Mapbox Directions & Tiles (terms on keeping routes ONLY in server memory `road-route-cache.ts`, `BACKGROUND_DIRECTIONS` budget in `warm-routes.ts`); NWS weather API (`radar-weather.ts`); `location-stream` Edge Function.",
     compliance="driver location privacy (off-duty tracking & state notice/consent laws — `[SOURCED]` only); 49 CFR 395.8 & 49 CFR 390.36 (ELD harassment limits — fetch current text `[SOURCED]`).",
     infra="`/fleet/map/data` (`mode=points`, `mode=roads`, etc.) query count & response size at 500 trucks; Mapbox directions rate & spend cap (`ServiceUsage`); `VehiclePing` DB index & `purgeOldPings` retention.",
-    roles="`accounting` excluded in rail (`lib/nav.ts:39`): check server `requirePage` on `/fleet/map` and `guardRoute` + terminal fence on `/fleet/map/data`; verify terminal scoping across points, open loads, radius results, and route inspector.",
+    roles="`accounting` excluded in rail (`lib/nav.ts:41`): check server `requirePage` on `/fleet/map` and `guardRoute` + terminal fence on `/fleet/map/data`; verify terminal scoping across points, open loads, radius results, and route inspector.",
     ux="MapLibre Night & Day contrast (`basemap/paint.ts`, `maplibre-vendor.css` cascade layer); cluster & exception filter usability; `radius-search` `useDraft`/URL persistence; split-pane layout at 1024/1440/1500/1700 without horizontal scroll.",
 )
 
@@ -1939,7 +1957,7 @@ mod(
     partners="TrueLane phone bridge (`server/bridge/messages.ts`, `purgeDriverMessages`); push notifications (`driver-push` Edge Function, FCM/APNs); SMS fallback (Twilio etc. — `[SOURCED]` only, TCPA & A2P 10DLC).",
     compliance="49 CFR 392.80 and 392.82 (prohibition on texting & hand-held mobile use while driving — fetch current text `[SOURCED]`; does the desk encourage unsafe messaging?); 49 CFR 390.6 (coercion through messages); record retention for dispatch/claim disputes; TCPA if SMS added.",
     infra="message & attachment volume at 500 drivers; `purgeDriverMessages` batching (files before rows!) in `/(public)/bridge/cron`; attachment storage limits; polling/live refresh cost.",
-    roles="`viewer` excluded from rail (`lib/nav.ts:28`) — check server `requirePage` on `/messages`, `/messages/send`, `/messages/file/[id]`, and all 3 actions; should `accounting` send messages or only billing threads?; terminal fence on threads AND `/messages/file/[id]` IDOR; upload MIME validation & inline HTML/SVG XSS on `/messages/file/[id]`.",
+    roles="`viewer` excluded from rail (`lib/nav.ts:30`) — check server `requirePage` on `/messages`, `/messages/send`, `/messages/file/[id]`, and all 3 actions; should `accounting` send messages or only billing threads?; terminal fence on threads AND `/messages/file/[id]` IDOR; upload MIME validation & inline HTML/SVG XSS on `/messages/file/[id]`.",
     ux="`composer.tsx` `useDraft` survival per selected thread (including attachments note); unread indicator & polite live region for new arrivals; split-pane thread list + view fit at 1024/1440/1500/1700 in Night & Day.",
 )
 
@@ -2084,7 +2102,7 @@ mod(
     partners="none required directly; ELD available HOS hours where connected (`eld.ts`).",
     compliance="49 CFR Part 395 (HOS 11/14, 60/70, 34-hour restart as planning constraints — `[SOURCED]` only).",
     infra="planner query cost & N+1 checks at 500 drivers (`pageSize` pagination, shift & load overlap query).",
-    roles="`accounting` excluded from rail (`lib/nav.ts:29`): check server `requirePage` on `/planner`; verify `AssignButton` is strictly gated behind `dispatch` (`CanGate` + server `assignOptionsAction`/`assignFromQueueAction`) so `viewer` and `driver_manager` see no dead buttons; terminal fence.",
+    roles="`accounting` excluded from rail (`lib/nav.ts:31`): check server `requirePage` on `/planner`; verify `AssignButton` is strictly gated behind `dispatch` (`CanGate` + server `assignOptionsAction`/`assignFromQueueAction`) so `viewer` and `driver_manager` see no dead buttons; terminal fence.",
     ux="check the known standing-rule violation documented in `no-left-edge-strips.md`: `.pl-load` chips in `src/app/(desk)/desk.css` use a 4px left-edge border strip!; 7-day grid horizontal fit at 1024/1440/1500/1700 (`check-layout.mjs`) in Night & Day; `LiveSearch` & `?start=` URL persistence; keyboard navigation across grid cells.",
 )
 
@@ -2182,7 +2200,7 @@ mod(
     partners="market rate benchmarks (DAT, Truckstop, Greenscreens — licensing/display constraints `[SOURCED]` only).",
     compliance="none specific beyond third-party market benchmark licensing terms if displayed.",
     infra="lane aggregation query count and in-memory sort/group cost over a full year of loads (~50k–100k rows at 500 trucks); `/export/kpi-lanes` CSV cap & formula injection.",
-    roles="`accounting` excluded from rail (`lib/nav.ts:48`): check server `requirePage` on `/lanes` and `/lanes/detail`, `export/kpi-lanes`, and who may set `LaneTarget` (`setLaneTargetAction` — should `viewer` be refused?); terminal fence on lane stats and detail loads.",
+    roles="`accounting` excluded from rail (`lib/nav.ts:50`): check server `requirePage` on `/lanes` and `/lanes/detail`, `export/kpi-lanes`, and who may set `LaneTarget` (`setLaneTargetAction` — should `viewer` be refused?); terminal fence on lane stats and detail loads.",
     ux="`LaneScorecard` & `LaneWeeksCard` column sorting (`LANE_SORTERS`), pagination & 1024/1440/1500/1700 table fit; `useDraft` on lane target input; clickable rows opening load drawer from `/lanes/detail`; zero left-edge strips.",
 )
 
@@ -2353,7 +2371,7 @@ mod(
     partners="none directly; phone `lib/analytics.ts` parity check.",
     compliance="none specific.",
     infra="KPI dashboard & `/kpi/choices` query count and memory usage over 50k–100k loads/year at 500 trucks; `answer-cache.ts` & `finished-totals.ts` invalidation; `/export/kpi-*` 25k caps & formula safety.",
-    roles="everyone sees KPI dashboard in rail (`lib/nav.ts:63`): check what `viewer`, `dispatcher`, and `driver_manager` see on `/kpi`, `/kpi/report`, `/kpi/choices`, and exports (`/export/kpi-cash` requires `bill`, what about margin/revenue/driver pay on `kpi-drivers` & `kpi-trucks`?); who may call `saveKpiNoteAction`?; terminal fence.",
+    roles="everyone sees KPI dashboard in rail (`lib/nav.ts:66`): check what `viewer`, `dispatcher`, and `driver_manager` see on `/kpi`, `/kpi/report`, `/kpi/choices`, and exports (`/export/kpi-cash` requires `bill`, what about margin/revenue/driver pay on `kpi-drivers` & `kpi-trucks`?); who may call `saveKpiNoteAction`?; terminal fence.",
     ux="`ChartFrame` title/unit/caption/folded formula (`DESIGN_BRIEF.md` §4 & §8); Night & Day chart contrast; `DocHead` paper-white `/kpi/report` print fidelity; filter bar live URL state (`kpi-params.ts`); `useDraft` on `KpiNote` form; 1024/1440/1500/1700 layout.",
 )
 
@@ -2572,7 +2590,7 @@ mod(
     partners="none directly; cron/webhook/partner events recording system actors clearly.",
     compliance="49 CFR Part 379 Appendix A & IRS record retention for freight/settlement/tax/write-off changes (`[SOURCED]` only); immutability — verify no code path or DB role can `UPDATE` or `DELETE` `AuditEvent` rows (outside demo showcase workspace reset).",
     infra="table growth at 500 trucks (~millions of events/year); composite DB indexes on `(workspaceId, createdAt, id)` and entity/action filters; slow `contains` text search across JSON blobs; `/export/audit` 25k cap & CSV formula safety.",
-    roles="everyone sees Audit log in the rail (`lib/nav.ts:69`): should `viewer`, `driver_manager`, or plain `dispatcher` see money diffs (driver pay, TIN changes, invoice write-offs, payroll/settlement diffs) or secrets?; terminal fence on `/audit` and `/export/audit`.",
+    roles="everyone sees Audit log in the rail (`lib/nav.ts:72`): should `viewer`, `driver_manager`, or plain `dispatcher` see money diffs (driver pay, TIN changes, invoice write-offs, payroll/settlement diffs) or secrets?; terminal fence on `/audit` and `/export/audit`.",
     ux="diff modal focus trap & Escape (`kit/modal.tsx`); server-paged table MUST NOT be client-sortable (`DESIGN_BRIEF.md` §5); `LiveForm` + `DateInput` range filters in URL; 1024/1440/1500/1700 fit in Night & Day.",
 )
 
@@ -2906,14 +2924,14 @@ if uncovered_bridge:
 LINE_ANCHORS = {
     "src/server/tl/access.ts:22-27": "grants: []",
     "src/lib/demo-session.ts:22-28": "DEMO_USERS",
-    "lib/nav.ts:28": 'label: "Messages"',
-    "lib/nav.ts:29": 'label: "Planner"',
-    "lib/nav.ts:39": 'label: "Radar map"',
-    "lib/nav.ts:41": 'label: "Trailers"',
-    "lib/nav.ts:48": 'label: "Lanes"',
-    "lib/nav.ts:58": 'label: "Fuel"',
-    "lib/nav.ts:63": 'label: "KPI dashboard"',
-    "lib/nav.ts:69": 'label: "Audit log"',
+    "lib/nav.ts:30": 'label: "Messages"',
+    "lib/nav.ts:31": 'label: "Planner"',
+    "lib/nav.ts:41": 'label: "Radar map"',
+    "lib/nav.ts:43": 'label: "Trailers"',
+    "lib/nav.ts:50": 'label: "Lanes"',
+    "lib/nav.ts:60": 'label: "Fuel"',
+    "lib/nav.ts:66": 'label: "KPI dashboard"',
+    "lib/nav.ts:72": 'label: "Audit log"',
 }
 REF_RE = re.compile(r"((?:src/)?[A-Za-z0-9_./()\[\]-]+\.(?:ts|tsx|mjs|sql|prisma)):(\d+)(?:-(\d+))?")
 cited = set()

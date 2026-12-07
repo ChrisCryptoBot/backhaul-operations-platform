@@ -9,10 +9,16 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/app/(desk)/ifta
   - src/components/desk/ifta-filing-panel.tsx
   - src/components/desk/ifta-rates-panel.tsx
+  - src/components/desk/ifta-refused.tsx
+  - src/components/desk/ifta-id-form.tsx
+  - src/components/desk/ifta-miles-import-panel.tsx
   - src/server/partners/ifta.ts
+  - src/server/partners/ifta-access.ts
+  - src/server/partners/ifta-id.ts
   - src/server/partners/ifta-filing.ts
   - src/server/partners/ifta-lock.ts
   - src/server/partners/ifta-mileage.ts
+  - src/server/partners/ifta-mileage-import.ts
   - src/server/partners/ifta-rates.ts
   - src/server/partners/ifta-return.ts
   - src/server/partners/adapters/promiles.ts
@@ -20,28 +26,36 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/server/partners/call.ts
   - src/server/partners/eld.ts
   - src/server/geo/road-route.ts
+  - src/lib/ifta-id.ts
   - src/lib/ifta-legs.ts
   - src/lib/ifta-mileage.ts
+  - src/lib/ifta-mileage-csv.ts
   - src/lib/ifta-return.ts
   - src/lib/ifta-rates-csv.ts
   - src/lib/fuel-normalize.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): calculateIftaAction, syncIftaMileageAction, fileIftaReturnAction, reopenIftaReturnAction, previewIftaRatesAction, commitIftaRatesAction, loadSampleIftaRatesAction, clearIftaRatesAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): calculateIftaAction, syncIftaMileageAction, fileIftaReturnAction, reopenIftaReturnAction, previewIftaRatesAction, commitIftaRatesAction, loadSampleIftaRatesAction, clearIftaRatesAction, saveIftaIdAction, previewMilesImportAction, commitMilesImportAction, clearMilesImportAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): IftaMileage, IftaReturn, IftaReturnLine, IftaRate
-CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): ifta, ifta-audit
+CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): ifta, ifta-audit, ifta-monthly
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/ifta-filing.test.ts
+  - tests/ifta-id.test.ts
   - tests/ifta-legs.test.ts
+  - tests/ifta-mileage-csv.test.ts
   - tests/ifta-mileage-motive.test.ts
   - tests/ifta-rates-csv.test.ts
   - tests/ifta-return.test.ts
   - tests/ifta-screen.test.ts
+  - tests/integration/ifta-access.integration.test.ts
   - tests/integration/ifta-exports.integration.test.ts
   - tests/integration/ifta-filing.integration.test.ts
   - tests/integration/ifta-mileage.integration.test.ts
+  - tests/integration/ifta-miles-import.integration.test.ts
   - tests/integration/ifta-parity.integration.test.ts
+  - tests/integration/ifta-phase5.integration.test.ts
   - tests/integration/ifta-rates.integration.test.ts
   - tests/integration/ifta-return.integration.test.ts
   - tests/integration/ifta-routed.integration.test.ts
+  - tests/perf/ifta-flags.perf.test.ts
 Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/forms-keep-fields.test.ts
   - tests/customer-wording.test.ts
@@ -58,6 +72,7 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): money-plan-status.md, roads-never-straight-lines.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\i-want-to-focus-federated-plum.md
+  - C:\Users\14698\.claude\plans\compressed-wondering-aho-of-9598cfb8-8f4f-4846-8476-1ab3949eee3b.md
 Desk docs (dispatch-desk/docs): MONEY_PLAN.md, PARTNER_INTEGRATION_SPEC.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Money.dc.html
 

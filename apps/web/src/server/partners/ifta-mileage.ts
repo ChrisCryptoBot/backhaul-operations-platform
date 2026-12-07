@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { CA_PROVINCES, US_STATES } from "@/lib/fuel-normalize";
+import { CA_PROVINCES, isCanadian, US_STATES } from "@/lib/fuel-normalize";
 import { spreadLeg, truckLegs, type IftaLeg, type LegLoad } from "@/lib/ifta-legs";
-import { countedRows, countedSource, type IftaMethod } from "@/lib/ifta-mileage";
+import { COVERS_ROUTING, countedRows, countedSource, methodRank, methodSplits, type IftaMethod } from "@/lib/ifta-mileage";
 import { isIftaQuarter } from "@/lib/ifta-rates-csv";
 import { centralInstant } from "@/lib/zoned";
 import { recordAudit } from "@/server/tl/audit";
@@ -33,7 +33,7 @@ export const quarterBounds = (quarter: string, tz: string): { from: Date; to: Da
  * The desk hands the ELD each truck's loads around the quarter (places, pickup and delivery times, loaded and empty miles) so a piece can be tied to the load it was driven on; the simulator
  * also drives the trucks from them. A read REPLACES what the answered trucks had for the quarter from that ELD, with the workspace locked, in one transaction, with one audit event: reading the
  * same quarter twice, or two reads at once, never doubles a piece (the unique key on the company's piece id is the backstop). A truck the ELD reported nothing for keeps what it had, and is
- * counted as "no ELD miles" for step 5b's routed fallback. Canadian miles are counted and said, not kept (gap 15). Only the billing office reaches it (the action checks `bill`).
+ * counted as "no ELD miles" for step 5b's routed fallback. Canadian pieces (provinces and territories) are kept like any other (IFTA review B3); the return holds Canada as a blocker. Only the billing office reaches it (the action checks `bill`).
  */
 export type IftaMileageSync =
   | {
@@ -167,15 +167,17 @@ export async function syncIftaMileage(quarter: string, now = new Date(), workspa
   const answered = answer.answered.filter((id) => known.has(id));
   const mine = new Set(answered);
   const pieces = answer.pieces.filter((p) => mine.has(p.vehicleId));
-  const canada = answer.canada.filter((c) => mine.has(c.vehicleId));
+  // Every piece is kept; the read's own figures say the US miles and the Canadian miles apart (Canada is held off the return, IFTA review B3).
+  const us = pieces.filter((p) => !isCanadian(p.jurisdiction));
+  const canada = pieces.filter((p) => isCanadian(p.jurisdiction));
   const batchId = randomUUID().replace(/-/g, "").slice(0, 16);
   const name = providerName(provider);
   const sum = (xs: Array<{ miles: string }>) => xs.reduce((s, x) => s.plus(x.miles), new Prisma.Decimal(0));
-  const miles = sum(pieces);
-  const loadedMiles = sum(pieces.filter((p) => p.loaded));
+  const miles = sum(us);
+  const loadedMiles = sum(us.filter((p) => p.loaded));
   const emptyMiles = miles.minus(loadedMiles);
   const canadaMiles = sum(canada);
-  const states = new Set(pieces.map((p) => p.jurisdiction)).size;
+  const states = new Set(us.map((p) => p.jurisdiction)).size;
   const notAnswered = trucks.length - answered.length;
   const skipped = answer.skipped;
   const left = skipped.outsideQuarter + skipped.afterAsOf + skipped.unreadable + skipped.duplicate;
@@ -217,11 +219,11 @@ export async function syncIftaMileage(quarter: string, now = new Date(), workspa
         });
       }
       const parts = [
-        pieces.length > 0
+        us.length > 0
           ? `${quarter} ELD miles read from ${name}: ${n1(miles)} miles in ${plural(states, "state", "states")} for ${plural(answered.length, "truck", "trucks")} (${n1(loadedMiles)} loaded, ${n1(emptyMiles)} empty)`
           : `${quarter} ELD miles read from ${name}: no miles reported${answered.length > 0 ? ` for ${plural(answered.length, "truck", "trucks")}` : ""}`,
         before > 0 ? `replacing ${plural(before, "piece", "pieces")}` : null,
-        canada.length > 0 ? `${n1(canadaMiles)} miles in Canada not counted (gap 15)` : null,
+        canada.length > 0 ? `${n1(canadaMiles)} miles in Canada kept and held off the return (the desk does not work out Canadian fuel tax)` : null,
         notAnswered > 0 ? `${plural(notAnswered, "truck", "trucks")} with no ELD miles` : null,
         left > 0 ? `${plural(left, "piece", "pieces")} left out` : null
       ].filter(Boolean);
@@ -241,7 +243,7 @@ export async function syncIftaMileage(quarter: string, now = new Date(), workspa
             Miles: miles.toFixed(1),
             Loaded: loadedMiles.toFixed(1),
             Empty: emptyMiles.toFixed(1),
-            "Canada, not counted (gap 15)": canadaMiles.toFixed(1),
+            "Canada, held": canadaMiles.toFixed(1),
             "Outside the quarter": String(skipped.outsideQuarter),
             "After the desk's clock": String(skipped.afterAsOf),
             Unreadable: String(skipped.unreadable),
@@ -307,10 +309,10 @@ function legStops(l: NonNullable<Awaited<ReturnType<typeof quarterLoads>>>[numbe
 type RoutedPiece = { vehicleId: string; externalId: string; jurisdiction: string; loaded: boolean; loadId: string | null; miles: string; startedAt: Date; endedAt: Date };
 
 /**
- * Route the trucks the ELD did not report and keep their legs as routed miles (`method` "routed"). ELD first, on the write: a truck with any ELD rows for the quarter is never routed (checked
- * again under the lock, so an ELD read that lands in between wins). The quarter's routed rows from this router are replaced as a whole, with the workspace locked, in one transaction, with one
+ * Route the trucks the ELD did not report and keep their legs as routed miles (`method` "routed"). ELD first, on the write: a truck with any ELD rows for the quarter, or imported rows from a
+ * miles file (IFTA review M1), is never routed (checked again under the lock, so an ELD read or an import that lands in between wins). The quarter's routed rows from this router are replaced as a whole, with the workspace locked, in one transaction, with one
  * audit event: routing again gives the same rows (the ids come from the loads and stops), never more. A leg belongs to the quarter it starts in, and one still under way at the desk's clock is
- * left for the next read. Canadian miles are counted and not kept (gap 15).
+ * left for the next read. Canadian legs are kept like any other (IFTA review B3); the return holds Canada as a blocker.
  */
 export async function routeIftaMiles(quarter: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<IftaRouteResult> {
   if (!isIftaQuarter(quarter)) return { ok: false, error: BAD_QUARTER, code: "bad_request" };
@@ -319,7 +321,8 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
   const bounds = quarterBounds(quarter, tz)!;
   const loads = await quarterLoads(workspaceId, bounds);
   if (!loads) return { ok: false, error: `${quarter} has more than ${IFTA_MAX_LOADS.toLocaleString("en-US")} loads around it, which is more than one read is worked from.`, code: "bad_request" };
-  const coveredNow = async (db: Pick<typeof prisma, "iftaMileage">) => new Set((await db.iftaMileage.groupBy({ by: ["vehicleId"], where: { workspaceId, quarter, method: "eld" } })).map((r) => r.vehicleId));
+  // Covered: the ELD reported the truck, or a miles file gave its miles (ELD > import > routed, lib/ifta-mileage.ts).
+  const coveredNow = async (db: Pick<typeof prisma, "iftaMileage">) => new Set((await db.iftaMileage.groupBy({ by: ["vehicleId"], where: { workspaceId, quarter, method: { in: [...COVERS_ROUTING] } } })).map((r) => r.vehicleId));
   const covered = await coveredNow(prisma);
 
   const byTruck = new Map<string, LegLoad[]>();
@@ -365,11 +368,9 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
   if (!result.ok) return { ok: false, error: result.message ?? "The mileage company could not be reached.", code: result.code };
   const answered = new Map(result.data.legs.map((l) => [l.id, l.jurisdictions]));
   const pieces: RoutedPiece[] = [];
-  let canadaMiles = new Prisma.Decimal(0);
   for (const leg of legs) {
     spreadLeg(leg, answered.get(legId(leg)) ?? []).forEach((p, i) => {
-      if (CA_PROVINCES[p.state] != null) canadaMiles = canadaMiles.plus(p.miles);
-      else if (US_STATES[p.state] != null) pieces.push({ vehicleId: leg.vehicleId, externalId: `${leg.key}:${i}:${p.state}`, jurisdiction: p.state, loaded: leg.loaded, loadId: leg.loadId, miles: p.miles, startedAt: new Date(p.startedAt), endedAt: new Date(p.endedAt) });
+      if (CA_PROVINCES[p.state] != null || US_STATES[p.state] != null) pieces.push({ vehicleId: leg.vehicleId, externalId: `${leg.key}:${i}:${p.state}`, jurisdiction: p.state, loaded: leg.loaded, loadId: leg.loadId, miles: p.miles, startedAt: new Date(p.startedAt), endedAt: new Date(p.endedAt) });
     });
   }
   const batchId = randomUUID().replace(/-/g, "").slice(0, 16);
@@ -414,18 +415,21 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
         });
       }
       const sum = (xs: RoutedPiece[]) => xs.reduce((s, x) => s.plus(x.miles), new Prisma.Decimal(0));
-      const miles = sum(kept);
-      const loadedMiles = sum(kept.filter((p) => p.loaded));
+      // Canadian legs are kept and said apart: held off the return (IFTA review B3).
+      const us = kept.filter((p) => !isCanadian(p.jurisdiction));
+      const canadaMiles = sum(kept.filter((p) => isCanadian(p.jurisdiction)));
+      const miles = sum(us);
+      const loadedMiles = sum(us.filter((p) => p.loaded));
       const trucks = new Set(kept.map((p) => p.vehicleId)).size;
-      const states = new Set(kept.map((p) => p.jurisdiction)).size;
+      const states = new Set(us.map((p) => p.jurisdiction)).size;
       const unrouted = result.data.skipped.unrouted;
       const parts = [
         kept.length > 0
-          ? `${quarter} miles routed by ${name} for ${plural(trucks, "truck", "trucks")} without ELD miles: ${n1(miles)} miles in ${plural(states, "state", "states")} (${n1(loadedMiles)} loaded, ${n1(miles.minus(loadedMiles))} empty)`
+          ? `${quarter} miles routed by ${name} for ${plural(trucks, "truck", "trucks")} without ELD or imported miles: ${n1(miles)} miles in ${plural(states, "state", "states")} (${n1(loadedMiles)} loaded, ${n1(miles.minus(loadedMiles))} empty)`
           : `${quarter} miles routed by ${name}: nothing to route`,
-        eld.size > 0 ? `${plural(eld.size, "truck", "trucks")} left to ELD miles` : null,
+        eld.size > 0 ? `${plural(eld.size, "truck", "trucks")} left to ELD or imported miles` : null,
         before > 0 ? `replacing ${plural(before, "piece", "pieces")}` : null,
-        canadaMiles.gt(0) ? `${n1(canadaMiles)} miles in Canada not counted (gap 15)` : null,
+        canadaMiles.gt(0) ? `${n1(canadaMiles)} miles in Canada kept and held off the return (the desk does not work out Canadian fuel tax)` : null,
         unrouted > 0 ? `${plural(unrouted, "leg", "legs")} not routed` : null,
         noStart > 0 ? `${plural(noStart, "first load", "first loads")} with no home base to start from` : null,
         untimed + tooFewStops > 0 ? `${plural(untimed + tooFewStops, "load", "loads")} with no time or fewer than two stops` : null
@@ -441,13 +445,13 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
             Quarter: quarter,
             Router: name,
             Trucks: String(trucks),
-            "Left to ELD miles": String(eld.size),
+            "Left to ELD or imported miles": String(eld.size),
             Legs: String(legs.length),
             Pieces: String(kept.length),
             Miles: miles.toFixed(1),
             Loaded: loadedMiles.toFixed(1),
             Empty: miles.minus(loadedMiles).toFixed(1),
-            "Canada, not counted (gap 15)": canadaMiles.toFixed(1),
+            "Canada, held": canadaMiles.toFixed(1),
             "Not routed": String(unrouted),
             "Under way": String(notYet),
             "No home base to start from": String(noStart),
@@ -459,7 +463,7 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
         },
         tx
       );
-      return { before, trucks, states, eldTrucks: eld.size, pieces: kept.length, miles, loadedMiles, unrouted };
+      return { before, trucks, states, eldTrucks: eld.size, pieces: kept.length, miles, loadedMiles, canadaMiles, unrouted };
     },
     { timeout: 60_000 }
   );
@@ -480,7 +484,7 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
     miles: out.miles.toFixed(1),
     loadedMiles: out.loadedMiles.toFixed(1),
     emptyMiles: out.miles.minus(out.loadedMiles).toFixed(1),
-    canadaMiles: canadaMiles.toFixed(1),
+    canadaMiles: out.canadaMiles.toFixed(1),
     untimed,
     tooFewStops,
     noStart
@@ -491,15 +495,18 @@ export async function routeIftaMiles(quarter: string, now = new Date(), workspac
 
 export type IftaQuarterMiles = {
   quarter: string;
-  trucks: Array<{ vehicleId: string; name: string | null; method: IftaMethod; source: string; miles: string; loadedMiles: string; emptyMiles: string; pieces: number; syncedAt: Date | null }>;
+  /** `loadedMiles`/`emptyMiles` null for a truck counted from a miles file: the file does not split them. */
+  trucks: Array<{ vehicleId: string; name: string | null; method: IftaMethod; source: string; miles: string; loadedMiles: string | null; emptyMiles: string | null; pieces: number; syncedAt: Date | null }>;
   states: Array<{ state: string; miles: string; loadedMiles: string; emptyMiles: string }>;
   /** How many trucks count each method and company ("ELD miles (Motive) for 6 trucks · routed (ProMiles) for 2"). */
   sources: Array<{ method: IftaMethod; source: string; trucks: number }>;
-  /** Trucks whose routed rows are set aside because the ELD reported them. */
+  /** Trucks whose routed rows are set aside because the ELD reported them or a miles file gave their miles. */
   setAside: number;
   miles: string;
+  /** Over the trucks whose miles are split (ELD and routed); `notSplit` is the imported miles beside them. */
   loadedMiles: string;
   emptyMiles: string;
+  notSplit: string;
   pieces: number;
   syncedAt: Date | null;
 };
@@ -526,7 +533,7 @@ export async function iftaQuarterMiles(quarter: string, workspaceId = currentWor
   if (!isIftaQuarter(quarter)) return null;
   const { groups, chosen, counted } = await countedMileage(quarter, workspaceId);
   const routedTrucks = new Set(groups.filter((g) => g.method === "routed").map((g) => g.vehicleId));
-  const setAside = [...routedTrucks].filter((v) => chosen.get(v)?.method === "eld").length;
+  const setAside = [...routedTrucks].filter((v) => { const c = chosen.get(v); return c != null && c.method !== "routed"; }).length;
   const names = new Map((await prisma.vehicle.findMany({ where: { workspaceId, id: { in: [...chosen.keys()] } }, select: { id: true, name: true } })).map((v) => [v.id, v.name]));
   const zero = () => new Prisma.Decimal(0);
   const add = (xs: typeof counted) => xs.reduce((s, g) => s.plus(g._sum.miles ?? 0), zero());
@@ -535,23 +542,26 @@ export async function iftaQuarterMiles(quarter: string, workspaceId = currentWor
     const loaded = add(mine.filter((g) => g.loaded));
     const all = add(mine);
     const at = mine.reduce<Date | null>((m, g) => (g._max.syncedAt && (!m || g._max.syncedAt > m) ? g._max.syncedAt : m), null);
-    return { vehicleId, name: names.get(vehicleId) ?? null, method: c.method, source: c.source, miles: all.toFixed(1), loadedMiles: loaded.toFixed(1), emptyMiles: all.minus(loaded).toFixed(1), pieces: mine.reduce((s, g) => s + g._count._all, 0), syncedAt: at };
+    const split = methodSplits(c.method);
+    return { vehicleId, name: names.get(vehicleId) ?? null, method: c.method, source: c.source, miles: all.toFixed(1), loadedMiles: split ? loaded.toFixed(1) : null, emptyMiles: split ? all.minus(loaded).toFixed(1) : null, pieces: mine.reduce((s, g) => s + g._count._all, 0), syncedAt: at };
   });
   trucks.sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.vehicleId.localeCompare(b.vehicleId));
+  // Loaded and empty by state over the split rows only; a miles file's rows are in the state's miles, not in either.
+  const splitRows = counted.filter((g) => methodSplits(g.method));
   const states = [...new Set(counted.map((g) => g.jurisdiction))].sort().map((state) => {
-    const mine = counted.filter((g) => g.jurisdiction === state);
-    const loaded = add(mine.filter((g) => g.loaded));
-    const all = add(mine);
-    return { state, miles: all.toFixed(1), loadedMiles: loaded.toFixed(1), emptyMiles: all.minus(loaded).toFixed(1) };
+    const loaded = add(splitRows.filter((g) => g.jurisdiction === state && g.loaded));
+    const empty = add(splitRows.filter((g) => g.jurisdiction === state && !g.loaded));
+    return { state, miles: add(counted.filter((g) => g.jurisdiction === state)).toFixed(1), loadedMiles: loaded.toFixed(1), emptyMiles: empty.toFixed(1) };
   });
   const bySource = new Map<string, { method: IftaMethod; source: string; trucks: number }>();
   for (const c of chosen.values()) {
     const k = `${c.method}|${c.source}`;
     bySource.set(k, { method: c.method, source: c.source, trucks: (bySource.get(k)?.trucks ?? 0) + 1 });
   }
-  const sources = [...bySource.values()].sort((a, b) => (a.method === b.method ? a.source.localeCompare(b.source) : a.method === "eld" ? -1 : 1));
+  const sources = [...bySource.values()].sort((a, b) => (a.method === b.method ? a.source.localeCompare(b.source) : methodRank(b.method) - methodRank(a.method)));
   const total = trucks.reduce((s, t) => s.plus(t.miles), zero());
-  const loadedTotal = trucks.reduce((s, t) => s.plus(t.loadedMiles), zero());
+  const loadedTotal = trucks.reduce((s, t) => s.plus(t.loadedMiles ?? 0), zero());
+  const notSplit = trucks.filter((t) => t.loadedMiles == null).reduce((s, t) => s.plus(t.miles), zero());
   return {
     quarter,
     trucks,
@@ -560,7 +570,8 @@ export async function iftaQuarterMiles(quarter: string, workspaceId = currentWor
     setAside,
     miles: total.toFixed(1),
     loadedMiles: loadedTotal.toFixed(1),
-    emptyMiles: total.minus(loadedTotal).toFixed(1),
+    emptyMiles: total.minus(notSplit).minus(loadedTotal).toFixed(1),
+    notSplit: notSplit.toFixed(1),
     pieces: trucks.reduce((s, t) => s + t.pieces, 0),
     syncedAt: trucks.reduce<Date | null>((m, t) => (t.syncedAt && (!m || t.syncedAt > m) ? t.syncedAt : m), null)
   };

@@ -5,6 +5,7 @@ import { termsFor, type LeakIntake } from "@/lib/leak-intake";
 import { LEAKS, NO_COVERAGE, buildLeakLedger, dwellForgone, loadLeaks, partnerLeaks, type LeakItem, type LeakLedger, type LedgerCoverage, type OpenDwell, type PartnerFuel, type PartnerIfta, type PartnerInvoice } from "@/lib/leaks";
 import { decimalCents } from "@/lib/money-integrity";
 import { iftaReturn } from "@/server/partners/ifta-return";
+import { isZeroReturn } from "@/lib/ifta-return";
 import { NOT_CANADIAN } from "@/server/partners/fuel-scope";
 import { batchOfChannel } from "@/lib/load-import";
 import { dwell } from "@/lib/telematics";
@@ -233,7 +234,8 @@ async function partnerItems(workspaceId: string, since: Date, terminals: readonl
       filedTotal: r.total.toFixed(2),
       liveTotal: live.ok ? live.total : null,
       liveRatesFinal: live.ok && live.rateState === "final",
-      liveMissingRate: live.ok && live.blockers.some((b) => b.code === "missing_rate")
+      liveMissingRate: live.ok && live.blockers.some((b) => b.code === "missing_rate"),
+      liveZero: live.ok && isZeroReturn(live)
     });
   }
   const scopedOnly = { invoices: invoices.filter((i) => i.scope === "in"), fuel: fuel.filter((f) => f.scope === "in"), ifta: terminals == null ? ifta : [] };

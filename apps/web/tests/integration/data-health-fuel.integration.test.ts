@@ -56,7 +56,7 @@ describe.skipIf(!run)("Data health: fuel and fuel tax", () => {
     const f = await health();
     // The fill with no state and the one on no truck carry their own flags too (step 3), so three purchases are flagged.
     expect(f).toMatchObject({ purchases: 5, flaggedPurchases: 3, noState: 1, noTruck: 1, unknownProduct: 1 });
-    expect(f.quarter).toMatchObject({ quarter: Q, dueDate: "2026-10-31", filed: false });
+    expect(f.quarter).toMatchObject({ quarter: Q, dueDate: "2026-11-02", filed: false });
     expect(f.quarter!.blockers.map((b) => b.code)).toEqual(expect.arrayContaining(["missing_rate", "open_flags"]));
     expect(f.issues.map((i) => i.key)).toEqual(["open_flags", "fuel_no_state", "fuel_no_truck", "fuel_unknown_product", "ifta_blocked"]);
   });

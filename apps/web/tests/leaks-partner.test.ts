@@ -84,6 +84,9 @@ describe("partner leak lines", () => {
     expect(keysOf(recs({ ifta: [ifta({ liveTotal: null })] }))).toEqual([["ifta_overpaid", "2026-Q3 IFTA return", null]]);
     expect(keysOf(recs({ ifta: [ifta({ liveTotal: "512.40" })] }))).toEqual([]);
     expect(keysOf(recs({ ifta: [ifta({ liveTotal: "600.00" })] }))).toEqual([]);
+    // Recalculated as a zero return (IFTA review MINOR 2): its 0 needs no rates, so what was filed is priced whatever the rate table holds.
+    expect(keysOf(recs({ ifta: [ifta({ liveTotal: "0.00", liveZero: true, liveRatesFinal: false })] }))).toEqual([["ifta_overpaid", "2026-Q3 IFTA return", 512.4]]);
+    expect(keysOf(recs({ ifta: [ifta({ liveTotal: "0.00", liveZero: false, liveRatesFinal: false })] }))).toEqual([["ifta_overpaid", "2026-Q3 IFTA return", null]]);
   });
 
   it("in the ledger: exact cent sums, the money share inside the total, the chargeback lens outside it, and each item in its week", () => {

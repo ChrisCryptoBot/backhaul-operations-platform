@@ -79,7 +79,7 @@ export function IftaEldMilesButton({ quarter, reason, again }: { quarter: string
             const parts = [
               `${quarter}: ${Number(out.miles).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ELD miles in ${out.states} ${out.states === 1 ? "state" : "states"} for ${out.trucks} ${out.trucks === 1 ? "truck" : "trucks"}`,
               out.notAnswered > 0 ? `${out.notAnswered} with no ELD miles` : null,
-              Number(out.canadaMiles) > 0 ? `${out.canadaMiles} miles in Canada not counted` : null
+              Number(out.canadaMiles) > 0 ? `${out.canadaMiles} miles in Canada kept and held: this quarter is filed outside the desk` : null
             ].filter(Boolean);
             return { ok: true, text: `${parts.join("; ")}.` };
           })
@@ -107,14 +107,14 @@ export function IftaCalcButton({ quarter, reason, again }: { quarter: string; re
             if (!out.ok) return { ok: false, error: out.error };
             const parts = [
               out.trucks > 0 ? `${quarter}: ${Number(out.miles).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} routed miles in ${out.states} ${out.states === 1 ? "state" : "states"} for ${out.trucks} ${out.trucks === 1 ? "truck" : "trucks"}` : `${quarter}: no truck to route`,
-              out.eldTrucks > 0 ? `${out.eldTrucks} left to ELD miles` : null,
+              out.eldTrucks > 0 ? `${out.eldTrucks} left to ELD or imported miles` : null,
               out.unrouted > 0 ? `${out.unrouted} ${out.unrouted === 1 ? "leg" : "legs"} not routed` : null,
               out.noStart > 0 ? `${out.noStart} with no home base to start from` : null
             ].filter(Boolean);
             return { ok: true, text: `${parts.join("; ")}.` };
           })
         }>
-        {pending ? "Routing…" : again ? "Route again" : "Route trucks without ELD miles"}
+        {pending ? "Routing…" : again ? "Route again" : "Route the other trucks"}
       </button>
       {reason ? <span className="tl-sub">{reason}</span> : null}
       <Note error={error} />

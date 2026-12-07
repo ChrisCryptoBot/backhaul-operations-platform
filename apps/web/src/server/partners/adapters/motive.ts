@@ -176,7 +176,7 @@ export function loadOfPiece(hints: readonly IftaTripHint[], startedAt: number, e
  *   - one that ends after the desk's clock is left out (afterAsOf): the desk does not take what it could not have been told yet;
  *   - an unknown jurisdiction, an unreadable time, an odometer that runs backwards or a negative distance is left out (unreadable), never guessed;
  *   - the same piece twice (company id and jurisdiction) is kept once (duplicate);
- *   - a Canadian province is counted for the truck and not kept (gap 15).
+ *   - a Canadian province or territory is kept like a US state, with its odometers and times (IFTA review B3): the return holds Canada as a blocker, never leaves it off silently.
  * A desk truck the company reported any piece for is "answered", whatever was left out of it. Miles and odometers are exact to a tenth.
  */
 export function normalizeMotiveIfta(input: EldIftaIn, answer: MotiveIftaTrips): IftaOut {
@@ -197,7 +197,6 @@ export function normalizeMotiveIfta(input: EldIftaIn, answer: MotiveIftaTrips): 
   };
 
   const pieces: IftaMilePiece[] = [];
-  const canada: IftaOut["canada"] = [];
   const answered = new Set<string>();
   const seen = new Set<string>();
   const skipped = { outsideQuarter: 0, afterAsOf: 0, unreadable: 0, duplicate: 0 };
@@ -227,11 +226,7 @@ export function normalizeMotiveIfta(input: EldIftaIn, answer: MotiveIftaTrips): 
     }
     seen.add(externalId);
     const miles = tenth(p.distance);
-    if (CA_PROVINCES[code] != null) {
-      canada.push({ vehicleId: truck.id, jurisdiction: code, miles: miles.toFixed(1) });
-      continue;
-    }
-    if (US_STATES[code] == null) {
+    if (US_STATES[code] == null && CA_PROVINCES[code] == null) {
       skipped.unreadable += 1;
       continue;
     }
@@ -250,7 +245,7 @@ export function normalizeMotiveIfta(input: EldIftaIn, answer: MotiveIftaTrips): 
     });
   }
   pieces.sort((a, b) => a.vehicleId.localeCompare(b.vehicleId) || a.startedAt.localeCompare(b.startedAt) || a.externalId.localeCompare(b.externalId));
-  return { pieces, answered: [...answered].sort(), canada, skipped };
+  return { pieces, answered: [...answered].sort(), skipped };
 }
 
 // ── The simulator ────────────────────────────────────────────────────────────────────────────
