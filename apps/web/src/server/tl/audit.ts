@@ -212,6 +212,22 @@ export async function listTruckAudit(vehicleId: string, name: string, opts: { se
 /** A cost-profile event read by someone who may not see a truck's money: what happened, not the figures. */
 export const costEventWithoutFigures = (summary: string, name: string): string => (/: fuel card /.test(summary) ? summary : `${name}: cost profile changed`);
 
+/** A trailer's history, newest first: the events carrying its id plus the CSV import summary row that added it (`(id)`). */
+export async function listTrailerAudit(trailerId: string, limit = 25, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
+  const madeBy = `%(${trailerId})%`;
+  const rows = await prisma.$queryRaw<Array<{ id: string; loadId: string | null; loadNumber: string | null; entity: string; action: string; summary: string; reason: string | null; before: Prisma.JsonValue | null; after: Prisma.JsonValue | null; actor: string; createdAt: Date }>>`
+    select e.id, e.load_id as "loadId", e.load_number as "loadNumber", e.entity, e.action, e.summary, e.reason, e.before, e.after, e.actor, e.created_at as "createdAt"
+    from audit_events e
+    where e.workspace_id = ${workspaceId}
+      and (
+        e.entity_id = ${trailerId}
+        or (e.entity_id is null and e.action = 'import_completed' and e.after::text like ${madeBy})
+      )
+    order by e.created_at desc, e.id desc
+    limit ${limit}`;
+  return rows.map(toRow);
+}
+
 /** The activity feed on a load. */
 /** `seesPay` false: the pay is taken out of the events that name it, and their before/after are left off (lib/audit-diff.ts summaryWithoutPay). */
 export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId(), opts: { seesPay?: boolean } = {}): Promise<AuditRow[]> {

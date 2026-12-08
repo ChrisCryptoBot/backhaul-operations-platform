@@ -15,7 +15,7 @@ import { numOrNull } from "./convert";
 import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
-import { truckInScope } from "@/server/partners/fuel-scope";
+import { truckInScope, trailerInScope } from "@/server/partners/fuel-scope";
 import { workspaceTimezone } from "./zone";
 
 /**
@@ -238,14 +238,17 @@ export async function getTruckWhere(ids: string[], workspaceId = currentWorkspac
   return out;
 }
 
-/** Where each of these trailers is. A hooked trailer is where its tractor is; a dropped one is where it was left, with how long it has sat. */
-export async function getTrailerWhere(ids: string[], workspaceId = currentWorkspaceId(), now = new Date()): Promise<Map<string, UnitWhere>> {
+/** Where each of these trailers is. A hooked trailer is where its tractor is; a dropped one is where it was left, with how long it has sat. Trailers plan 1.1: fenced to the person's terminals (`allowed`). */
+export async function getTrailerWhere(ids: string[], workspaceId = currentWorkspaceId(), now = new Date(), allowed?: Terminals): Promise<Map<string, UnitWhere>> {
   const out = new Map<string, UnitWhere>();
   if (ids.length === 0) return out;
+  const al = await allowedFor(workspaceId, allowed);
   const trailers = await prisma.trailer.findMany({
-    where: { workspaceId, id: { in: ids } },
+    where: { workspaceId, id: { in: ids }, ...trailerInScope(al) },
     select: { id: true, number: true, type: true, lengthFt: true, location: true, currentVehicleId: true, lastLat: true, lastLng: true, lastLocatedAt: true, unhookedAt: true, dwellRateOverride: true, dwellDaysOverride: true, dwellWaived: true }
   });
+  if (trailers.length === 0) return out;
+  const keptIds = trailers.map((t) => t.id);
   const truckIds = [...new Set(trailers.map((t) => t.currentVehicleId).filter((x): x is string => x != null))];
   const [trucks, loads, terms] = await Promise.all([
     truckIds.length
@@ -258,7 +261,7 @@ export async function getTrailerWhere(ids: string[], workspaceId = currentWorksp
         })
       : [],
     prisma.load.findMany({
-      where: { workspaceId, deletedAt: null, trailerId: { in: ids }, status: { in: OPEN_FOR_TRAILER } },
+      where: { workspaceId, deletedAt: null, trailerId: { in: keptIds }, status: { in: OPEN_FOR_TRAILER } },
       select: { id: true, loadNumber: true, status: true, trailerId: true, originAddress: true, destinationAddress: true, loadedMiles: true, stops: STOP_SELECT }
     }),
     getThresholds(workspaceId)

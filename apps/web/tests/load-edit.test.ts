@@ -156,4 +156,46 @@ describe("toEditValues", () => {
     expect(over.ok).toBe(false);
     if (!over.ok) expect(over.errors["deal.loadedMiles"]).toBeDefined();
   });
+
+  it("validates minimum truck and trailer years and maps stored years back to the form", () => {
+    const out = validateLoadEdit({ ...base(), minTruckYear: "2022", minTrailerYear: "2020" });
+    expect(out.ok).toBe(true);
+    if (out.ok) {
+      expect(out.value.minTruckYear).toBe(2022);
+      expect(out.value.minTrailerYear).toBe(2020);
+    }
+
+    const bad = validateLoadEdit({ ...base(), minTruckYear: "1970", minTrailerYear: "abc" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.errors.minTruckYear).toBeDefined();
+      expect(bad.errors.minTrailerYear).toBeDefined();
+    }
+
+    const mapped = toEditValues({
+      brokerName: "Acme",
+      quotedRevenue: "1000",
+      brokerMcNumber: null,
+      brokerPhone: null,
+      brokerEmail: null,
+      loadNumber: "AF-1",
+      poNumber: null,
+      trailerType: null,
+      weightLbs: null,
+      lengthFt: null,
+      widthFt: null,
+      loadHeightIn: null,
+      hazmatClass: null,
+      requiresLiftgate: null,
+      requiresRamp: null,
+      requiresPalletJack: null,
+      minTruckYear: 2021,
+      minTrailerYear: 2019,
+      payTermsDays: null,
+      notes: null,
+      stops: []
+    });
+    expect(mapped.minTruckYear).toBe("2021");
+    expect(mapped.minTrailerYear).toBe("2019");
+  });
 });

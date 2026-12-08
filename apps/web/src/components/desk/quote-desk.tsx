@@ -323,13 +323,13 @@ export function QuoteDesk({
   }, [values.dockWaitMinutes, values.towingPerMile, values.permitEscort, values.insuranceRider, values.marketBand]);
 
   const specFilled = (v: QuoteValues) =>
-    [v.commodity, v.pieceCount, v.palletCount, v.weightLbs, v.lengthFt, v.widthFt, v.heightIn, v.reeferSetTempF, v.reeferMinF, v.reeferMaxF, v.reeferMode, v.hazmatClass, v.hazmatUnNumber, v.hazmatPackingGroup, v.hazmatEmergencyPhone, v.detentionFreeMinutes, v.detentionHourlyRate, v.paymentTerms, v.notes, v.trailer].some((x) => (x ?? "").trim() !== "") ||
+    [v.commodity, v.pieceCount, v.palletCount, v.weightLbs, v.lengthFt, v.widthFt, v.heightIn, v.minTruckYear, v.minTrailerYear, v.reeferSetTempF, v.reeferMinF, v.reeferMaxF, v.reeferMode, v.hazmatClass, v.hazmatUnNumber, v.hazmatPackingGroup, v.hazmatEmergencyPhone, v.detentionFreeMinutes, v.detentionHourlyRate, v.paymentTerms, v.notes, v.trailer].some((x) => (x ?? "").trim() !== "") ||
     !!(v.requiresLiftgate || v.requiresRamp || v.requiresPalletJack);
   const [specOpen, setSpecOpen] = React.useState(() => !!initial && specFilled(initial.values));
   React.useEffect(() => {
     if (specFilled(values)) setSpecOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values.commodity, values.pieceCount, values.palletCount, values.weightLbs, values.lengthFt, values.widthFt, values.heightIn, values.reeferSetTempF, values.reeferMinF, values.reeferMaxF, values.reeferMode, values.hazmatClass, values.hazmatUnNumber, values.hazmatPackingGroup, values.hazmatEmergencyPhone, values.detentionFreeMinutes, values.detentionHourlyRate, values.paymentTerms, values.notes, values.trailer, values.requiresLiftgate, values.requiresRamp, values.requiresPalletJack]);
+  }, [values.commodity, values.pieceCount, values.palletCount, values.weightLbs, values.lengthFt, values.widthFt, values.heightIn, values.minTruckYear, values.minTrailerYear, values.reeferSetTempF, values.reeferMinF, values.reeferMaxF, values.reeferMode, values.hazmatClass, values.hazmatUnNumber, values.hazmatPackingGroup, values.hazmatEmergencyPhone, values.detentionFreeMinutes, values.detentionHourlyRate, values.paymentTerms, values.notes, values.trailer, values.requiresLiftgate, values.requiresRamp, values.requiresPalletJack]);
 
   // Each stop's clock, as the server last worked it out (from where the stop is), else the one the stop came with (a reopened quote, a rate confirmation). The form checks the order of the
   // stops on these; the server works them out again for every save and booking.
@@ -1752,6 +1752,16 @@ export function QuoteDesk({
                       ))}
                       {values.trailer && !TRAILER_TYPES.some((t) => t.value === values.trailer) ? <option value={values.trailer}>{values.trailer}</option> : null}
                     </select>
+                  </label>
+                  <label className="tl-field">
+                    Min truck year
+                    <input inputMode="numeric" maxLength={4} value={values.minTruckYear ?? ""} onChange={(e) => set({ minTruckYear: e.target.value })} placeholder="Any" autoComplete="off" aria-invalid={err("minTruckYear") ? true : undefined} />
+                    {err("minTruckYear") ? <span className="th-err">{err("minTruckYear")}</span> : null}
+                  </label>
+                  <label className="tl-field">
+                    Min trailer year
+                    <input inputMode="numeric" maxLength={4} value={values.minTrailerYear ?? ""} onChange={(e) => set({ minTrailerYear: e.target.value })} placeholder="Any" autoComplete="off" aria-invalid={err("minTrailerYear") ? true : undefined} />
+                    {err("minTrailerYear") ? <span className="th-err">{err("minTrailerYear")}</span> : null}
                   </label>
                   <label className="tl-field">
                     Reefer set temp (°F)

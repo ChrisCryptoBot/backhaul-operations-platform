@@ -10,11 +10,12 @@ import { trailerBlocker, trailerClearanceSoon, type TrailerCompliance } from "./
 export type TrailerFacts = TrailerCompliance & {
   number: string;
   type: string | null;
+  year?: number | null;
   maxPayloadLbs: number | null;
   lengthFt: number | null;
   currentVehicleId: string | null;
 };
-export type LoadNeeds = { trailerType: string | null; weightLbs: number | null; lengthFt: number | null; vehicleId: string | null };
+export type LoadNeeds = { trailerType: string | null; weightLbs: number | null; lengthFt: number | null; vehicleId: string | null; minTrailerYear?: number | null };
 export type TrailerFit = { blocker: string | null; warnings: string[] };
 
 export function trailerFit(load: LoadNeeds, trailer: TrailerFacts, now: Date, soonDays: number): TrailerFit {
@@ -25,6 +26,10 @@ export function trailerFit(load: LoadNeeds, trailer: TrailerFacts, now: Date, so
   if (wanted && trailer.type && !isOtherTrailer(wanted) && wanted !== trailer.type) blockers.push(`The load needs ${trailerLabel(wanted).toLowerCase()}; ${trailer.number} is ${trailerLabel(trailer.type).toLowerCase()}.`);
   if (load.weightLbs != null && trailer.maxPayloadLbs != null && load.weightLbs > trailer.maxPayloadLbs) blockers.push(`The load weighs ${load.weightLbs.toLocaleString("en-US")} lb; ${trailer.number} is rated for ${trailer.maxPayloadLbs.toLocaleString("en-US")} lb.`);
   if (load.lengthFt != null && trailer.lengthFt != null && load.lengthFt > trailer.lengthFt) blockers.push(`The load is ${load.lengthFt} ft long; ${trailer.number} is ${trailer.lengthFt} ft.`);
+  if (load.minTrailerYear != null) {
+    if (trailer.year != null && trailer.year < load.minTrailerYear) blockers.push(`The load needs a ${load.minTrailerYear} or newer trailer; ${trailer.number} is a ${trailer.year}.`);
+    else if (trailer.year == null) warnings.push(`The load needs a ${load.minTrailerYear} or newer trailer; ${trailer.number}'s model year is not on file.`);
+  }
   const why = trailerBlocker(trailer, now);
   if (why) blockers.push(`${trailer.number}: ${why.toLowerCase()}.`);
   else {

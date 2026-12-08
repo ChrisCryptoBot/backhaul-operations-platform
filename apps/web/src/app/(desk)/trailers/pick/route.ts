@@ -7,6 +7,7 @@ import { numOrNull } from "@/server/tl/convert";
 import { currentTerminal } from "@/server/tl/terminal";
 import { currentAllowed } from "@/server/tl/scope";
 import { getThresholds } from "@/server/tl/thresholds";
+import { inTerminal } from "@/server/tl/terminal-sql";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { guardRoute } from "@/server/tl/access";
 
@@ -25,7 +26,7 @@ export async function GET(request: Request) {
   const loadId = params.get("load");
   const workspaceId = currentWorkspaceId();
   const terminal = q ? await currentAllowed() : await currentTerminal();
-  const load = loadId ? await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null }, select: { trailerType: true, weightLbs: true, lengthFt: true, vehicleId: true } }) : null;
+  const load = loadId ? await prisma.load.findFirst({ where: { id: loadId, workspaceId, deletedAt: null, ...inTerminal(q ? terminal : await currentAllowed()) }, select: { trailerType: true, weightLbs: true, lengthFt: true, minTrailerYear: true, vehicleId: true } }) : null;
   const wanted = load?.trailerType && !load.trailerType.startsWith("other:") ? load.trailerType : null;
   const trailers = await prisma.trailer.findMany({
     where: {
@@ -44,8 +45,8 @@ export async function GET(request: Request) {
   const out = trailers.map((t) => {
     const fit = load
       ? trailerFit(
-          { trailerType: load.trailerType, weightLbs: load.weightLbs, lengthFt: numOrNull(load.lengthFt), vehicleId: load.vehicleId },
-          { number: t.number, type: t.type, maxPayloadLbs: t.maxPayloadLbs, lengthFt: numOrNull(t.lengthFt), currentVehicleId: t.currentVehicleId, status: t.status, registrationExpiry: t.registrationExpiry, inspectionExpiry: t.inspectionExpiry },
+          { trailerType: load.trailerType, weightLbs: load.weightLbs, lengthFt: numOrNull(load.lengthFt), minTrailerYear: load.minTrailerYear, vehicleId: load.vehicleId },
+          { number: t.number, type: t.type, year: t.year, maxPayloadLbs: t.maxPayloadLbs, lengthFt: numOrNull(t.lengthFt), currentVehicleId: t.currentVehicleId, status: t.status, registrationExpiry: t.registrationExpiry, inspectionExpiry: t.inspectionExpiry },
           now,
           soon
         )

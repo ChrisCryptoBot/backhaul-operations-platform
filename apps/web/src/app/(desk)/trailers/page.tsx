@@ -2,10 +2,12 @@ import { scopeWords } from "@/lib/scope";
 import Link from "next/link";
 import React from "react";
 import { currentTerminal } from "@/server/tl/terminal";
-import { COMPLIANCE_FILTERS, listTrailersPage } from "@/server/tl/trailers";
+import { COMPLIANCE_FILTERS, SITTING_FILTERS, listTrailersPage, trailerFleetStats, trailerTerminalChoices } from "@/server/tl/trailers";
+import { requirePage } from "@/server/tl/access";
+import { canAny } from "@/lib/roles";
 import { Pager } from "@/components/desk/pager";
 import { asPage, nextSortParam } from "@/lib/paging";
-import { PageHead } from "@/components/desk/ui";
+import { PageHead, Stat } from "@/components/desk/ui";
 import { DataTable, type Column, type Row, type SortHref } from "@/components/desk/data-table";
 import { LiveForm } from "@/components/desk/live-form";
 import { AddTrailer, TrailerRowActions } from "@/components/desk/trailer-forms";
@@ -36,6 +38,7 @@ export const dynamic = "force-dynamic";
 const COLUMNS: Column[] = [
   { key: "number", sortable: true, label: "Trailer", sticky: true, width: 110 },
   { key: "type", sortable: true, label: "Type", max: 120 },
+  { key: "year", sortable: true, label: "Year", align: "num", priority: 3 },
   { key: "length", sortable: true, label: "Length", align: "num", priority: 2 },
   { key: "plate", label: "Plate", priority: 2 },
   { key: "ownership", label: "Ownership", priority: 3 },
@@ -43,36 +46,42 @@ const COLUMNS: Column[] = [
   { key: "terminal", sortable: true, label: "Terminal", max: 130 },
   { key: "hooked", label: "Hooked to", max: 90, priority: 2 },
   { key: "now", label: "On now", priority: 2 },
-  { key: "dwell", label: "Sitting", max: 240 },
+  { key: "sitting", sortable: true, label: "Sitting", max: 240 },
   { key: "papers", label: "Papers", max: 180 },
   { key: "registration", sortable: true, label: "Registration", priority: 3 },
   { key: "inspection", sortable: true, label: "Inspection", priority: 3 },
   { key: "act", label: "" }
 ];
 
-type Params = { q?: string; sort?: string; page?: string; type?: string; status?: string; ownership?: string; compliance?: string; archived?: string; near?: string; r?: string };
+type Params = { q?: string; sort?: string; page?: string; type?: string; status?: string; ownership?: string; compliance?: string; sitting?: string; archived?: string; near?: string; r?: string };
 
-/** The trailer registry, a page at a time: search by number, plate or VIN, and filter by type, state, ownership, compliance and terminal (the header's). */
+/** The trailer registry, a page at a time: search by number, plate or VIN, and filter by type, state, ownership, compliance, sitting and terminal (the header's). */
 export default async function TrailersPage({ searchParams }: { searchParams?: Params }) {
+  const me = await requirePage("read");
+  const mayImport = canAny(me.role, me.grants, ["dispatch"]);
   const terminal = await currentTerminal();
   const type = TRAILER_TYPES.some((t) => t.value === searchParams?.type) ? searchParams?.type : undefined;
   const status = TRAILER_STATUSES.some((s) => s.key === searchParams?.status) ? searchParams?.status : undefined;
   const ownership = OWNERSHIPS.some((o) => o.key === searchParams?.ownership) ? searchParams?.ownership : undefined;
   const compliance = (COMPLIANCE_FILTERS as readonly string[]).includes(searchParams?.compliance ?? "") ? searchParams?.compliance : undefined;
+  const sitting = (SITTING_FILTERS as readonly string[]).includes(searchParams?.sitting ?? "") ? searchParams?.sitting : undefined;
   const archived = searchParams?.archived === "1";
   const nearText = searchParams?.near?.trim() ?? "";
   const rGiven = searchParams?.r ? clampRadius(searchParams.r) : null;
   const near = nearText ? await unitsNear("trailers", nearText, rGiven, currentWorkspaceId(), terminal) : null;
   const nearOk = near && !("error" in near) ? near : null;
-  const data = await listTrailersPage({ onlyIds: nearOk ? [...nearOk.miles.keys()] : undefined, q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal, type, status, ownership, compliance, archived });
   const now = new Date();
+  const [data, stats] = await Promise.all([
+    listTrailersPage({ onlyIds: nearOk ? [...nearOk.miles.keys()] : undefined, q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal, type, status, ownership, compliance, sitting, archived }, now),
+    trailerFleetStats(currentWorkspaceId(), terminal, now)
+  ]);
   // Where each trailer on this page is, for the hover: read for these rows only.
   const whereOf = await getTrailerWhere(data.rows.map((t) => t.id), currentWorkspaceId(), now);
   const radar = await getRadarData(currentWorkspaceId(), terminal);
   const mapParams = readRadarParams((k) => (k === "kind" ? "trailer" : searchParams?.[k as "near" | "r"]));
   const points = await radarPoints(radar, mapParams);
   const columns: Column[] = nearOk ? [...COLUMNS.slice(0, 3), { key: "away", label: "Away", group: "Trailer", align: "num" }, ...COLUMNS.slice(3)] : COLUMNS;
-  const sortParam = searchParams?.sort ? { key: data.sort.key as string, dir: data.sort.dir } : null;
+  const sortParam = { key: data.sort.key as string, dir: data.sort.dir };
   const href = (p: { sort?: string | null; page?: number }) => {
     const u = new URLSearchParams();
     if (data.q) u.set("q", data.q);
@@ -80,6 +89,7 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
     if (status) u.set("status", status);
     if (ownership) u.set("ownership", ownership);
     if (compliance) u.set("compliance", compliance);
+    if (sitting) u.set("sitting", sitting);
     if (archived) u.set("archived", "1");
     if (nearText) u.set("near", nearText);
     if (nearText && searchParams?.r) u.set("r", searchParams.r);
@@ -88,7 +98,7 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
     const s = u.toString();
     return s ? `/trailers?${s}` : "/trailers";
   };
-  const sortHref: SortHref = (key) => ({ href: href({ sort: nextSortParam(sortParam, key) }), dir: sortParam?.key === key ? (sortParam.dir === "asc" ? "asc" : "desc") : "none" });
+  const sortHref: SortHref = (key) => ({ href: href({ sort: nextSortParam(sortParam, key) }), dir: sortParam.key === key ? (sortParam.dir === "asc" ? "asc" : "desc") : "none" });
   const expiry = (d: Date | null, lapsed: boolean) => (d ? <span className={lapsed ? "tone-neg" : ""}>{shortDate(d)}{lapsed ? " · lapsed" : ""}</span> : <span className="dim">—</span>);
 
   const rows: Row[] = data.rows.map((t) => ({
@@ -118,7 +128,13 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
           </span>
         );
       })(),
-      type: t.type ? trailerLabel(t.type) : <span className="dim">—</span>,
+      type: (
+        <span title={[t.type ? trailerLabel(t.type) : null, t.year ? String(t.year) : null].filter(Boolean).join(" · ") || undefined}>
+          {t.type ? trailerLabel(t.type) : <span className="dim">—</span>}
+          {t.year ? <span className="fold-only">{t.year}</span> : null}
+        </span>
+      ),
+      year: t.year ?? <span className="dim">—</span>,
       length: feet(t.lengthFt),
       away: nearOk?.miles.has(t.id) ? milesText(nearOk.miles.get(t.id)!) : "—",
       plate: t.plate ? `${t.plate}${t.plateState ? ` · ${t.plateState}` : ""}` : <span className="dim">—</span>,
@@ -135,11 +151,11 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
             {t.onLoads.length > 1 ? <em className="more">+{t.onLoads.length - 1}</em> : null}
           </span>
         ),
-      dwell: t.dwell ? (
+      sitting: t.dwell ? (
         <span className="acts">
           <DwellLine compact d={t.dwell} freeHours={data.dwellTerms.freeHours} typed={t.dwellTyped} />
           <CanGate caps={["dispatch", "bill"]}>
-            <DwellAdjust trailerId={t.id} number={t.number} d={t.dwell} typed={t.dwellTyped} freeHours={data.dwellTerms.freeHours} />
+            <DwellAdjust trailerId={t.id} number={t.number} d={t.dwell} typed={t.dwellTyped} freeHours={data.dwellTerms.freeHours} stayStartedAt={t.unhookedAt?.toISOString() ?? null} />
           </CanGate>
         </span>
       ) : (
@@ -154,9 +170,11 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
       )
     }
   }));
-  const filtered = Boolean(data.q || type || status || ownership || compliance || archived);
+  const filtered = Boolean(data.q || type || status || ownership || compliance || sitting || archived || nearText);
+  const emptyTitle = archived && sitting ? "Archived trailers are not sitting" : filtered ? "No trailer matches" : "No trailers yet";
+  const emptyBody = archived && sitting ? "Archived trailers are not sitting, hooked, or on loads. Clear the sitting filter or turn off Archived to see them." : filtered ? "Try another word or filter, or clear them." : "Add one, or import a spreadsheet of them.";
 
-  const use = await unitUse("trailer");
+  const [use, terminals] = await Promise.all([unitUse("trailer"), trailerTerminalChoices()]);
   const table = (
     <>
       <div className="dt-toolbar">
@@ -188,6 +206,13 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
             <option value="soon">Due soon</option>
             <option value="ok">All good</option>
           </select>
+          <select name="sitting" defaultValue={sitting ?? ""} aria-label="Sitting">
+            <option value="">Any dwell / hook</option>
+            <option value="over">Past free time</option>
+            <option value="hooked">Hooked</option>
+            <option value="loaded">On a load</option>
+            <option value="dropped">Dropped</option>
+          </select>
           <label className="dlg-check" style={{ whiteSpace: "nowrap" }}>
             <input type="checkbox" name="archived" value="1" defaultChecked={archived} /> Archived
           </label>
@@ -196,20 +221,29 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
         <span className="dt-spacer" />
         <span className="dt-count">{data.total.toLocaleString("en-US")} {data.total === 1 ? "trailer" : "trailers"}</span>
       </div>
-      <DataTable id="trailers-table" label="Trailers" columns={columns} rows={rows} sortHref={sortHref} empty={<EmptyState icon="trailers" title={filtered ? "No trailer matches" : "No trailers yet"}>{filtered ? "Try another word or filter, or clear them." : "Add one, or import a spreadsheet of them."}</EmptyState>} />
+      <DataTable id="trailers-table" label="Trailers" columns={columns} rows={rows} sortHref={sortHref} empty={<EmptyState icon="trailers" title={emptyTitle}>{emptyBody}</EmptyState>} />
       <Pager page={data.page} pageSize={data.pageSize} total={data.total} hrefFor={(n) => href({ sort: searchParams?.sort, page: n })} newer="Previous" older="Next" />
     </>
   );
   const showMap = radar.tractors.length > 0 || radar.trailers.length > 0;
+  const exportQs = href({ sort: searchParams?.sort }).split("?")[1] ?? "";
   return (
     <>
       <PageHead title="Trailers" sub={`${scopeWords(terminal) ? `${scopeWords(terminal)}. ` : ""}Every trailer: its number, plate and papers, where it is, which tractor pulls it and what it is on. A trailer in the shop, out of service or with a lapsed date is kept off loads.`}>
-        <a className="tl-btn" href={`/export/trailers${filtered ? `?${href({}).split("?")[1] ?? ""}` : ""}`}>Export CSV</a>
-        <Link href="/trailers/import" className="tl-btn">Import from a file</Link>
+        <a className="tl-btn" href={`/export/trailers${exportQs ? `?${exportQs}` : ""}`}>Export CSV</a>
+        {mayImport ? <Link href="/trailers/import" className="tl-btn">Import from a file</Link> : null}
         <CanGate caps={["dispatch"]}>
-          <AddTrailer use={use} />
+          <AddTrailer use={use} terminals={terminals} />
         </CanGate>
       </PageHead>
+      <div className="tl-grid cols-6">
+        <Stat label="In service" value={stats.inService.toLocaleString("en-US")} href="/trailers" active={!sitting && !archived} />
+        <Stat label="Hooked" value={stats.hooked.toLocaleString("en-US")} sub={`${stats.hookedPct}% of in service`} href="/trailers?sitting=hooked" active={sitting === "hooked"} />
+        <Stat label="On a load" value={stats.onLoad.toLocaleString("en-US")} sub={`${stats.onLoadPct}% of in service`} tone={stats.onLoad > 0 ? "ok" : undefined} href="/trailers?sitting=loaded" active={sitting === "loaded"} />
+        <Stat label="Dropped" value={stats.dropped.toLocaleString("en-US")} href="/trailers?sitting=dropped" active={sitting === "dropped"} />
+        <Stat label="Past free time" value={stats.pastFree.toLocaleString("en-US")} sub={stats.waivedPastFree > 0 ? `${stats.waivedPastFree.toLocaleString("en-US")} waived` : "Over free hours"} tone={stats.pastFree - stats.waivedPastFree > 0 ? "warn" : undefined} href="/trailers?sitting=over" active={sitting === "over"} />
+        <Stat label="Trailers per tractor" value={stats.trailersPerTractor == null ? "—" : stats.trailersPerTractor.toFixed(1)} sub={`${stats.tractors.toLocaleString("en-US")} ${stats.tractors === 1 ? "tractor" : "tractors"}`} />
+      </div>
       {showMap ? <FleetMapPanel initial={points} params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=trailer${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
     </>
   );

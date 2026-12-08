@@ -107,13 +107,15 @@ describe("the quote status", () => {
 describe("what the load is: weight, size, hazmat and what it needs", () => {
   test("left blank, the load says nothing about itself", () => {
     const r = readQuote(good)!;
-    expect(r.specs).toEqual({ weightLbs: null, lengthFt: null, widthFt: null, heightIn: null, hazmatClass: null, requiresLiftgate: false, requiresRamp: false, requiresPalletJack: false });
+    expect(r.specs).toEqual({ weightLbs: null, lengthFt: null, widthFt: null, heightIn: null, hazmatClass: null, requiresLiftgate: false, requiresRamp: false, requiresPalletJack: false, minTruckYear: null });
+    expect(r.minTrailerYear).toBeNull();
     expect(validateQuote(good).ok).toBe(true);
   });
 
   test("typed, they are read as numbers and flags", () => {
-    const r = readQuote({ ...good, weightLbs: "12,500", lengthFt: "26", widthFt: "8.5", heightIn: "96", hazmatClass: " 3 ", requiresLiftgate: true, requiresPalletJack: true })!;
-    expect(r.specs).toEqual({ weightLbs: 12500, lengthFt: 26, widthFt: 8.5, heightIn: 96, hazmatClass: "3", requiresLiftgate: true, requiresRamp: false, requiresPalletJack: true });
+    const r = readQuote({ ...good, weightLbs: "12,500", lengthFt: "26", widthFt: "8.5", heightIn: "96", hazmatClass: " 3 ", requiresLiftgate: true, requiresPalletJack: true, minTruckYear: "2022", minTrailerYear: "2020" })!;
+    expect(r.specs).toEqual({ weightLbs: 12500, lengthFt: 26, widthFt: 8.5, heightIn: 96, hazmatClass: "3", requiresLiftgate: true, requiresRamp: false, requiresPalletJack: true, minTruckYear: 2022 });
+    expect(r.minTrailerYear).toBe(2020);
   });
 
   test("a figure that cannot be right is refused, in words", () => {
@@ -123,8 +125,10 @@ describe("what the load is: weight, size, hazmat and what it needs", () => {
     expect(errorsOf({ lengthFt: "0" }).lengthFt).toMatch(/above 0/);
     expect(errorsOf({ widthFt: "45" }).widthFt).toMatch(/30/);
     expect(errorsOf({ heightIn: "-4" }).heightIn).toMatch(/above 0/);
+    expect(errorsOf({ minTruckYear: "1975" }).minTruckYear).toMatch(/model year/);
+    expect(errorsOf({ minTrailerYear: "2020.5" }).minTrailerYear).toMatch(/model year/);
     expect(errorsOf({ hazmatClass: "x".repeat(21) }).hazmatClass).toMatch(/20/);
-    expect(errorsOf({ weightLbs: "44000", lengthFt: "53", widthFt: "8.5", heightIn: "162" })).toEqual({});
+    expect(errorsOf({ weightLbs: "44000", lengthFt: "53", widthFt: "8.5", heightIn: "162", minTruckYear: "2021", minTrailerYear: "2019" })).toEqual({});
   });
 });
 

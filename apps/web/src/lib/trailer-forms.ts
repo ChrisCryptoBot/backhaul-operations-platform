@@ -1,6 +1,7 @@
 import { TRAILER_TYPES } from "@/truelane/constants/trailerData";
 import { TERMINAL_MAX_LENGTH } from "./terminal";
-import { endOfCentralDay } from "./fleet-forms";
+import { endOfCentralDay, normalizeVin, VIN_FORMAT } from "./fleet-forms";
+import { readDecimal, readWhole } from "./numbers";
 import { TRAILER_STATUSES } from "./trailer-clearance";
 
 /** The Add trailer / Edit trailer form: values as typed, and the check that reads them. Pure; shared by the form, the CSV import and the server. */
@@ -17,6 +18,7 @@ export const OWNERSHIPS = [
 export type TrailerValues = {
   number: string;
   type: string;
+  year: string;
   plate: string;
   plateState: string;
   vin: string;
@@ -37,18 +39,19 @@ export type TrailerValues = {
   notes: string;
 };
 
-export const BLANK_TRAILER: TrailerValues = { number: "", type: "", plate: "", plateState: "", vin: "", ownership: "owned", lengthFt: "", widthIn: "", tareLbs: "", maxPayloadLbs: "", axles: "", hasLiftgate: "", hasETrack: "", status: "available", terminal: "", location: "", registrationExpiry: "", inspectionExpiry: "", notes: "" };
+export const BLANK_TRAILER: TrailerValues = { number: "", type: "", year: "", plate: "", plateState: "", vin: "", ownership: "owned", lengthFt: "", widthIn: "", tareLbs: "", maxPayloadLbs: "", axles: "", hasLiftgate: "", hasETrack: "", status: "available", terminal: "", location: "", registrationExpiry: "", inspectionExpiry: "", notes: "" };
 
-export type TrailerNumbers = { lengthFt: number | null; widthIn: number | null; tareLbs: number | null; maxPayloadLbs: number | null; axles: number | null; registrationExpiry: Date | null; inspectionExpiry: Date | null };
+export type TrailerNumbers = { year: number | null; lengthFt: number | null; widthIn: number | null; tareLbs: number | null; maxPayloadLbs: number | null; axles: number | null; registrationExpiry: Date | null; inspectionExpiry: Date | null };
 export type TrailerCheck = { ok: true; value: TrailerValues; numbers: TrailerNumbers } | { ok: false; errors: Partial<Record<keyof TrailerValues, string>> };
 
 export function validateTrailer(input: Raw): TrailerCheck {
   const v: TrailerValues = {
     number: str(input.number).replace(/\s+/g, " "),
     type: str(input.type),
+    year: str(input.year),
     plate: str(input.plate).toUpperCase(),
     plateState: str(input.plateState).toUpperCase(),
-    vin: str(input.vin).toUpperCase(),
+    vin: normalizeVin(str(input.vin)),
     ownership: str(input.ownership) || "owned",
     lengthFt: str(input.lengthFt),
     widthIn: str(input.widthIn),
@@ -70,22 +73,23 @@ export function validateTrailer(input: Raw): TrailerCheck {
   if (v.type && !TRAILER_TYPES.some((t) => t.value === v.type)) errors.type = "Pick a type from the list.";
   if (v.plate.length > 15) errors.plate = "That plate is too long.";
   if (v.plateState && !/^[A-Z]{2}$/.test(v.plateState)) errors.plateState = "Two letters, for example TX.";
-  if (v.vin && !/^[A-HJ-NPR-Z0-9]{17}$/.test(v.vin)) errors.vin = "A VIN is 17 letters and digits (no I, O or Q).";
+  if (v.vin && !VIN_FORMAT.test(v.vin)) errors.vin = "A VIN is 17 letters and digits (no I, O or Q).";
   if (!OWNERSHIPS.some((o) => o.key === v.ownership)) errors.ownership = "Owned, leased, a customer's or pool.";
   if (!TRAILER_STATUSES.some((s) => s.key === v.status)) errors.status = "Pick a status from the list.";
   if (v.terminal.length > TERMINAL_MAX_LENGTH) errors.terminal = "That terminal name is too long.";
   if (v.location.length > 80) errors.location = "That location is too long.";
   if (v.notes.length > 1000) errors.notes = "Notes are 1,000 characters at most.";
-  const number = (key: "lengthFt" | "widthIn" | "tareLbs" | "maxPayloadLbs" | "axles", min: number, max: number, whole: boolean, message: string): number | null => {
+  const number = (key: "year" | "lengthFt" | "widthIn" | "tareLbs" | "maxPayloadLbs" | "axles", min: number, max: number, whole: boolean, message: string): number | null => {
     if (!v[key]) return null;
-    const n = Number(v[key]);
-    if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) {
+    const n = whole ? readWhole(v[key]) : readDecimal(v[key]);
+    if (n == null || !Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) {
       errors[key] = message;
       return null;
     }
     return n;
   };
   const numbers: TrailerNumbers = {
+    year: number("year", 1980, new Date().getFullYear() + 2, true, "A model year, for example 2022."),
     lengthFt: number("lengthFt", 1, 60, false, "Length in feet, 1 to 60."),
     widthIn: number("widthIn", 48, 120, false, "Width in inches, 48 to 120."),
     tareLbs: number("tareLbs", 1, 40000, true, "Empty weight in whole pounds, 1 to 40,000."),

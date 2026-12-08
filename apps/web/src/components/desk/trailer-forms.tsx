@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
 import { assignTrailerAction, hookTrailerAction, saveTrailerAction, setTrailerArchivedAction } from "@/app/(desk)/actions";
-import { TERMINAL_LIST_ID, TERMINAL_MAX_LENGTH } from "@/lib/terminal";
+import { normalizeVin, VIN_FORMAT, vinCheckDigitOk } from "@/lib/fleet-forms";
 import { TRAILER_STATUSES } from "@/lib/trailer-clearance";
 import { BLANK_TRAILER, OWNERSHIPS, validateTrailer, type TrailerValues } from "@/lib/trailer-forms";
 import { TRAILER_TYPES } from "@/truelane/constants/trailerData";
@@ -31,20 +31,31 @@ function Field({ label, error, hint, children }: { label: string; error?: string
   );
 }
 
-/** A trailer's stored values as the form's own, for editing. */
-export type TrailerInfo = TrailerValues & { id: string };
+/** A trailer's stored values as the form's own, for editing, with its concurrency fingerprint. */
+export type TrailerInfo = TrailerValues & { id: string; fingerprint?: string };
+export type TrailerTerminals = { names: readonly string[]; limited: boolean };
+type TrailerFormDraft = TrailerValues & { fingerprint?: string };
+const withoutPrint = (v: TrailerFormDraft): TrailerValues => {
+  const { fingerprint: _, ...rest } = v;
+  return rest;
+};
 
 /** The Add trailer dialog and the Edit trailer form on a trailer's own page (`inline`). Checks as you type with the same rules as the server. */
-export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo; onDone?: () => void; inline?: boolean }) {
+export function TrailerForm({ trailer, onDone, inline, terminals }: { trailer?: TrailerInfo; onDone?: () => void; inline?: boolean; terminals: TrailerTerminals }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
-  const [values, setValues, draft] = useDraft<TrailerValues>(`trailer:${trailer?.id ?? "new"}`, trailer ?? BLANK_TRAILER);
+  const baseValues: TrailerFormDraft = trailer ? withoutPrint(trailer) : terminals.limited && terminals.names.length === 1 ? { ...BLANK_TRAILER, terminal: terminals.names[0]! } : BLANK_TRAILER;
+  const start0: TrailerFormDraft = trailer?.fingerprint ? { ...baseValues, fingerprint: trailer.fingerprint } : baseValues;
+  const [values, setValues, draft] = useDraft<TrailerFormDraft>(`trailer:${trailer?.id ?? "new"}`, start0);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof TrailerValues, string>>>({});
   const [message, setMessage] = React.useState("");
   const [touched, setTouched] = React.useState<Array<keyof TrailerValues>>([]);
   const [tried, setTried] = React.useState(false);
   const check = validateTrailer(values);
+  const unchanged = trailer != null && JSON.stringify(withoutPrint(values)) === JSON.stringify(withoutPrint(start0));
+  const vinNorm = normalizeVin(values.vin);
+  const vinHint = VIN_FORMAT.test(vinNorm) && !vinCheckDigitOk(vinNorm) ? "The 9th character is not the check digit this VIN should carry. It saves; check it against the title." : undefined;
   const all = check.ok ? {} : check.errors;
   const errors = { ...serverErrors, ...(tried ? all : (Object.fromEntries(Object.entries(all).filter(([k]) => touched.includes(k as keyof TrailerValues))) as typeof all)) };
   const set = (k: keyof TrailerValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
@@ -63,7 +74,7 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
         setTried(true);
         if (!check.ok) return;
         start(async () => {
-          const out = await saveTrailerAction(values, trailer?.id ?? null);
+          const out = await saveTrailerAction({ ...values, ...(values.fingerprint ?? trailer?.fingerprint ? { fingerprint: values.fingerprint ?? trailer?.fingerprint } : {}) }, trailer?.id ?? null);
           if (out.ok) {
             draft.saved();
             toast({ text: out.changed ? (trailer ? `${values.number} saved.` : `${values.number} added.`) : "Nothing changed.", tone: "ok" });
@@ -90,6 +101,9 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
             ))}
           </select>
         </Field>
+        <Field label="Year" error={errors.year}>
+          <input value={values.year} onChange={set("year")} inputMode="numeric" maxLength={4} placeholder="2022" autoComplete="off" />
+        </Field>
         <Field label="Ownership" error={errors.ownership}>
           <select value={values.ownership} onChange={set("ownership")}>
             {OWNERSHIPS.map((o) => (
@@ -105,7 +119,7 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
         <Field label="Plate state" error={errors.plateState}>
           <input value={values.plateState} onChange={set("plateState")} maxLength={2} autoComplete="off" />
         </Field>
-        <Field label="VIN" error={errors.vin}>
+        <Field label="VIN" error={errors.vin} hint={vinHint}>
           <input value={values.vin} onChange={set("vin")} maxLength={17} autoComplete="off" />
         </Field>
         <Field label="Length (ft)" error={errors.lengthFt}>
@@ -143,8 +157,15 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
             ))}
           </select>
         </Field>
-        <Field label="Terminal" error={errors.terminal}>
-          <input value={values.terminal} onChange={set("terminal")} list={TERMINAL_LIST_ID} maxLength={TERMINAL_MAX_LENGTH} autoComplete="off" />
+        <Field label="Terminal" error={errors.terminal} hint="The yard or branch that holds this trailer. An admin adds terminals in Settings.">
+          <select value={values.terminal} onChange={set("terminal")}>
+            {!terminals.limited || !values.terminal ? <option value="">{terminals.limited ? "Pick a terminal" : "None"}</option> : null}
+            {(terminals.names.includes(values.terminal) || !values.terminal ? terminals.names : [...terminals.names, values.terminal]).map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Where it is" error={errors.location} hint="A yard and door, a dock, a shop.">
           <input value={values.location} onChange={set("location")} autoComplete="off" />
@@ -170,7 +191,7 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
             Cancel
           </button>
         )}
-        <button type="submit" className="tl-btn primary" disabled={pending} aria-busy={pending || undefined}>
+        <button type="submit" className="tl-btn primary" disabled={pending || unchanged} aria-busy={pending || undefined}>
           {pending ? "Saving…" : trailer ? "Save trailer" : "Add trailer"}
         </button>
       </div>
@@ -179,7 +200,7 @@ export function TrailerForm({ trailer, onDone, inline }: { trailer?: TrailerInfo
   );
 }
 
-export function AddTrailer({ use }: { use?: UnitUse }) {
+export function AddTrailer({ use, terminals }: { use?: UnitUse; terminals: TrailerTerminals }) {
   const [open, setOpen] = React.useState(false);
   if (use?.full) return <AtLimit use={use} label="Add a trailer" />;
   return (
@@ -188,7 +209,7 @@ export function AddTrailer({ use }: { use?: UnitUse }) {
         Add a trailer{countText(use)}
       </button>
       <Modal open={open} onClose={() => setOpen(false)} eyebrow="New trailer" title="Add a trailer" wide>
-        <TrailerForm onDone={() => setOpen(false)} />
+        <TrailerForm onDone={() => setOpen(false)} terminals={terminals} />
       </Modal>
     </>
   );
@@ -215,7 +236,11 @@ export function TrailerRowActions({ trailer, hideOpen, list = false }: { list?: 
         action: {
           label: "Undo",
           run: async () => {
-            await setTrailerArchivedAction(trailer.id, !archived);
+            const back = await setTrailerArchivedAction(trailer.id, !archived);
+            if (!back.ok) {
+              toast({ text: back.error, tone: "bad" });
+              return;
+            }
             router.refresh();
           }
         }

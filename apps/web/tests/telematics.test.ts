@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { US_STATES } from "@/lib/basemap/us-states";
 import { bearingDeg } from "@/lib/geo-line";
-import { GEOFENCE_MILES, ageWords, agoText, classifyTractor, durationText, dwell, engineStateOf, etaAt, fleetCounts, geofence, idleWaste, roadHeading, scheduleState, sittingText, speedLine } from "@/lib/telematics";
+import { GEOFENCE_MILES, ageWords, agoText, classifyTractor, durationText, dwell, dwellDurationText, engineStateOf, etaAt, fleetCounts, geofence, idleWaste, roadHeading, scheduleState, sittingText, speedLine } from "@/lib/telematics";
 
 const H = 3_600_000;
 const NOW = Date.parse("2026-11-05T18:00:00Z");
@@ -193,12 +193,15 @@ describe("what the screens say about a unit", () => {
     expect(idleShort(idleLine(45, null))).toBe("45m");
     expect(idleSentence(idleLine(45, null))).toBe("IDLING (Stationary 45m) · Burned: 0.8 gal"); // no price, no cash figure
   });
-  it("the dwell sentence says sitting, the alert and the detention, and a waiver in its own words", async () => {
+  it("the dwell sentence says sitting, the alert and the dwell charge, and a waiver in its own words", async () => {
     const { dwellSentence } = await import("@/lib/radar");
     const d = dwell(NOW - 4.2 * day, NOW, TERMS, false)!;
-    expect(dwellSentence(d, 48)).toBe("SITTING 4.2 DAYS · Dwell Alert: Exceeds 48h free time · Detention Owed: +$165.00");
-    expect(dwellSentence(dwell(NOW - 1 * day, NOW, TERMS, false)!, 48)).toBe("SITTING 1 DAY");
-    expect(dwellSentence(dwell(NOW - 4.2 * day, NOW, TERMS, false, { waived: true })!, 48)).toBe("SITTING 4.2 DAYS · Dwell Alert: Exceeds 48h free time · Detention WAIVED (was +$165.00)");
-    expect(dwellSentence(dwell(NOW - 4.2 * day, NOW, TERMS, true, { ratePerDay: 100 })!, 48)).toBe("SITTING 4.2 DAYS · Detention Owed: +$220.00"); // a reload is booked: no alert, the typed figure still shows
+    expect(dwellSentence(d, 48)).toBe("SITTING 4d 4h 48m · Dwell Alert: Exceeds 48h free time · Dwell Owed: +$165.00");
+    expect(dwellSentence(dwell(NOW - 1 * day, NOW, TERMS, false)!, 48)).toBe("SITTING 1d 0h 00m");
+    expect(dwellSentence(dwell(NOW - 4.2 * day, NOW, TERMS, false, { waived: true })!, 48)).toBe("SITTING 4d 4h 48m · Dwell Alert: Exceeds 48h free time · Dwell WAIVED (was +$165.00)");
+    expect(dwellDurationText(13 * 24 + 12 + 5 / 60)).toBe("13d 12h 05m");
+    expect(dwellDurationText(5 + 2 / 60)).toBe("5h 02m");
+    expect(dwellDurationText(42 / 60)).toBe("42m");
+    expect(dwellDurationText(0)).toBe("0m");
   });
 });

@@ -304,8 +304,8 @@ function fitFor(input: QuoteInput, truck: TruckForFit, driver: TruckForFit["driv
   const hooked = truck.trailers.find((t) => t.status === "available") ?? truck.trailers[0] ?? null;
   const trailerFits: boolean | null = hooked
     ? trailerFit(
-        { trailerType: input.trailer, weightLbs: input.specs.weightLbs, lengthFt: input.specs.lengthFt, vehicleId: truck.id },
-        { number: hooked.number, type: hooked.type, maxPayloadLbs: hooked.maxPayloadLbs, lengthFt: numOrNull(hooked.lengthFt), currentVehicleId: hooked.currentVehicleId, status: hooked.status, registrationExpiry: hooked.registrationExpiry, inspectionExpiry: hooked.inspectionExpiry },
+        { trailerType: input.trailer, weightLbs: input.specs.weightLbs, lengthFt: input.specs.lengthFt, minTrailerYear: input.minTrailerYear ?? null, vehicleId: truck.id },
+        { number: hooked.number, type: hooked.type, year: hooked.year, maxPayloadLbs: hooked.maxPayloadLbs, lengthFt: numOrNull(hooked.lengthFt), currentVehicleId: hooked.currentVehicleId, status: hooked.status, registrationExpiry: hooked.registrationExpiry, inspectionExpiry: hooked.inspectionExpiry },
         now,
         soonDays
       ).blocker == null
@@ -638,6 +638,8 @@ function loadFields(input: QuoteInput, truckId: string | null, firstOffer: numbe
     requiresLiftgate: input.specs.requiresLiftgate || null,
     requiresRamp: input.specs.requiresRamp || null,
     requiresPalletJack: input.specs.requiresPalletJack || null,
+    minTruckYear: input.specs.minTruckYear ?? null,
+    minTrailerYear: input.minTrailerYear ?? null,
     notes: input.notes,
     paymentTerms: input.paymentTerms,
     rateConPath: input.rateConPath,
@@ -970,6 +972,8 @@ export function quoteValuesFromLoad(l: LoadWithStops, carrier: string = DEFAULT_
     requiresLiftgate: l.requiresLiftgate === true,
     requiresRamp: l.requiresRamp === true,
     requiresPalletJack: l.requiresPalletJack === true,
+    minTruckYear: l.minTruckYear == null ? "" : String(l.minTruckYear),
+    minTrailerYear: l.minTrailerYear == null ? "" : String(l.minTrailerYear),
     notes: l.notes ?? "",
     paymentTerms: l.paymentTerms ?? "",
     detentionFreeMinutes: l.snapshotFreeGraceMinutes == null ? "" : String(l.snapshotFreeGraceMinutes),

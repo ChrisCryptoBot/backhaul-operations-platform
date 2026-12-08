@@ -379,6 +379,8 @@ model Load {
   requiresLiftgate              Boolean?  @map("requires_liftgate")
   requiresRamp                  Boolean?  @map("requires_ramp")
   requiresPalletJack            Boolean?  @map("requires_pallet_jack")
+  minTruckYear                  Int?      @map("min_truck_year")
+  minTrailerYear                Int?      @map("min_trailer_year")
   brokerPhone                   String?   @map("broker_phone")
   brokerEmail                   String?   @map("broker_email")
   notes                         String?
@@ -1226,6 +1228,7 @@ model Trailer {
   workspaceId        String    @map("workspace_id")
   number             String
   type               String?
+  year               Int?
   plate              String?
   plateState         String?   @map("plate_state")
   vin                String?

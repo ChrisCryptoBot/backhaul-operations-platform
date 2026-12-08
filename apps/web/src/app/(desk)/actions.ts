@@ -842,21 +842,33 @@ export async function archiveTerminalAction(id: string): Promise<TerminalResult>
 export async function adjustTrailerDwellAction(trailerId: string, input: DwellInput): Promise<DwellResult> {
   await requireCan("dispatch", "bill");
   const out = await adjustTrailerDwell(String(trailerId), input && typeof input === "object" ? input : {});
-  if (out.ok) revalidatePath("/trailers");
+  if (out.ok) {
+    revalidatePath("/trailers", "layout");
+    revalidatePath("/leaks");
+    revalidatePath("/audit");
+  }
   return out;
 }
 
-export async function waiveTrailerDwellAction(trailerId: string, note: string | null): Promise<DwellResult> {
+export async function waiveTrailerDwellAction(trailerId: string, note: string | null, stayStartedAt?: string | null): Promise<DwellResult> {
   await requireCan("dispatch", "bill");
-  const out = await waiveTrailerDwell(String(trailerId), typeof note === "string" ? note : null);
-  if (out.ok) revalidatePath("/trailers");
+  const out = await waiveTrailerDwell(String(trailerId), typeof note === "string" ? note : null, undefined, undefined, undefined, typeof stayStartedAt === "string" ? stayStartedAt : null);
+  if (out.ok) {
+    revalidatePath("/trailers", "layout");
+    revalidatePath("/leaks");
+    revalidatePath("/audit");
+  }
   return out;
 }
 
-export async function clearTrailerDwellAction(trailerId: string): Promise<DwellResult> {
+export async function clearTrailerDwellAction(trailerId: string, stayStartedAt?: string | null): Promise<DwellResult> {
   await requireCan("dispatch", "bill");
-  const out = await clearTrailerDwell(String(trailerId));
-  if (out.ok) revalidatePath("/trailers");
+  const out = await clearTrailerDwell(String(trailerId), undefined, undefined, undefined, typeof stayStartedAt === "string" ? stayStartedAt : null);
+  if (out.ok) {
+    revalidatePath("/trailers", "layout");
+    revalidatePath("/leaks");
+    revalidatePath("/audit");
+  }
   return out;
 }
 

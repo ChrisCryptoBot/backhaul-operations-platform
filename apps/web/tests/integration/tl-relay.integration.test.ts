@@ -17,6 +17,9 @@ import { holderTrail } from "@/server/tl/assignment-events";
 import { listLoadAudit } from "@/server/tl/audit";
 import { cancelLoad, recordTonu } from "@/server/tl/disruptions";
 import { getAlerts, clearAlertCache } from "@/server/tl/alerts";
+import { setTruckArchived } from "@/server/tl/fleet";
+import { hookTrailer } from "@/server/tl/trailers";
+import { adjustTrailerDwell } from "@/server/tl/dwell";
 
 /**
  * Relays on a database of its own workspace (docs/RELAY_DESIGN.md, phase 2): drop, receive, discrepancy, the empty recall, and what each leaves behind.
@@ -38,9 +41,16 @@ describe.skipIf(!run)("relays: a baton between two drivers", () => {
   /** A load on the road with driver 1 in truck 1 pulling the trailer. */
   async function rolling(label: string, over: { vehicleId?: string; trailerId?: string | null } = {}) {
     const start = NOW.getTime() - 6 * H + n++ * 0;
+    const truckId = over.vehicleId ?? ids.t1;
+    if (over.trailerId === undefined) {
+      await prisma.trailer.update({
+        where: { id: ids.trailer },
+        data: { currentVehicleId: truckId, hookedAt: new Date(NOW.getTime() - 8 * H), unhookedAt: null, dwellWaived: false, dwellRateOverride: null, dwellDaysOverride: null, dwellOverrideNote: null, dwellOverrideBy: null, dwellOverrideAt: null }
+      });
+    }
     const load = await prisma.load.create({
       data: {
-        workspaceId: W, loadNumber: label, status: "in_progress", vehicleId: over.vehicleId ?? ids.t1, trailerId: over.trailerId === undefined ? ids.trailer : over.trailerId, quotedRevenue: 2400, loadedMiles: 1200,
+        workspaceId: W, loadNumber: label, status: "in_progress", vehicleId: truckId, trailerId: over.trailerId === undefined ? ids.trailer : over.trailerId, quotedRevenue: 2400, loadedMiles: 1200,
         stops: { create: [
           { stopSequence: 1, stopType: "pickup", addressString: "Phoenix, AZ", timeWindowEarliest: new Date(start - H), timeWindowLatest: new Date(start), arrivedAt: new Date(start) },
           { stopSequence: 2, stopType: "delivery", addressString: "Dallas, TX", timeWindowEarliest: new Date(NOW.getTime() + 20 * H), timeWindowLatest: new Date(NOW.getTime() + 24 * H) }
@@ -386,6 +396,10 @@ describe.skipIf(!run)("Phase 3: relay settlement, lifecycle, and board chip", ()
 
   async function startedLoad(label: string, pay: { kind: "cpm" | "flat" | "percent" | "hourly"; rate: number }, weightLbs = 30000) {
     const pickupAt = new Date(base.getTime() - 4 * H);
+    await prisma.trailer.update({
+      where: { id: ids.trailer },
+      data: { currentVehicleId: ids.t1, hookedAt: pickupAt, unhookedAt: null, dwellWaived: false, dwellRateOverride: null, dwellDaysOverride: null, dwellOverrideNote: null, dwellOverrideBy: null, dwellOverrideAt: null }
+    });
     const load = await prisma.load.create({
       data: {
         workspaceId: W3,
@@ -692,5 +706,42 @@ describe.skipIf(!run)("Phase 3: relay settlement, lifecycle, and board chip", ()
 
     await recordTonu({ loadId: load2.id, reason: "shipper_not_ready", fee: 250 } as never, new Date(base.getTime() + 2 * H), W3, null);
     expect((await legsOfLoad(load2.id, W3)).every((l) => l.status === "closed")).toBe(true);
+  });
+
+  test("Trailers Phase 2.6: receiveHandoff refuses a trailer hooked elsewhere since drop, share-locks the receiving truck, and audits dwell_reset", async () => {
+    const tExtra = await prisma.vehicle.create({ data: { workspaceId: W3, name: "P3 Rescue Extra", payloadLbs: 45000 } });
+    const tRace = await prisma.vehicle.create({ data: { workspaceId: W3, name: "P3 Rescue Race", payloadLbs: 45000 } });
+    const load1 = await startedLoad("P3-REL-26", { kind: "cpm", rate: 0.6 });
+    const dropAt = new Date(base.getTime() + 5 * H);
+    const h = await recordDrop(load1.id, { type: "drop_hook", reason: "planned", locationName: "Amarillo yard", outgoingNext: "bobtail", milesDriven: 200, milesSource: "eld" }, dropAt, W3, null);
+
+    // Hooking the dropped trailer elsewhere before receive refuses receive cleanly.
+    expect(await hookTrailer(ids.trailer, tExtra.id, new Date(dropAt.getTime() + 60_000), W3, { allowed: null })).toEqual({ ok: true });
+    await expect(receiveHandoff(h.id, { driverId: ids.dB, vehicleId: tRace.id, pay: { kind: "cpm", rate: 0.65 } }, new Date(dropAt.getTime() + 120_000), W3, null)).rejects.toMatchObject({ code: "trailer_busy", message: expect.stringContaining("was hooked to P3 Rescue Extra since the drop") });
+
+    // Unhook again to create a fresh dropped stay, set a dwell override, then archive vs receive cleanly.
+    const drop2 = new Date(dropAt.getTime() + 180_000);
+    expect(await hookTrailer(ids.trailer, null, drop2, W3, { allowed: null })).toEqual({ ok: true });
+    expect(await adjustTrailerDwell(ids.trailer, { ratePerDay: "95", stayStartedAt: drop2.toISOString() }, new Date(drop2.getTime() + 60_000), W3, null)).toEqual({ ok: true });
+
+    expect(await setTruckArchived(tRace.id, true, drop2, { allowed: null, workspaceId: W3 })).toEqual({ ok: true });
+    await expect(receiveHandoff(h.id, { driverId: ids.dB, vehicleId: tRace.id, pay: { kind: "cpm", rate: 0.65 } }, new Date(drop2.getTime() + 120_000), W3, null)).rejects.toMatchObject({ code: "truck_not_found" });
+    expect(await setTruckArchived(tRace.id, false, drop2, { allowed: null, workspaceId: W3 })).toEqual({ ok: true });
+
+    // Racing receiveHandoff vs setTruckArchived never leaves an in-progress load on an archived truck.
+    await Promise.allSettled([
+      receiveHandoff(h.id, { driverId: ids.dB, vehicleId: tRace.id, pay: { kind: "cpm", rate: 0.65 } }, new Date(drop2.getTime() + 180_000), W3, null),
+      setTruckArchived(tRace.id, true, new Date(drop2.getTime() + 180_000), { allowed: null, workspaceId: W3 })
+    ]);
+    const [raceTruck, raceLoad] = await Promise.all([prisma.vehicle.findUniqueOrThrow({ where: { id: tRace.id } }), prisma.load.findUniqueOrThrow({ where: { id: load1.id } })]);
+    expect(raceTruck.archivedAt != null && raceLoad.vehicleId === tRace.id).toBe(false);
+    // Ensure tRace is active and receive finished so dwell_reset is verified reliably even if archive won the race first.
+    if (raceTruck.archivedAt != null) {
+      await setTruckArchived(tRace.id, false, drop2, { allowed: null, workspaceId: W3 });
+      await receiveHandoff(h.id, { driverId: ids.dB, vehicleId: tRace.id, pay: { kind: "cpm", rate: 0.65 } }, new Date(drop2.getTime() + 240_000), W3, null);
+    }
+    const resetAudit = await prisma.auditEvent.findFirst({ where: { workspaceId: W3, entityId: ids.trailer, action: "dwell_reset" }, orderBy: { createdAt: "desc" } });
+    expect(resetAudit).not.toBeNull();
+    expect(resetAudit!.before).toMatchObject({ Rate: "95", "Stay began": drop2.toISOString() });
   });
 });

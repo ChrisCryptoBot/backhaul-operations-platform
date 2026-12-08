@@ -43,13 +43,25 @@ export function Card({ title, action, children, className }: { title?: string; a
   );
 }
 
-/** A headline figure. Its tone is a square beside it, never a colour on the figure: ink stays white, grey is not known. */
-export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: "ok" | "warn" | "bad" }) {
-  return (
-    <div className="tl-card tl-stat" data-tone={tone}>
+/** A headline figure (optionally linking to its filtered view). Its tone is a square beside it, never a colour on the figure: ink stays white, grey is not known. */
+export function Stat({ label, value, sub, tone, href, active }: { label: string; value: string; sub?: string; tone?: "ok" | "warn" | "bad"; href?: string; active?: boolean }) {
+  const inner = (
+    <>
       <div className="v">{value}</div>
       <div className="l">{label}</div>
       {sub ? <div className="s">{sub}</div> : null}
+    </>
+  );
+  if (href) {
+    return (
+      <Link href={href} className="tl-card tl-stat" data-tone={tone} data-active={active ? "1" : undefined}>
+        {inner}
+      </Link>
+    );
+  }
+  return (
+    <div className="tl-card tl-stat" data-tone={tone} data-active={active ? "1" : undefined}>
+      {inner}
     </div>
   );
 }

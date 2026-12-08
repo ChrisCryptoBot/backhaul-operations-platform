@@ -8,14 +8,15 @@ import { numOrNull } from "./convert";
  */
 
 /** What a truck holds and carries. */
-export const truckLimits = (t: { payloadLbs: number | null; maxLengthFt: Prisma.Decimal | null; maxWidthFt: Prisma.Decimal | null; maxHeightIn: Prisma.Decimal | null; hasLiftgate: boolean; hasRamp: boolean; hasPalletJack: boolean }): TruckLimits => ({
+export const truckLimits = (t: { payloadLbs: number | null; maxLengthFt: Prisma.Decimal | null; maxWidthFt: Prisma.Decimal | null; maxHeightIn: Prisma.Decimal | null; hasLiftgate: boolean; hasRamp: boolean; hasPalletJack: boolean; year?: number | null }): TruckLimits => ({
   payloadLbs: t.payloadLbs,
   maxLengthFt: numOrNull(t.maxLengthFt),
   maxWidthFt: numOrNull(t.maxWidthFt),
   maxHeightIn: numOrNull(t.maxHeightIn),
   hasLiftgate: t.hasLiftgate,
   hasRamp: t.hasRamp,
-  hasPalletJack: t.hasPalletJack
+  hasPalletJack: t.hasPalletJack,
+  year: t.year ?? null
 });
 
 /** What a load needs of a truck. */
@@ -28,6 +29,7 @@ export const loadSpecsOf = (l: {
   requiresLiftgate: boolean | null;
   requiresRamp: boolean | null;
   requiresPalletJack: boolean | null;
+  minTruckYear?: number | null;
 }): LoadSpecs => ({
   weightLbs: l.weightLbs,
   lengthFt: numOrNull(l.lengthFt),
@@ -36,5 +38,6 @@ export const loadSpecsOf = (l: {
   hazmatClass: l.hazmatClass,
   requiresLiftgate: l.requiresLiftgate === true,
   requiresRamp: l.requiresRamp === true,
-  requiresPalletJack: l.requiresPalletJack === true
+  requiresPalletJack: l.requiresPalletJack === true,
+  minTruckYear: l.minTruckYear ?? null
 });

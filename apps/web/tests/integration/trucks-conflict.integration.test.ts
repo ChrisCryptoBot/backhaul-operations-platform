@@ -38,6 +38,10 @@ describe.skipIf(!run)("Trucks plan Phase 2: conflicts and races", () => {
     }) as unknown as typeof fetch;
     await prisma.workspace.deleteMany({ where: { id: ELD_WS } });
     await prisma.workspace.create({ data: { id: ELD_WS, name: ELD_WS, plan: "enterprise" } });
+    await prisma.terminal.deleteMany({ where: { workspaceId: ws, name: { in: ["TKC Dal", "TKC Hou"] } } });
+    for (const name of ["TKC Dal", "TKC Hou"]) {
+      await prisma.terminal.create({ data: { workspaceId: ws, name } });
+    }
   });
 
   afterAll(async () => {
@@ -52,8 +56,10 @@ describe.skipIf(!run)("Trucks plan Phase 2: conflicts and races", () => {
     await prisma.auditEvent.deleteMany({ where: { workspaceId: ws, OR: [{ entityId: { in: [...trucks, ...drivers] } }, { loadId: { in: loads } }, { summary: { contains: TAG } }, { summary: { contains: "tkc.csv" } }] } });
     await prisma.load.deleteMany({ where: { id: { in: loads } } });
     await prisma.driver.deleteMany({ where: { id: { in: drivers } } });
+    await prisma.trailer.deleteMany({ where: { workspaceId: ws, number: { startsWith: TAG } } });
     await prisma.costProfile.deleteMany({ where: { vehicleId: { in: trucks } } });
     await prisma.vehicle.deleteMany({ where: { id: { in: trucks } } });
+    await prisma.terminal.deleteMany({ where: { workspaceId: ws, name: { startsWith: "TKC " } } });
     await prisma.driverLedgerEntry.deleteMany({ where: { workspaceId: ELD_WS } });
     await prisma.assignment.deleteMany({ where: { OR: [{ load: { workspaceId: ELD_WS } }, { driver: { workspaceId: ELD_WS } }] } });
     await prisma.workspace.deleteMany({ where: { id: ELD_WS } });
@@ -156,5 +162,25 @@ describe.skipIf(!run)("Trucks plan Phase 2: conflicts and races", () => {
     // Every sync here is written at the test's clock, so the rows are told apart by what they say.
     const rows = await prisma.auditEvent.findMany({ where: { workspaceId: ELD_WS, action: "hos_synced" } });
     expect(rows.filter((r) => (r.after as Record<string, string> | null)?.["VIN left off (already on another truck)"] === "1")).toHaveLength(1);
+  });
+
+  test("2.8 refusing to archive a truck that still pulls an in-service trailer, without naming an out-of-scope trailer", async () => {
+    const tid = await truck("Puller", { terminal: "TKC Dal" });
+    await prisma.trailer.create({ data: { workspaceId: ws, number: `${TAG}HouTr`, terminal: "TKC Hou", currentVehicleId: tid } });
+    const scoped = await setTruckArchived(tid, true, NOW, { allowed: ["TKC Dal"] });
+    expect(scoped).toEqual({ ok: false, error: `${TAG}Puller still pulls a trailer. Unhook it first.` });
+    const full = await setTruckArchived(tid, true, NOW, { allowed: null });
+    expect(full).toEqual({ ok: false, error: `${TAG}Puller still pulls ${TAG}HouTr. Unhook it first.` });
+    expect((await prisma.vehicle.findUniqueOrThrow({ where: { id: tid } })).archivedAt).toBeNull();
+  });
+
+  test("4.2 Q7: a truck cannot take a VIN held by an archived or in-service trailer, scope-privately", async () => {
+    const vin = "3AKJHHDR7MSMN9012";
+    await prisma.trailer.create({ data: { workspaceId: ws, number: `${TAG}HouVinTr`, terminal: "TKC Hou", vin, archivedAt: NOW } });
+    const dalErr = await saveTruck(form("DalCrossVin", { terminal: "TKC Dal", vin }), null, NOW, { allowed: ["TKC Dal"] });
+    expect(dalErr).toEqual({ ok: false, errors: { vin: "That VIN is already on another trailer on this desk." } });
+    expect(JSON.stringify(dalErr)).not.toContain("HouVinTr");
+    const adminErr = await saveTruck(form("AdmCrossVin", { terminal: "TKC Dal", vin }), null, NOW, { allowed: null });
+    expect(adminErr).toEqual({ ok: false, errors: { vin: `That VIN is already on ${TAG}HouVinTr, which is archived. Restore it instead of adding it again.` } });
   });
 });

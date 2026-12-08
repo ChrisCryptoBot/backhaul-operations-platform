@@ -122,6 +122,7 @@ export function asPayArrangement(cell: string): string {
 const TRAILER_COLUMNS: Array<Column<keyof TrailerValues>> = [
   { key: "number", label: "Number", aliases: ["number", "trailer", "trailernumber", "unit", "unitnumber", "trailerid", "name"], example: "T-2041" },
   { key: "type", label: "Type", aliases: ["type", "trailertype", "equipment"], example: "dry_van" },
+  { key: "year", label: "Year", aliases: ["year", "modelyear", "traileryear"], example: "2022" },
   { key: "plate", label: "Plate", aliases: ["plate", "platenumber", "license", "licenseplate"], example: "ABC1234" },
   { key: "plateState", label: "Plate state", aliases: ["platestate", "state"], example: "TX" },
   { key: "vin", label: "VIN", aliases: ["vin"], example: "1HGBH41JXMN109186" },
@@ -350,9 +351,10 @@ export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<st
 
 export type TrailerImport = { values: TrailerValues; numbers: TrailerNumbers };
 
-/** Trailers. `existingNumbers` are the numbers of trailers in service (lower case): a copy of one, or of a number earlier in the file, is refused, as the Add trailer form refuses it. */
-export function checkTrailerRows(table: string[][], existingNumbers: ReadonlySet<string>): ImportCheck<TrailerImport> {
+/** Trailers. `existingNumbers` are in-service trailer numbers (lower case); `existingVins` (Trailers Q7) are normalized VINs already on trucks or trailers (archived included). */
+export function checkTrailerRows(table: string[][], existingNumbers: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null, reach: { terminals?: readonly string[] | null } = {}, existingVins: ReadonlySet<string> = new Set()): ImportCheck<TrailerImport> {
   const seen = new Map<string, number>();
+  const seenVins = new Map<string, number>();
   return walk<TrailerImport>("trailers", table, (cells, header, line) => {
     const raw: Record<string, string> = {};
     for (const c of TRAILER_COLUMNS) raw[c.key] = cellAt(cells, header, c.key);
@@ -363,11 +365,20 @@ export function checkTrailerRows(table: string[][], existingNumbers: ReadonlySet
     raw.status = raw.status!.toLowerCase().replace(/\s+/g, "_");
     const check = validateTrailer(raw);
     if (!check.ok) return { errors: messages(check.errors, labelOf("trailers")) };
+    const terminal = check.value.terminal.replace(/\s+/g, " ").trim();
+    if (knownTerminals && terminal && !knownTerminals.has(terminal.toLowerCase())) return { errors: [`Terminal: ${terminal} is not on the terminal list. An admin adds it in Settings, Terminals, then load the file again.`] };
+    const outside = reach.terminals != null ? terminalChoiceError(reach.terminals, terminal) : null;
+    if (outside) return { errors: [`Terminal: ${outside}`] };
     const key = check.value.number.toLowerCase();
     if (existingNumbers.has(key)) return { errors: [`Number: A trailer numbered ${check.value.number} is already in service.`] };
     const first = seen.get(key);
     if (first !== undefined) return { errors: [`Number: ${check.value.number} is also on line ${first} of this file.`] };
+    const vin = check.value.vin;
+    if (vin && existingVins.has(vin)) return { errors: ["VIN: That VIN is already on another unit on this desk."] };
+    const firstVin = vin ? seenVins.get(vin) : undefined;
+    if (firstVin !== undefined) return { errors: [`VIN: ${vin} is also on line ${firstVin} of this file.`] };
     seen.set(key, line);
+    if (vin) seenVins.set(vin, line);
     return { item: { values: check.value, numbers: check.numbers } };
   });
 }

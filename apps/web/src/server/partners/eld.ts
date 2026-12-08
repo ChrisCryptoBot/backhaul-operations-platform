@@ -68,8 +68,15 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
   let vinClashes = 0;
   await prisma.$transaction(
     async (tx) => {
-      // Trucks plan 4.1: a VIN is one vehicle. The ELD's is stored as the desk stores one, and only on a truck with none when no other truck on the desk (archived ones too) holds it.
-      const held = new Map((await tx.vehicle.findMany({ where: { workspaceId, vin: { not: null } }, select: { id: true, vin: true } })).map((h) => [normalizeVin(h.vin), h.id] as const));
+      // Trucks plan 4.1 & Trailers Q7: a VIN is unique across trucks and trailers (archived included). The ELD's is stored only when no truck or trailer on the desk holds it.
+      const [heldTrucks, heldTrailers] = await Promise.all([
+        tx.vehicle.findMany({ where: { workspaceId, vin: { not: null } }, select: { id: true, vin: true } }),
+        tx.trailer.findMany({ where: { workspaceId, vin: { not: null } }, select: { id: true, vin: true } })
+      ]);
+      const held = new Map<string, string>([
+        ...heldTrucks.map((h) => [normalizeVin(h.vin), h.id] as const),
+        ...heldTrailers.map((h) => [normalizeVin(h.vin), `tr:${h.id}`] as const)
+      ]);
       const pings: Array<{ workspaceId: string; vehicleId: string; lat: number; lng: number; speedMph: number | null; headingDeg: number | null; engine: string | null; at: Date }> = [];
       for (const v of result.data.vehicles) {
         const t = known.get(v.id);

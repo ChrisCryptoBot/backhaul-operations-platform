@@ -147,3 +147,96 @@ describe("saving a load's trailer", () => {
     expect(errorOf(`other:${"x".repeat(60)}`)).toMatch(/too long/);
   });
 });
+
+describe("model year and strict trailer numbers", () => {
+  const refNow = new Date("2026-07-01T12:00:00Z");
+  const sampleTrailer = (over: Partial<TrailerFacts> = {}): TrailerFacts => ({
+    number: "T-202",
+    type: "dry_van",
+    year: 2022,
+    lengthFt: 53,
+    maxPayloadLbs: 45000,
+    status: "available",
+    currentVehicleId: null,
+    registrationExpiry: null,
+    inspectionExpiry: null,
+    ...over
+  });
+
+  test("validates trailer model year and rejects hex/scientific strings", () => {
+    const good = validateTrailer({ number: "T-202", year: "2022", lengthFt: "53", axles: "2" });
+    expect(good.ok).toBe(true);
+    if (good.ok) {
+      expect(good.numbers.year).toBe(2022);
+      expect(good.numbers.lengthFt).toBe(53);
+      expect(good.numbers.axles).toBe(2);
+    }
+
+    const bad = validateTrailer({ number: "T-202", year: "1975", lengthFt: "0x2", axles: "1e1", tareLbs: "Infinity" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.errors.year).toMatch(/model year/);
+      expect(bad.errors.lengthFt).toBeDefined();
+      expect(bad.errors.axles).toBeDefined();
+      expect(bad.errors.tareLbs).toBeDefined();
+    }
+  });
+
+  test("trailerFit enforces minimum trailer year by blocking older and warning when missing", () => {
+    const need = { trailerType: "dry_van", weightLbs: null, lengthFt: null, vehicleId: null, minTrailerYear: 2021 };
+    expect(trailerFit(need, sampleTrailer({ year: 2021 }), refNow, 30)).toEqual({ blocker: null, warnings: [] });
+
+    const older = trailerFit(need, sampleTrailer({ year: 2018 }), refNow, 30);
+    expect(older.blocker).toMatch(/2021 or newer trailer.*2018/);
+
+    const missing = trailerFit(need, sampleTrailer({ year: null }), refNow, 30);
+    expect(missing.blocker).toBeNull();
+    expect(missing.warnings.join(" ")).toMatch(/2021 or newer trailer.*not on file/);
+  });
+
+  test("CSV import reads and validates the Year column for trailers", () => {
+    const out = checkTrailerRows(parseCsv("Number,Type,Year\nT-301,dry_van,2023\nT-302,dry_van,1975\n"), new Set());
+    expect(out.good).toHaveLength(1);
+    expect(out.good[0]!.item.values.year).toBe("2023");
+    expect(out.problems).toHaveLength(1);
+    expect(out.problems[0]!.errors[0]).toMatch(/^Year:/);
+  });
+});
+
+describe("Phase 3: sitting sort, filter whitelist, and pastFreeTimeWhere", () => {
+  test("TRAILER_SORTS accepts sitting and SITTING_FILTERS covers the strip filters", async () => {
+    const { asSort, nextSortParam } = await import("@/lib/paging");
+    const { TRAILER_SORTS, SITTING_FILTERS, pastFreeTimeWhere } = await import("@/server/tl/trailers");
+    expect(TRAILER_SORTS).toContain("sitting");
+    expect([...SITTING_FILTERS]).toEqual(["over", "hooked", "loaded", "dropped"]);
+    expect(asSort("sitting", TRAILER_SORTS, { key: "number", dir: "asc" })).toEqual({ key: "sitting", dir: "asc" });
+    expect(asSort("-sitting", TRAILER_SORTS, { key: "number", dir: "asc" })).toEqual({ key: "sitting", dir: "desc" });
+    // Default list state is { key: "number", dir: "asc" }, so clicking Trailer flips to "-number", while first click on Sitting asks for "sitting" (asc).
+    const def = { key: "number", dir: "asc" as const };
+    expect(nextSortParam(def, "number")).toBe("-number");
+    expect(nextSortParam(def, "sitting")).toBe("sitting");
+
+    const ref = new Date("2026-12-08T12:00:00Z");
+    const where = pastFreeTimeWhere(ref, 48);
+    expect(where).toEqual({
+      archivedAt: null,
+      currentVehicleId: null,
+      unhookedAt: { lt: new Date("2026-12-06T12:00:00Z") },
+      loads: { none: { deletedAt: null, status: { in: ["draft", "accepted", "in_progress"] } } }
+    });
+  });
+});
+
+describe("Phase 4.2: trailer VIN format and check-digit warning helper", () => {
+  test("accepts valid 17-char VINs normalized, rejects I/O/Q, and vinCheckDigitOk spots 9th-char mismatches", async () => {
+    const { VIN_FORMAT, vinCheckDigitOk } = await import("@/lib/fleet-forms");
+    const goodVin = "1M8GDM9AXKP042788";
+    const badCheckVin = "1M8GDM9A0KP042788";
+    expect(VIN_FORMAT.test(goodVin)).toBe(true);
+    expect(vinCheckDigitOk(goodVin)).toBe(true);
+    expect(vinCheckDigitOk(badCheckVin)).toBe(false);
+    // A bad check digit is only a soft warning in TrailerForm, so validateTrailer still accepts it cleanly.
+    expect(validateTrailer({ number: "T-88", vin: `  ${badCheckVin.toLowerCase()} ` })).toMatchObject({ ok: true, value: { vin: badCheckVin } });
+    expect(validateTrailer({ number: "T-88", vin: "1M8GDM9AXKP04278O" })).toMatchObject({ ok: false, errors: { vin: expect.stringMatching(/no I, O or Q/) } });
+  });
+});

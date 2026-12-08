@@ -1,5 +1,5 @@
 import { usd } from "./desk-format";
-import { ageWords, durationText, idleWaste, sittingText, type Dwell } from "./telematics";
+import { ageWords, durationText, dwellDurationText, idleWaste, sittingText, type Dwell } from "./telematics";
 
 /**
  * The words the radar, the Trucks list and the Trailers list say about a unit: its equipment code, what idling has cost, how long a trailer has sat and what that owes. Pure, so every screen
@@ -36,7 +36,7 @@ export function idleShort(l: IdleLine): string {
 }
 
 /**
- * "SITTING 4.2 DAYS", and when it is past its free time with no reload "SITTING 4.2 DAYS · Dwell Alert: Exceeds 48h free time · Detention Owed: +$165.00". A waived fee reads WAIVED with what it
+ * "SITTING 4d 4h 48m", and when past free time with no reload "SITTING 4d 4h 48m · Dwell Alert: Exceeds 48h free time · Dwell Owed: +$165.00". A waived fee reads Dwell WAIVED with what it
  * would have been. `freeHours` is the company's free time.
  */
 /** The same stay in a table cell: "13.2 days · +$836.84", or what was waived. */
@@ -51,9 +51,9 @@ export function dwellRowText(d: { hours: number; amount: number; waived: boolean
 }
 
 export function dwellSentence(d: Dwell, freeHours: number): string {
-  const parts = [`SITTING ${sittingText(d.hours).toUpperCase()}`];
+  const parts = [`SITTING ${dwellDurationText(d.hours)}`];
   if (d.alert) parts.push(`Dwell Alert: Exceeds ${freeHours}h free time`);
-  if (d.waived && d.computedAmount > 0) parts.push(`Detention WAIVED (was +${usd(d.computedAmount, 2)})`);
-  else if (d.overFreeHours > 0 && (d.alert || d.amount > 0)) parts.push(`Detention Owed: +${usd(d.amount, 2)}`);
+  if (d.waived && d.computedAmount > 0) parts.push(`Dwell WAIVED (was +${usd(d.computedAmount, 2)})`);
+  else if (d.overFreeHours > 0 && (d.alert || d.amount > 0)) parts.push(`Dwell Owed: +${usd(d.amount, 2)}`);
   return parts.join(" · ");
 }

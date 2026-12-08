@@ -7,6 +7,7 @@ import { radarOpenLoads } from "@/server/tl/radar-open-loads";
 import { unitRoute } from "@/server/tl/radar-route";
 import { radarWeather } from "@/server/tl/radar-weather";
 import { currentTerminal } from "@/server/tl/terminal";
+import { currentAllowed } from "@/server/tl/scope";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { getTrailerWhere, getTruckWhere } from "@/server/tl/whereabouts";
 import { warmRoadRoutes } from "@/server/tl/warm-routes";
@@ -39,7 +40,7 @@ export async function GET(req: Request) {
   if (mode === "roads") return NextResponse.json(await warmRoadRoutes(currentWorkspaceId()), noStore);
   if (mode === "where") {
     const id = get("id") ?? "";
-    const found = get("kind") === "trailer" ? await getTrailerWhere([id], currentWorkspaceId()) : await getTruckWhere([id], currentWorkspaceId(), await currentTerminal());
+    const found = get("kind") === "trailer" ? await getTrailerWhere([id], currentWorkspaceId(), new Date(), await currentAllowed()) : await getTruckWhere([id], currentWorkspaceId(), await currentTerminal());
     const u = found.get(id);
     return NextResponse.json(u ? unitTip(u) : { title: "Not found" }, { headers: { "Cache-Control": "private, no-store" } });
   }

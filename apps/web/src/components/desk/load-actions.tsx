@@ -439,6 +439,8 @@ export function LoadEditDialog({ loadId, loadNumber, initial, scheduleLocked, lo
             {text("lengthFt", "Length (ft)", { inputMode: "decimal" })}
             {text("widthFt", "Width (ft)", { inputMode: "decimal" })}
             {text("heightIn", "Height (in)", { inputMode: "decimal" })}
+            {text("minTruckYear", "Min truck year", { inputMode: "numeric" })}
+            {text("minTrailerYear", "Min trailer year", { inputMode: "numeric" })}
             {text("reeferSetTempF", "Reefer set temp (°F)", { inputMode: "decimal" })}
             {text("reeferMinF", "Reefer min (°F)", { inputMode: "decimal" })}
             {text("reeferMaxF", "Reefer max (°F)", { inputMode: "decimal" })}

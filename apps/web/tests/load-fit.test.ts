@@ -63,3 +63,17 @@ describe("oversize and hazmat", () => {
     expect(fit.warnings.join(" ")).toMatch(/Hazmat class 3/);
   });
 });
+
+describe("minimum truck model year", () => {
+  it("blocks an older truck, warns when the year is missing, and passes a newer truck", () => {
+    expect(truckFit(specs({ minTruckYear: 2022 }), { ...boxTruck, year: 2022 }).blocker).toBeNull();
+    expect(truckFit(specs({ minTruckYear: 2022 }), { ...boxTruck, year: 2024 }).warnings).toEqual([]);
+
+    const older = truckFit(specs({ minTruckYear: 2022 }), { ...boxTruck, year: 2019 });
+    expect(older.blocker).toMatch(/2022 or newer truck.*2019/);
+
+    const missing = truckFit(specs({ minTruckYear: 2022 }), { ...boxTruck, year: null });
+    expect(missing.blocker).toBeNull();
+    expect(missing.warnings.join(" ")).toMatch(/2022 or newer truck.*not on file/);
+  });
+});

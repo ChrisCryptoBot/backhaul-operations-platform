@@ -34,10 +34,13 @@ Owned Prisma models (dispatch-desk/prisma/schema.prisma): Trailer, TrailerMove, 
 CSV exports (/export/<kind> via src/app/(desk)/export/[kind]/route.ts & src/server/tl/exports.ts): trailers
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/trailers.test.ts
+  - tests/trailers-export.test.ts
   - tests/import-csv.test.ts
   - tests/asset-history.test.ts
   - tests/whereabouts.test.ts
   - tests/integration/tl-waveE2.integration.test.ts
+  - tests/integration/trailers-scope.integration.test.ts
+  - tests/integration/trailers-conflict.integration.test.ts
   - tests/integration/asset-history.integration.test.ts
   - tests/integration/whereabouts.integration.test.ts
 Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
@@ -54,6 +57,8 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
 Phone (TrueLane) touchpoints (paths from TRUELANE/):
   - constants/trailerData.ts
 Memory notes for this module (leads, re-check every claim): telematics-radar-status.md, desk-whereabouts-history-status.md
+Earlier review / plan files (re-check each item: fixed, open, or wrong):
+  - C:\Users\14698\.claude\plans\calm-riding-mist-of-11c5b7c5-cb64-4096-a0ac-30a4f6a75923.md
 Desk docs (dispatch-desk/docs): TELEMATICS_RADAR.md, ASSET_HISTORY.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

@@ -1,5 +1,5 @@
 import { LOAD_LIMITS } from "./load-limits";
-import { readDecimal } from "./numbers";
+import { readDecimal, readWhole } from "./numbers";
 import type { AcceptGate, MarketBand } from "@/truelane/lib/domain/marketVerdict";
 import type { Benchmark } from "./verdict";
 import { fuelSurchargeDollars, type FuelSurchargeUnit } from "@/truelane/lib/fuelSurcharge";
@@ -70,6 +70,8 @@ export type QuoteValues = {
   requiresLiftgate: boolean;
   requiresRamp: boolean;
   requiresPalletJack: boolean;
+  minTruckYear?: string;
+  minTrailerYear?: string;
   notes?: string;
   paymentTerms?: string;
   detentionFreeMinutes?: string;
@@ -148,6 +150,8 @@ export const BLANK_QUOTE: QuoteValues = {
   requiresLiftgate: false,
   requiresRamp: false,
   requiresPalletJack: false,
+  minTruckYear: "",
+  minTrailerYear: "",
   notes: "",
   paymentTerms: "",
   detentionFreeMinutes: "",
@@ -214,6 +218,7 @@ export type QuoteInput = {
   detentionFreeMinutes: number | null;
   detentionHourlyRate: number | null;
   rateConPath: string | null;
+  minTrailerYear?: number | null;
   specs: LoadSpecs;
   offer: number;
   fsc: number;
@@ -465,6 +470,10 @@ export function readQuote(values: QuoteValues): QuoteInput | null {
     detentionFreeMinutes: wholeNonNeg(values.detentionFreeMinutes ?? ""),
     detentionHourlyRate: decNonNeg(values.detentionHourlyRate ?? ""),
     rateConPath: str(values.rateConPath ?? "") || null,
+    minTrailerYear: (() => {
+      const n = readWhole(str(values.minTrailerYear ?? ""));
+      return n != null && Number.isInteger(n) && n >= 1980 && n <= new Date().getFullYear() + 2 ? n : null;
+    })(),
     specs: {
       weightLbs: positive(values.weightLbs ?? ""),
       lengthFt: positive(values.lengthFt ?? ""),
@@ -473,7 +482,11 @@ export function readQuote(values: QuoteValues): QuoteInput | null {
       hazmatClass: str(values.hazmatClass ?? "") || null,
       requiresLiftgate: values.requiresLiftgate === true,
       requiresRamp: values.requiresRamp === true,
-      requiresPalletJack: values.requiresPalletJack === true
+      requiresPalletJack: values.requiresPalletJack === true,
+      minTruckYear: (() => {
+        const n = readWhole(str(values.minTruckYear ?? ""));
+        return n != null && Number.isInteger(n) && n >= 1980 && n <= new Date().getFullYear() + 2 ? n : null;
+      })()
     },
     offer,
     fsc,
@@ -566,6 +579,12 @@ export function validateQuote(values: QuoteValues): QuoteCheck {
     if (raw === "") continue;
     const n = num(raw);
     if (n == null || !(n > 0) || n > max || (whole && !Number.isInteger(n))) errors[key] = `${label}: ${whole ? "a whole number" : "a number"} above 0 and up to ${max.toLocaleString("en-US")}.`;
+  }
+  for (const [key, label] of [["minTruckYear", "Min truck year"], ["minTrailerYear", "Min trailer year"]] as const) {
+    const raw = str(values[key] ?? "");
+    if (raw === "") continue;
+    const n = readWhole(raw);
+    if (n == null || !Number.isInteger(n) || n < 1980 || n > new Date().getFullYear() + 2) errors[key] = `${label}: a model year, for example 2018.`;
   }
   const tempCheck = (key: "reeferSetTempF" | "reeferMinF" | "reeferMaxF", label: string): number | null => {
     const raw = str(values[key] ?? "");

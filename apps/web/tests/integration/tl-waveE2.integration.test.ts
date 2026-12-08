@@ -7,7 +7,7 @@ import { buildExport } from "@/server/tl/exports";
 import { commitImport, previewImport } from "@/server/tl/import";
 import { fitQuote } from "@/server/tl/quote";
 import { BLANK_QUOTE, readQuote } from "@/lib/quote";
-import { assignTrailerToLoad, countTrailersAvailable, getTrailerDetail, hookTrailer, listTrailersPage, saveTrailer, setTrailerArchived } from "@/server/tl/trailers";
+import { assignTrailerToLoad, countTrailersAvailable, getTrailerDetail, hookTrailer, listTrailersPage, saveTrailer, setTrailerArchived, trailerFleetStats } from "@/server/tl/trailers";
 
 /**
  * Wave E2 on the demo database, in a workspace of its own: the trailer registry (add, change, archive, hook to a tractor, put on a load), what keeps a trailer off a
@@ -36,6 +36,7 @@ describe.skipIf(!run)("the trailer registry", () => {
     await wipe(OTHER);
     await prisma.workspace.create({ data: { id: W, name: "E2 fleet", plan: "enterprise" } });
     await prisma.workspace.create({ data: { id: OTHER, name: "E2 other", plan: "enterprise" } });
+    await prisma.terminal.createMany({ data: [{ workspaceId: W, name: "E2 Yard" }, { workspaceId: W, name: "Dallas" }, { workspaceId: W, name: "Houston" }] });
     const truck = await prisma.vehicle.create({ data: { workspaceId: W, name: "E2 Truck 1", terminal: "E2 Yard" } });
     const truck2 = await prisma.vehicle.create({ data: { workspaceId: W, name: "E2 Truck 2" } });
     const window = (start: string, end: string) => ({ create: [{ stopSequence: 1, stopType: "pickup", stopRole: "pickup", addressString: "Dallas, TX", timeWindowEarliest: new Date(start), timeWindowLatest: new Date(start) }, { stopSequence: 2, stopType: "delivery", stopRole: "delivery", addressString: "Tulsa, OK", timeWindowEarliest: new Date(end), timeWindowLatest: new Date(end) }] });
@@ -134,12 +135,24 @@ describe.skipIf(!run)("the trailer registry", () => {
     await assignTrailerToLoad(ids.load, null, new Date(), W);
     expect(await setTrailerArchived(a.id, true, new Date(), W)).toEqual({ ok: true });
     const archived = await prisma.trailer.findUniqueOrThrow({ where: { id: a.id } });
-    expect([archived.archivedAt != null, archived.currentVehicleId]).toEqual([true, null]);
+    expect([archived.archivedAt != null, archived.currentVehicleId, archived.unhookedAt]).toEqual([true, null, null]);
+    expect(await prisma.trailerMove.count({ where: { trailerId: a.id, kind: "dropped" } })).toBeGreaterThanOrEqual(1);
+    expect(await prisma.auditEvent.count({ where: { entityId: a.id, action: "trailer_unhooked" } })).toBeGreaterThanOrEqual(1);
     // The tractor is free for another trailer, and the number can be used again.
     expect(await saveTrailer(t({ number: "E2-100" }), null, new Date(), W)).toMatchObject({ ok: true });
     expect(await setTrailerArchived(a.id, false, new Date(), W)).toMatchObject({ ok: false, error: expect.stringContaining("Another trailer numbered E2-100") });
     await prisma.trailer.deleteMany({ where: { workspaceId: W, number: "E2-100", archivedAt: null } });
     expect(await setTrailerArchived(a.id, false, new Date(), W)).toEqual({ ok: true });
+    expect((await prisma.trailer.findUniqueOrThrow({ where: { id: a.id } })).unhookedAt).toBeNull();
+
+    // Archiving a dropped trailer with typed dwell clears unhookedAt + emits dwell_reset; restoring leaves no clock running (Q3 = A).
+    const dropped = await prisma.trailer.create({ data: { workspaceId: W, number: "E2-DRP-ARC", unhookedAt: days(-4), dwellRateOverride: 88, dwellOverrideBy: "Tester" } });
+    expect(await setTrailerArchived(dropped.id, true, new Date(), W)).toEqual({ ok: true });
+    const arcDropped = await prisma.trailer.findUniqueOrThrow({ where: { id: dropped.id } });
+    expect([arcDropped.unhookedAt, arcDropped.dwellRateOverride]).toEqual([null, null]);
+    expect(await prisma.auditEvent.count({ where: { entityId: dropped.id, action: "dwell_reset" } })).toBe(1);
+    expect(await setTrailerArchived(dropped.id, false, new Date(), W)).toEqual({ ok: true });
+    expect((await prisma.trailer.findUniqueOrThrow({ where: { id: dropped.id } })).unhookedAt).toBeNull();
   });
 
   test("the list searches number, plate and VIN, filters, sorts and pages", async () => {
@@ -219,6 +232,45 @@ describe.skipIf(!run)("the trailer registry", () => {
     expect(csv).not.toBeNull();
     expect(csv!.filename).toMatch(/^truelane-desk-trailers-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(csv!.csv.split("\r\n")[0]).toContain("Number,Type,Plate");
+  });
+
+  test("Phase 3: sitting filter includes waived trailers, sitting sort puts longest first, archived+sitting is empty, and strip stats match", async () => {
+    const now = new Date("2026-12-08T12:00:00Z");
+    const SW = "e2-sitting";
+    await wipe(SW);
+    await prisma.workspace.create({ data: { id: SW, name: "E2 sitting strip", plan: "enterprise", dwellFreeHours: 48, dwellPerDayRate: 75 } });
+    const trk = await prisma.vehicle.create({ data: { workspaceId: SW, name: "S-T1", terminal: "Dallas" } });
+    const [trLong, trWaived, trFresh, trHooked, trLoaded] = await Promise.all([
+      prisma.trailer.create({ data: { workspaceId: SW, number: "S-LONG", terminal: "Dallas", unhookedAt: new Date(now.getTime() - 10 * 86_400_000) } }),
+      prisma.trailer.create({ data: { workspaceId: SW, number: "S-WAIV", terminal: "Dallas", unhookedAt: new Date(now.getTime() - 5 * 86_400_000), dwellWaived: true, dwellOverrideNote: "Customer agreed", dwellOverrideBy: "Admin" } }),
+      prisma.trailer.create({ data: { workspaceId: SW, number: "S-FRSH", terminal: "Dallas", unhookedAt: new Date(now.getTime() - 12 * 3_600_000) } }),
+      prisma.trailer.create({ data: { workspaceId: SW, number: "S-HOOK", terminal: "Dallas", currentVehicleId: trk.id } }),
+      prisma.trailer.create({ data: { workspaceId: SW, number: "S-LOAD", terminal: "Dallas", unhookedAt: new Date(now.getTime() - 7 * 86_400_000) } })
+    ]);
+    await prisma.load.create({ data: { workspaceId: SW, loadNumber: "S-L1", status: "accepted", quotedRevenue: 500, trailerId: trLoaded.id } });
+    void [trLong, trWaived, trFresh, trHooked];
+
+    const over = await listTrailersPage({ sitting: "over", sort: "sitting", pageSize: 20 }, now, SW);
+    expect(over.rows.map((r) => r.number)).toEqual(["S-LONG", "S-WAIV"]); // longest first, waived included, loaded & <48h excluded
+    expect(await listTrailersPage({ sitting: "over", archived: true }, now, SW)).toMatchObject({ total: 0, rows: [] });
+
+    const allAsc = await listTrailersPage({ sort: "sitting", pageSize: 20 }, now, SW);
+    expect(allAsc.rows.map((r) => r.number)).toEqual(["S-LONG", "S-LOAD", "S-WAIV", "S-FRSH", "S-HOOK"]);
+
+    const stats = await trailerFleetStats(SW, null, now);
+    expect(stats).toEqual({
+      inService: 5,
+      hooked: 1,
+      hookedPct: 20,
+      onLoad: 1,
+      onLoadPct: 20,
+      dropped: 4,
+      pastFree: 2,
+      waivedPastFree: 1,
+      tractors: 1,
+      trailersPerTractor: 5
+    });
+    await wipe(SW);
   });
 });
 

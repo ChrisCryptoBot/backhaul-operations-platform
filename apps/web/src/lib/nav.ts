@@ -40,7 +40,7 @@ export const NAV: Array<{ label: string; items: NavItem[] }> = [
       { href: "/schedules", label: "Schedules", code: "SC", roles: ["admin", "dispatcher", "driver_manager", "viewer"] },
       { href: "/fleet/map", label: "Radar map", code: "MP", roles: ["admin", "dispatcher", "driver_manager", "viewer"] },
       { href: "/fleet", label: "Trucks", code: "TK", roles: ["admin", "dispatcher", "driver_manager", "viewer"] },
-      { href: "/trailers", label: "Trailers", code: "TR", roles: ["admin", "dispatcher", "viewer"] }
+      { href: "/trailers", label: "Trailers", code: "TR", roles: ["admin", "dispatcher", "accounting", "viewer"] }
     ]
   },
   {

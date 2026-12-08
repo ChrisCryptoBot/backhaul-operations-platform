@@ -23,6 +23,7 @@ import { CUSTOMER_KINDS, kindLabel, type CustomerKind } from "@/lib/customer";
 import { nearNames } from "@/lib/customer-match";
 import { findDriverClash, findTruckClash, windowText } from "./dispatch";
 import { truckFit } from "@/lib/load-fit";
+import { trailerFit } from "@/lib/trailer-fit";
 import { roleOfStop } from "@/lib/stop-role";
 import { truckLimits } from "./truck-fit";
 import { duplicateMessage, findTwinLoad } from "./twins";
@@ -101,6 +102,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
             stops: { orderBy: { stopSequence: "asc" } },
             assignment: { include: { driver: true } },
             vehicle: true,
+            trailer: true,
             settlement: true,
             settlementLegs: { select: { id: true }, take: 1 }
           }
@@ -208,7 +210,7 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         const truckChanged = deal != null && deal.vehicleId !== (load.vehicleId ?? null);
         const milesChanged = deal != null && (deal.loadedMiles !== was.loaded || deal.emptyToPickup !== was.pick || deal.emptyHome !== was.home);
         const moneyChanged = deal != null && (deal.rate !== was.rate || (deal.fuelSurcharge ?? 0) !== (was.fsc ?? 0) || milesChanged);
-        const specs = { weightLbs: v.weightLbs, lengthFt: v.lengthFt, widthFt: v.widthFt, heightIn: v.heightIn, hazmatClass: v.hazmat, requiresLiftgate: v.liftgate, requiresRamp: v.ramp, requiresPalletJack: v.palletJack };
+        const specs = { weightLbs: v.weightLbs, lengthFt: v.lengthFt, widthFt: v.widthFt, heightIn: v.heightIn, hazmatClass: v.hazmat, requiresLiftgate: v.liftgate, requiresRamp: v.ramp, requiresPalletJack: v.palletJack, minTruckYear: v.minTruckYear };
         const specsChanged =
           v.weightLbs !== load.weightLbs ||
           v.lengthFt !== numOrNull(load.lengthFt as never) ||
@@ -217,7 +219,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
           v.hazmat !== load.hazmatClass ||
           v.liftgate !== (load.requiresLiftgate === true) ||
           v.ramp !== (load.requiresRamp === true) ||
-          v.palletJack !== (load.requiresPalletJack === true);
+          v.palletJack !== (load.requiresPalletJack === true) ||
+          v.minTruckYear !== load.minTruckYear;
         let truck: { id: string; name: string } | null = null;
         if (deal && (truckChanged || moneyChanged)) {
           if (load.paymentStatus) return { ok: false, error: "This load has been invoiced, so its truck, rate and miles are what was billed and stay as they are." };
@@ -239,6 +242,15 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         } else if (specsChanged && load.vehicle) {
           const fit = truckFit(specs, truckLimits(load.vehicle));
           if (fit.blocker) return { ok: false, error: `${load.vehicle.name ?? "This truck"} cannot take this load. ${fit.blocker}` };
+        }
+        if (v.minTrailerYear !== load.minTrailerYear && load.trailer) {
+          const trFit = trailerFit(
+            { trailerType: v.trailer, weightLbs: v.weightLbs, lengthFt: v.lengthFt, minTrailerYear: v.minTrailerYear, vehicleId: deal ? deal.vehicleId : load.vehicleId },
+            { number: load.trailer.number, type: load.trailer.type, year: load.trailer.year, maxPayloadLbs: load.trailer.maxPayloadLbs, lengthFt: numOrNull(load.trailer.lengthFt as never), currentVehicleId: load.trailer.currentVehicleId, status: load.trailer.status, registrationExpiry: load.trailer.registrationExpiry, inspectionExpiry: load.trailer.inspectionExpiry },
+            now,
+            0
+          );
+          if (trFit.blocker) return { ok: false, error: trFit.blocker };
         }
 
         const existingExtras = parseBilledExtras(load.billedExtras);
@@ -285,6 +297,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
           ["Liftgate needed", yesNo(load.requiresLiftgate), yesNo(v.liftgate)],
           ["Ramp needed", yesNo(load.requiresRamp), yesNo(v.ramp)],
           ["Pallet jack needed", yesNo(load.requiresPalletJack), yesNo(v.palletJack)],
+          ["Min truck year", text(load.minTruckYear), text(v.minTruckYear)],
+          ["Min trailer year", text(load.minTrailerYear), text(v.minTrailerYear)],
           ["Pay terms (days)", text(load.payTermsDays), text(v.payTermsDays)],
           ["Notes", text(load.notes), v.notes]
         ];
@@ -412,6 +426,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
             requiresLiftgate: v.liftgate,
             requiresRamp: v.ramp,
             requiresPalletJack: v.palletJack,
+            minTruckYear: v.minTruckYear,
+            minTrailerYear: v.minTrailerYear,
             payTermsDays: v.payTermsDays,
             notes: v.notes,
             pickupNumbers: pickups,

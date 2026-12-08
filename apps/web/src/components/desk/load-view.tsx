@@ -229,7 +229,7 @@ export async function LoadView({ id }: { id: string }) {
   const owing = load.paymentStatus === "invoiced" || suppOpen > 0 ? (owedOf(billed, paidAmount, { supplementalOpen: suppOpen, parentPaid: load.paymentStatus === "paid" }) ?? billed) : 0;
   // What the invoice itself still owes, for its payment dialog: an open supplemental is paid on its own row, so it is never asked for (and recorded as over) on the parent.
   const invoiceOwing = load.paymentStatus === "invoiced" ? (owedOf(billed, paidAmount) ?? billed) : 0;
-  const needs = [load.requiresLiftgate ? "liftgate" : null, load.requiresRamp ? "ramp" : null, load.requiresPalletJack ? "pallet jack" : null].filter((x): x is string => x != null);
+  const needs = [load.requiresLiftgate ? "liftgate" : null, load.requiresRamp ? "ramp" : null, load.requiresPalletJack ? "pallet jack" : null, load.minTruckYear ? `${load.minTruckYear}+ truck` : null, load.minTrailerYear ? `${load.minTrailerYear}+ trailer` : null].filter((x): x is string => x != null);
   const size = [load.lengthFt, load.widthFt].every((x) => x == null) && load.loadHeightIn == null ? null : [load.lengthFt != null ? `${num(load.lengthFt)} ft long` : null, load.widthFt != null ? `${num(load.widthFt)} ft wide` : null, load.loadHeightIn != null ? `${num(load.loadHeightIn)} in high` : null].filter(Boolean).join(", ");
 
   const gaps = sendReadiness({

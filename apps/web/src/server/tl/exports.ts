@@ -28,6 +28,10 @@ import { providerName } from "@/server/partners/call";
 import { factoringLabel } from "@/server/partners/factoring";
 import { listAudit } from "./audit";
 import { listTrailersPage } from "./trailers";
+import { unitsNear } from "./radar-near";
+import { clampRadius } from "@/lib/radius";
+import { dwellRowText } from "@/lib/radar";
+import { ymdOf } from "@/lib/fleet-forms";
 import { OWNERSHIPS } from "@/lib/trailer-forms";
 import { statusLabel } from "@/lib/trailer-clearance";
 import { trailerLabel } from "@/truelane/constants/trailerData";
@@ -462,19 +466,64 @@ export async function buildExport(kind: string, query: Query, now = new Date(), 
   }
 
   if (kind === "trailers") {
-    // The Trailers screen's own filters, every match, read a thousand at a time (a fleet has thousands of trailers).
-    const base = { q: first(query.q), sort: first(query.sort), type: first(query.type), status: first(query.status), ownership: first(query.ownership), compliance: first(query.compliance), archived: first(query.archived) === "1", pageSize: 1000, terminal: await currentTerminal() };
+    // The Trailers screen's own filters, every match up to `cap`, matching the radar radius search and sitting filter.
+    const headers = ["Number", "Type", "Plate", "Plate state", "Year", "Length (ft)", "VIN", "Ownership", "Status", "Terminal", "Location", "Hooked to", "On now", "Sitting", "Owed", "Registration good through", "Inspection good through", "Papers"];
+    const terminal = await currentTerminal();
+    const nearText = first(query.near)?.trim() ?? "";
+    const rRaw = first(query.r);
+    const rGiven = rRaw ? clampRadius(rRaw) : null;
+    let onlyIds: string[] | undefined;
+    if (nearText) {
+      const near = await unitsNear("trailers", nearText, rGiven, currentWorkspaceId(), terminal);
+      if ("error" in near || near.miles.size === 0) return { filename: name("trailers"), csv: toCsv(headers, []) };
+      onlyIds = [...near.miles.keys()];
+    }
+    const base = {
+      onlyIds,
+      q: first(query.q),
+      sort: first(query.sort),
+      type: first(query.type),
+      status: first(query.status),
+      ownership: first(query.ownership),
+      compliance: first(query.compliance),
+      sitting: first(query.sitting),
+      archived: first(query.archived) === "1",
+      pageSize: Math.min(1000, cap),
+      terminal
+    };
     const rows: Awaited<ReturnType<typeof listTrailersPage>>["rows"] = [];
+    let total = 0;
     for (let page = 1; ; page++) {
       const got = await listTrailersPage({ ...base, page }, now);
+      total = got.total;
       rows.push(...got.rows);
-      if (page >= got.pages) break;
+      if (rows.length >= cap || page >= got.pages) break;
     }
+    const capped = rows.slice(0, cap);
     return {
-      filename: name("trailers"),
+      filename: total > cap ? name(`trailers-first-${cap}`) : name("trailers"),
       csv: toCsv(
-        ["Number", "Type", "Plate", "Plate state", "Ownership", "Status", "Terminal", "Location", "Hooked to", "On now", "Registration good through", "Inspection good through", "Papers"],
-        rows.map((t): CsvCell[] => [t.number, t.type ? trailerLabel(t.type) : null, t.plate, t.plateState, OWNERSHIPS.find((o) => o.key === t.ownership)?.label ?? t.ownership, statusLabel(t.status), t.terminal, t.location, t.hookedTo, t.onLoads.map((l) => l.loadNumber).join(" "), ymd(t.registrationExpiry), ymd(t.inspectionExpiry), t.compliance])
+        headers,
+        capped.map((t): CsvCell[] => [
+          t.number,
+          t.type ? trailerLabel(t.type) : null,
+          t.plate,
+          t.plateState,
+          t.year,
+          t.lengthFt,
+          t.vin,
+          OWNERSHIPS.find((o) => o.key === t.ownership)?.label ?? t.ownership,
+          statusLabel(t.status),
+          t.terminal,
+          t.location,
+          t.hookedTo,
+          t.onLoads.map((l) => l.loadNumber).join(" "),
+          t.dwell ? dwellRowText(t.dwell) : null,
+          t.dwell ? (t.dwell.waived ? "Waived" : t.dwell.amount > 0 ? t.dwell.amount.toFixed(2) : null) : null,
+          t.registrationExpiry ? ymdOf(t.registrationExpiry) : null,
+          t.inspectionExpiry ? ymdOf(t.inspectionExpiry) : null,
+          t.compliance
+        ])
       )
     };
   }

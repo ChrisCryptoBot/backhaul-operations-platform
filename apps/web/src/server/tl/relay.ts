@@ -17,6 +17,7 @@ import { assertPay, findDriverClash, findTruckClash, windowText } from "./dispat
 import { currentActor } from "./identity";
 import { senderNameOf } from "@/lib/driver-messages";
 import { lockWorkspace } from "./plan";
+import { lockTrailer } from "./trailers";
 import { truckLimits } from "./truck-fit";
 import { ensureActiveLeg } from "./relay-legs";
 import { currentAllowed } from "./scope";
@@ -217,7 +218,7 @@ export async function receiveHandoff(handoffId: string, input: ReceiveInput, now
   const truck = vehicleId
     ? await prisma.vehicle.findFirst({
         where: { id: vehicleId, workspaceId, archivedAt: null },
-        select: { id: true, name: true, terminal: true, payloadLbs: true, maxLengthFt: true, maxWidthFt: true, maxHeightIn: true, hasLiftgate: true, hasRamp: true, hasPalletJack: true }
+        select: { id: true, name: true, terminal: true, year: true, payloadLbs: true, maxLengthFt: true, maxWidthFt: true, maxHeightIn: true, hasLiftgate: true, hasRamp: true, hasPalletJack: true }
       })
     : null;
   if (vehicleId && !truck) throw new RelayError("truck_not_found", "That truck is not available.");
@@ -232,7 +233,8 @@ export async function receiveHandoff(handoffId: string, input: ReceiveInput, now
         hazmatClass: load.hazmatClass,
         requiresLiftgate: load.requiresLiftgate === true,
         requiresRamp: load.requiresRamp === true,
-        requiresPalletJack: load.requiresPalletJack === true
+        requiresPalletJack: load.requiresPalletJack === true,
+        minTruckYear: load.minTruckYear ?? null
       },
       truckLimits(truck)
     );
@@ -256,59 +258,100 @@ export async function receiveHandoff(handoffId: string, input: ReceiveInput, now
       override = why;
     }
   }
-  if (truck && !sameTruck && h.trailerId) {
-    const other = await prisma.trailer.findFirst({ where: { workspaceId, archivedAt: null, currentVehicleId: truck.id, id: { not: h.trailerId } }, select: { number: true } });
-    if (other) throw new RelayError("trailer_busy", `${truck.name ?? "That truck"} already pulls ${other.number}. Unhook it first.`);
-  }
-
-  return prisma.$transaction(async (tx) => {
-    await lockWorkspace(tx, workspaceId);
-    try {
-      await claimLoad(tx, h.loadId, workspaceId, ["in_progress"], {});
-      // A hook or a rescue puts the load on the next truck (a swap keeps its own).
-      if (truck && !sameTruck) await tx.load.update({ where: { id: h.loadId }, data: { vehicleId: truck.id } });
-    } catch (e) {
-      if (e instanceof LoadMoved) throw new RelayError("not_relayable", e.message);
-      throw e;
-    }
-    // The baton is taken once (must be acknowledged if it was disputed): a second tap, or another dispatcher, finds it already received.
-    const taken = await tx.handoff.updateMany({ where: { id: h.id, state: "dropped" }, data: { state: "received" } });
-    if (taken.count !== 1) throw new RelayError("not_receivable", "This handoff was already received.");
-    const seq = h.outLegSeq + 1;
-    const inPayEst = input.pay.kind === "flat" ? new Prisma.Decimal(input.pay.rate).toDecimalPlaces(2) : null;
-    await tx.loadLeg.create({
-      data: {
-        workspaceId,
-        loadId: h.loadId,
-        seq,
-        kind: "haul",
-        status: "active",
-        driverId: driver.id,
-        driverName: driver.name,
-        vehicleId: truck?.id ?? null,
-        vehicleName: truck?.name ?? null,
-        trailerId: h.trailerId,
-        trailerNumber: h.trailerNumber,
-        fromName: h.locationName,
-        fromLat: h.locationLat,
-        fromLng: h.locationLng,
-        startedAt: now,
-        payKind: input.pay.kind,
-        payRate: new Prisma.Decimal(input.pay.rate),
-        payEstimate: inPayEst
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await lockWorkspace(tx, workspaceId);
+      let prevTractorName: string | null = null;
+      let hadDwellFigure = false;
+      let stayBegan: Date | null = null;
+      let dwellSnapshot: { rate: Prisma.Decimal | null; days: Prisma.Decimal | null; waived: boolean } | null = null;
+      if (truck && !sameTruck) {
+        await tx.$queryRaw`select id from vehicles where id = ${truck.id} and workspace_id = ${workspaceId} for share`;
+        const freshTruck = await tx.vehicle.findFirst({ where: { id: truck.id, workspaceId, archivedAt: null }, select: { id: true, name: true } });
+        if (!freshTruck) throw new RelayError("truck_not_found", "That truck is not available.");
       }
-    });
-    // The new driver holds the load on the road; cpm/percent estimate settles on the closing remainder miles.
-    await tx.assignment.create({
-      data: { loadId: h.loadId, driverId: driver.id, payKind: input.pay.kind, payRate: new Prisma.Decimal(input.pay.rate), payEstimate: inPayEst, status: "in_progress", dispatchedBy: via === "dispatcher" ? senderNameOf(currentActor()) : null, respondedAt: now, driverResponse: { via, handoffId: h.id, at: now.toISOString() } }
-    });
-    // The incoming driver's phone gets the load (a bridged driver; nothing is queued for one the dispatcher answers for).
-    await enqueueBridge(tx, { workspaceId, loadId: h.loadId, kind: "dispatch", driverId: driver.id, now });
-    if (truck && !sameTruck && h.trailerId) {
-      await tx.trailer.update({ where: { id: h.trailerId }, data: { currentVehicleId: truck.id, hookedAt: now, unhookedAt: null, dwellRateOverride: null, dwellDaysOverride: null, dwellWaived: false, dwellOverrideNote: null, dwellOverrideBy: null, dwellOverrideAt: null } });
-      await tx.trailerMove.create({ data: { workspaceId, trailerId: h.trailerId, vehicleId: truck.id, kind: "hooked", at: now, lat: h.locationLat, lng: h.locationLng, byName: currentActor() } });
-      await recordAudit({ entity: "trailer", entityId: h.trailerId, action: "trailer_hooked", summary: `${h.trailerNumber ?? "Trailer"} hooked to ${truck.name ?? "a truck"} at the relay handoff`, before: { Tractor: null }, after: { Tractor: truck.name }, workspaceId, at: now }, tx);
-    }
+      if (truck && !sameTruck && h.trailerId) {
+        await lockTrailer(tx, workspaceId, h.trailerId);
+        const tr = await tx.trailer.findFirst({
+          where: { id: h.trailerId, workspaceId },
+          select: { id: true, number: true, archivedAt: true, currentVehicleId: true, unhookedAt: true, dwellRateOverride: true, dwellDaysOverride: true, dwellWaived: true, currentVehicle: { select: { name: true, terminal: true } } }
+        });
+        if (!tr || tr.archivedAt != null) throw new RelayError("trailer_busy", "That trailer is not available.");
+        if (tr.currentVehicleId != null) {
+          const curLabel = tr.currentVehicle?.name && inScope(al, tr.currentVehicle.terminal) ? tr.currentVehicle.name : "another truck";
+          throw new RelayError("trailer_busy", `${tr.number} was hooked to ${curLabel} since the drop.`);
+        }
+        const other = await tx.trailer.findFirst({ where: { workspaceId, archivedAt: null, currentVehicleId: truck.id, id: { not: h.trailerId } }, select: { number: true, terminal: true } });
+        if (other) {
+          const otherLabel = inScope(al, other.terminal) ? other.number : "another trailer";
+          throw new RelayError("trailer_busy", `${truck.name ?? "That truck"} already pulls ${otherLabel}. Unhook it first.`);
+        }
+        prevTractorName = tr.currentVehicle?.name ?? null;
+        hadDwellFigure = tr.dwellWaived || tr.dwellRateOverride != null || tr.dwellDaysOverride != null;
+        stayBegan = tr.unhookedAt;
+        dwellSnapshot = { rate: tr.dwellRateOverride, days: tr.dwellDaysOverride, waived: tr.dwellWaived };
+      }
+      try {
+        await claimLoad(tx, h.loadId, workspaceId, ["in_progress"], {});
+        // A hook or a rescue puts the load on the next truck (a swap keeps its own).
+        if (truck && !sameTruck) await tx.load.update({ where: { id: h.loadId }, data: { vehicleId: truck.id } });
+      } catch (e) {
+        if (e instanceof LoadMoved) throw new RelayError("not_relayable", e.message);
+        throw e;
+      }
+      // The baton is taken once (must be acknowledged if it was disputed): a second tap, or another dispatcher, finds it already received.
+      const taken = await tx.handoff.updateMany({ where: { id: h.id, state: "dropped" }, data: { state: "received" } });
+      if (taken.count !== 1) throw new RelayError("not_receivable", "This handoff was already received.");
+      const seq = h.outLegSeq + 1;
+      const inPayEst = input.pay.kind === "flat" ? new Prisma.Decimal(input.pay.rate).toDecimalPlaces(2) : null;
+      await tx.loadLeg.create({
+        data: {
+          workspaceId,
+          loadId: h.loadId,
+          seq,
+          kind: "haul",
+          status: "active",
+          driverId: driver.id,
+          driverName: driver.name,
+          vehicleId: truck?.id ?? null,
+          vehicleName: truck?.name ?? null,
+          trailerId: h.trailerId,
+          trailerNumber: h.trailerNumber,
+          fromName: h.locationName,
+          fromLat: h.locationLat,
+          fromLng: h.locationLng,
+          startedAt: now,
+          payKind: input.pay.kind,
+          payRate: new Prisma.Decimal(input.pay.rate),
+          payEstimate: inPayEst
+        }
+      });
+      // The new driver holds the load on the road; cpm/percent estimate settles on the closing remainder miles.
+      await tx.assignment.create({
+        data: { loadId: h.loadId, driverId: driver.id, payKind: input.pay.kind, payRate: new Prisma.Decimal(input.pay.rate), payEstimate: inPayEst, status: "in_progress", dispatchedBy: via === "dispatcher" ? senderNameOf(currentActor()) : null, respondedAt: now, driverResponse: { via, handoffId: h.id, at: now.toISOString() } }
+      });
+      // The incoming driver's phone gets the load (a bridged driver; nothing is queued for one the dispatcher answers for).
+      await enqueueBridge(tx, { workspaceId, loadId: h.loadId, kind: "dispatch", driverId: driver.id, now });
+      if (truck && !sameTruck && h.trailerId) {
+        if (hadDwellFigure && dwellSnapshot) {
+          await recordAudit(
+            {
+              entity: "trailer",
+              entityId: h.trailerId,
+              action: "dwell_reset",
+              summary: `${h.trailerNumber ?? "Trailer"}: dwell figure cleared when hooked to ${truck.name ?? "a truck"} at the relay handoff`,
+              before: { Rate: dwellSnapshot.rate == null ? null : String(dwellSnapshot.rate), Days: dwellSnapshot.days == null ? null : String(dwellSnapshot.days), Waived: dwellSnapshot.waived ? "Yes" : "No", ...(stayBegan ? { "Stay began": stayBegan.toISOString() } : {}) },
+              after: null,
+              workspaceId,
+              at: now
+            },
+            tx
+          );
+        }
+        await tx.trailer.update({ where: { id: h.trailerId }, data: { currentVehicleId: truck.id, hookedAt: now, unhookedAt: null, dwellRateOverride: null, dwellDaysOverride: null, dwellWaived: false, dwellOverrideNote: null, dwellOverrideBy: null, dwellOverrideAt: null } });
+        await tx.trailerMove.create({ data: { workspaceId, trailerId: h.trailerId, vehicleId: truck.id, kind: "hooked", at: now, lat: h.locationLat, lng: h.locationLng, byName: currentActor() } });
+        await recordAudit({ entity: "trailer", entityId: h.trailerId, action: "trailer_hooked", summary: `${h.trailerNumber ?? "Trailer"} hooked to ${truck.name ?? "a truck"} at the relay handoff`, before: { Tractor: prevTractorName }, after: { Tractor: truck.name }, workspaceId, at: now }, tx);
+      }
     const receivedSource = via === "phone" ? "driver" : "dispatcher";
     const sealMatches = input.sealMatches ?? null;
     const final = {
@@ -344,7 +387,13 @@ export async function receiveHandoff(handoffId: string, input: ReceiveInput, now
       tx
     );
     return done;
-  });
+    });
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      throw new RelayError("trailer_busy", `${truck?.name ?? "That truck"} already pulls another trailer. Unhook it first.`);
+    }
+    throw e;
+  }
 }
 
 /**

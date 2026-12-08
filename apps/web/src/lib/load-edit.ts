@@ -90,6 +90,8 @@ export type LoadEditValues = {
   liftgate: boolean;
   ramp: boolean;
   palletJack: boolean;
+  minTruckYear?: string;
+  minTrailerYear?: string;
   payTermsDays: string;
   notes: string;
   stops: EditStopValues[];
@@ -131,6 +133,8 @@ export type LoadEditInput = {
   liftgate: boolean;
   ramp: boolean;
   palletJack: boolean;
+  minTruckYear: number | null;
+  minTrailerYear: number | null;
   payTermsDays: number | null;
   notes: string | null;
   stopChangeReason: StopChangeReason | null;
@@ -204,7 +208,10 @@ export function validateLoadEdit(v: LoadEditValues, fallbackZone?: string): Load
   const pgRaw = t(v.hazmatPackingGroup ?? "").toUpperCase();
   if (pgRaw !== "" && !(PACKING_GROUPS as readonly string[]).includes(pgRaw)) errors.hazmatPackingGroup = "Pick I, II, or III.";
   const hazmatPhone = t(v.hazmatEmergencyPhone ?? "");
-  if (hazmatPhone !== "" && !phoneOk(hazmatPhone)) errors.hazmatEmergencyPhone = "A phone number, for example 800-424-9300.";
+  if ( hazmatPhone !== "" && !phoneOk( hazmatPhone ) ) errors.hazmatEmergencyPhone = "A phone number, for example 800-424-9300.";
+  const maxModelYear = new Date().getFullYear() + 2;
+  const minTruckYear = num("minTruckYear", v.minTruckYear ?? "", "Min truck year", 1980, maxModelYear, true);
+  const minTrailerYear = num("minTrailerYear", v.minTrailerYear ?? "", "Min trailer year", 1980, maxModelYear, true);
   const payTermsDays = num("payTermsDays", v.payTermsDays, "Pay terms", 0, 120, true);
   len("notes", v.notes, "Notes", 1000);
   const stopReasonRaw = t(v.stopChangeReason ?? "");
@@ -301,6 +308,8 @@ export function validateLoadEdit(v: LoadEditValues, fallbackZone?: string): Load
       liftgate: v.liftgate === true,
       ramp: v.ramp === true,
       palletJack: v.palletJack === true,
+      minTruckYear,
+      minTrailerYear,
       payTermsDays,
       notes: orNull(t(v.notes)),
       stopChangeReason: stopReasonRaw === "" ? null : (stopReasonRaw as StopChangeReason),
@@ -471,6 +480,8 @@ type StoredLoad = {
   requiresLiftgate: boolean | null;
   requiresRamp: boolean | null;
   requiresPalletJack: boolean | null;
+  minTruckYear?: number | null;
+  minTrailerYear?: number | null;
   payTermsDays: number | null;
   notes: string | null;
   stops: Array<{ id: string; stopRole: string | null; stopType: string; addressString: string; facilityName: string | null; timeWindowEarliest: Date | null; timeWindowLatest: Date | null; arrivedAt?: Date | null; referenceNumbers: unknown; contactName: string | null; contactPhone: string | null; stopNotes: string | null }>;
@@ -521,6 +532,8 @@ export function toEditValues(load: StoredLoad, zones: Record<string, string> = {
     liftgate: load.requiresLiftgate === true,
     ramp: load.requiresRamp === true,
     palletJack: load.requiresPalletJack === true,
+    minTruckYear: s(load.minTruckYear),
+    minTrailerYear: s(load.minTrailerYear),
     payTermsDays: s(load.payTermsDays),
     notes: s(load.notes),
     stopChangeReason: "",

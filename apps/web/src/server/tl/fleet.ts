@@ -4,7 +4,7 @@ import { saveTruckHomeCoordinates } from "@/server/geo/persist";
 import { percentText } from "@/lib/pay";
 import { prisma } from "@/lib/db";
 import { addressText, taxClassificationLabel, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
-import { dayText, PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validateDriver, validateDriverTax, validateProfile, validateTruck, ymdOf, type DriverTaxValues, type DriverValues,type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type TruckValues } from "@/lib/fleet-forms";
+import { dayText, normalizeVin, PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validateDriver, validateDriverTax, validateProfile, validateTruck, ymdOf, type DriverTaxValues, type DriverValues,type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type TruckValues } from "@/lib/fleet-forms";
 import { COST_ARCHETYPES, normalizeArchetype, normalizeFscCutAnswer } from "@/truelane/lib/domain/costArchetype";
 import { categoriesCarrySplit, resolveWizardInsurance } from "@/truelane/lib/insuranceFields";
 import type { AuditSnapshot } from "@/lib/audit-diff";
@@ -370,6 +370,48 @@ export function vinClashText(other: { name: string | null; terminal: string | nu
   return `That VIN is already on ${other.name ?? "another truck"}${other.archivedAt ? ", which is archived. Restore it instead of adding it again" : ""}.`;
 }
 
+/** Trailers plan 4.2 (Q7 = across trailers and trucks): every VIN on file in the workspace (in service or archived). */
+export async function allDeskVins(workspaceId: string, tx: Prisma.TransactionClient | typeof prisma = prisma): Promise<Set<string>> {
+  const [trucks, trailers] = await Promise.all([
+    tx.vehicle.findMany({ where: { workspaceId, vin: { not: null } }, select: { vin: true } }),
+    tx.trailer.findMany({ where: { workspaceId, vin: { not: null } }, select: { vin: true } })
+  ]);
+  const out = new Set<string>();
+  for (const x of [...trucks, ...trailers]) {
+    const v = normalizeVin(x.vin);
+    if (v) out.add(v);
+  }
+  return out;
+}
+
+/** Cross-table VIN clash check under the transaction lock (archived rows included; out-of-scope units never named). */
+export async function vinClashOnDesk(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  rawVin: string | null | undefined,
+  al: Terminals,
+  except: { vehicleId?: string | null; trailerId?: string | null } = {}
+): Promise<string | null> {
+  const vin = normalizeVin(rawVin);
+  if (!vin) return null;
+  const [truck, trailer] = await Promise.all([
+    tx.vehicle.findFirst({
+      where: { workspaceId, vin: { equals: vin, mode: "insensitive" }, ...(except.vehicleId ? { id: { not: except.vehicleId } } : {}) },
+      select: { name: true, terminal: true, archivedAt: true }
+    }),
+    tx.trailer.findFirst({
+      where: { workspaceId, vin: { equals: vin, mode: "insensitive" }, ...(except.trailerId ? { id: { not: except.trailerId } } : {}) },
+      select: { number: true, terminal: true, archivedAt: true }
+    })
+  ]);
+  if (truck) return vinClashText(truck, al);
+  if (trailer) {
+    if (!inScope(al, trailer.terminal)) return "That VIN is already on another trailer on this desk.";
+    return `That VIN is already on ${trailer.number}${trailer.archivedAt ? ", which is archived. Restore it instead of adding it again" : ""}.`;
+  }
+  return null;
+}
+
 /** The one lock order (Trucks plan): lockWorkspace first, then the truck's row. */
 async function lockTruck(tx: Prisma.TransactionClient, workspaceId: string, id: string): Promise<void> {
   await tx.$queryRaw`select id from vehicles where id = ${id} and workspace_id = ${workspaceId} for update`;
@@ -462,12 +504,9 @@ export async function saveTruck(raw: Record<string, unknown>, id: string | null,
     vin: v.vin || null
   };
   const after = truckSnapshot(canonicalTruck(v, check.mpg, check.specs));
-  /** Trucks plan 4.1: a VIN is one vehicle, so no other truck on the desk (archived ones too) may hold it. The other truck is named only when it is inside the person's terminals. */
-  const vinClash = async (tx: Prisma.TransactionClient, exceptId: string | null): Promise<string | null> => {
-    if (!v.vin) return null;
-    const other = await tx.vehicle.findFirst({ where: { workspaceId: ws.id, vin: { equals: v.vin, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true, terminal: true, archivedAt: true } });
-    return other ? vinClashText(other, al) : null;
-  };
+  /** Trucks plan 4.1 & Trailers Q7: a VIN is one unit across trucks and trailers (archived included), named only within the person's terminals. */
+  const vinClash = (tx: Prisma.TransactionClient, exceptId: string | null): Promise<string | null> =>
+    vinClashOnDesk(tx, ws.id, v.vin, al, { vehicleId: exceptId });
 
   if (id == null) {
     const created = await prisma.$transaction(async (tx) => {
@@ -516,8 +555,8 @@ export async function saveTruck(raw: Record<string, unknown>, id: string | null,
 }
 
 /** Archive a truck (hide it from new work, keep its history), or restore it. A truck with an open load cannot be archived. */
-export async function setTruckArchived(id: string, archived: boolean, now = new Date(), opts: { allowed?: Terminals } = {}): Promise<ActResult> {
-  const workspaceId = currentWorkspaceId();
+export async function setTruckArchived(id: string, archived: boolean, now = new Date(), opts: { allowed?: Terminals; workspaceId?: string } = {}): Promise<ActResult> {
+  const workspaceId = opts.workspaceId ?? currentWorkspaceId();
   const al = await allowedFor(workspaceId, opts.allowed);
   // Trucks plan 2.3: under the workspace lock and the truck's own row lock, its open loads, its drivers and (for a restore) the name are read again, so an assignment or another restore
   // in the meantime is seen before anything is written.
@@ -530,6 +569,13 @@ export async function setTruckArchived(id: string, archived: boolean, now = new 
     if (isArchived === archived) return { ok: true };
     if (archived && t.loads.length > 0) {
       return { ok: false, error: `${t.name} is on ${list(t.loads.map((l) => l.loadNumber ?? "a load"))}. Finish or move ${t.loads.length === 1 ? "that load" : "those loads"} first.` };
+    }
+    if (archived) {
+      const hooked = await tx.trailer.findFirst({ where: { workspaceId, archivedAt: null, currentVehicleId: id }, select: { number: true, terminal: true } });
+      if (hooked) {
+        const trLabel = inScope(al, hooked.terminal) ? hooked.number : "a trailer";
+        return { ok: false, error: `${t.name} still pulls ${trLabel}. Unhook it first.` };
+      }
     }
     if (!archived) {
       // Restoring a truck is adding one to the plan's count: archive, add another and restore must not get past the limit. Nor may it bring back a second truck of one name.

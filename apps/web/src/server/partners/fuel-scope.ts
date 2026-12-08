@@ -12,6 +12,9 @@ export const fuelInScope = (allowed: Terminals): Prisma.FuelTransactionWhereInpu
 /** The trucks a person limited to some terminals may set a card on or read the card of. */
 export const truckInScope = (allowed: Terminals): Prisma.VehicleWhereInput => (allowed == null ? {} : { terminal: terminalFilter(allowed) });
 
+/** The trailers a person limited to some terminals may read or change (Trailers plan 1.1). */
+export const trailerInScope = (allowed: Terminals): Prisma.TrailerWhereInput => (allowed == null ? {} : { terminal: terminalFilter(allowed) });
+
 export const OUT_OF_SCOPE_PURCHASE = "That purchase is not on this desk.";
 
 /**

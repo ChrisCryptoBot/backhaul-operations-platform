@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { IMPORT_MAX_PROBLEMS, asLicenseNeed, asYmd, checkDriverRows, checkTruckRows, driverKey, importTemplate, parseCsv, problemsCsv, readHeader } from "@/lib/import-csv";
+import { IMPORT_MAX_PROBLEMS, asLicenseNeed, asYmd, checkDriverRows, checkTrailerRows, checkTruckRows, driverKey, importTemplate, parseCsv, problemsCsv, readHeader } from "@/lib/import-csv";
 
 const none = new Set<string>();
 
@@ -202,5 +202,14 @@ describe("truck VINs in a file", () => {
     expect(text).toContain("is also on line 2 of this file");
     expect(text).toContain("never I, O or Q");
     expect(text).toContain("That VIN is already on another truck on this desk.");
+  });
+
+  test("trailer VINs in a file refuse duplicates within the file and existing desk VINs without naming the holder", () => {
+    const tCsv = parseCsv(["Number,VIN", "T-1,1m8gdm9axkp042788", "T-2,1M8GDM9AXKP042788", "T-3,11111111111111111", "T-4,"].join("\n"));
+    const check = checkTrailerRows(tCsv, new Set(), null, {}, new Set(["11111111111111111"]));
+    expect(check.good.map((g) => [g.item.values.number, g.item.values.vin])).toEqual([["T-1", "1M8GDM9AXKP042788"], ["T-4", ""]]);
+    const text = JSON.stringify(check.problems);
+    expect(text).toContain("is also on line 2 of this file");
+    expect(text).toContain("already on another unit on this desk");
   });
 });

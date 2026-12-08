@@ -109,7 +109,7 @@ describe.skipIf(!run)("asset history", () => {
     expect(moves[1]).toMatchObject({ vehicleId: ids.truck });
     expect(Number(moves[1]!.lat)).toBeCloseTo(DOCK.lat, 3);
 
-    const t = await getTrailerHistory(ids.trailer, 30, W, NOW);
+    const t = (await getTrailerHistory(ids.trailer, 30, W, NOW))!;
     expect(t.entries.find((e) => e.kind === "hooked")).toMatchObject({ title: "Hooked to AH Truck" });
     expect(t.entries.find((e) => e.kind === "dropped")).toMatchObject({ title: "Dropped by AH Truck", ongoing: true, detail: expect.stringMatching(/Acme Foods dock.*Sitting 1 hour/) });
     // The tractor's stay during the hook is where the trailer stood too.
@@ -126,5 +126,31 @@ describe.skipIf(!run)("asset history", () => {
     expect(await prisma.unitStay.findUnique({ where: { id: old.id } })).toBeNull();
     expect(await prisma.unitStay.findUnique({ where: { id: openOld.id } })).not.toBeNull();
     expect(await prisma.unitStay.count({ where: { vehicleId: ids.truck } })).toBe(2);
+  });
+
+  test("Trailers 4.4: 205 moves cap at the latest 200 desc with capped.moves, and a pre-window hook seeds its stay interval", async () => {
+    const capTr = await prisma.trailer.create({ data: { workspaceId: W, number: "AH-CAP-TR" } });
+    const rows = Array.from({ length: 205 }, (_, i) => ({
+      workspaceId: W,
+      trailerId: capTr.id,
+      vehicleId: ids.truck,
+      kind: i % 2 === 0 ? "hooked" : "dropped",
+      at: new Date(NOW.getTime() - (205 - i) * 3_600_000),
+      byName: "Tester"
+    }));
+    await prisma.trailerMove.createMany({ data: rows });
+    const cappedHist = (await getTrailerHistory(capTr.id, 30, W, NOW))!;
+    expect(cappedHist.capped).toMatchObject({ moves: 200 });
+    const moveItems = cappedHist.entries.filter((e) => e.kind === "hooked" || e.kind === "dropped");
+    expect(moveItems).toHaveLength(200);
+    // Oldest 5 moves (hours 205..201 ago) are omitted; latest move (1 hour ago) is kept.
+    expect(moveItems[0]!.at).toBe(NOW.getTime() - 3_600_000);
+
+    // Pre-window hook (< 7 days) + unit stay inside window (3 days ago) seeds the tractor stay without rendering preMove as a move.
+    const seedTr = await prisma.trailer.create({ data: { workspaceId: W, number: "AH-SEED-TR", currentVehicleId: ids.truck } });
+    await prisma.trailerMove.create({ data: { workspaceId: W, trailerId: seedTr.id, vehicleId: ids.truck, kind: "hooked", at: new Date(NOW.getTime() - 20 * 86_400_000), byName: "Tester" } });
+    const seedHist = (await getTrailerHistory(seedTr.id, 7, W, NOW))!;
+    expect(seedHist.entries.some((e) => e.kind === "stay" && e.title.includes("(with AH Truck)"))).toBe(true);
+    expect(seedHist.entries.some((e) => e.kind === "hooked")).toBe(false);
   });
 });

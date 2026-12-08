@@ -124,6 +124,17 @@ export function sittingText(hours: number): string {
   return `${d} ${d === 1 ? "day" : "days"}`;
 }
 
+/** Exact stay length for dwell sentences and hovers: "13d 12h 05m", "5h 02m", "42m". */
+export function dwellDurationText(hours: number): string {
+  const totalMin = Math.max(0, Math.round(hours * 60));
+  const d = Math.floor(totalMin / (24 * 60));
+  const h = Math.floor((totalMin % (24 * 60)) / 60);
+  const m = totalMin % 60;
+  if (d > 0) return `${d}d ${h}h ${String(m).padStart(2, "0")}m`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+  return `${m}m`;
+}
+
 // ── On the road ─────────────────────────────────────────────────────────────────────────────────
 
 /** Inside this many miles of a stop is "at the facility". */

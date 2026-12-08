@@ -318,11 +318,15 @@ describe.skipIf(!run)("telematics: radar, idle, dwell, onboarding", () => {
     });
 
     test("the whole fee can be waived, with a note, and the figure it would have been is kept", async () => {
+      expect(await waiveTrailerDwell(trailerId, "", NOW, W)).toMatchObject({ ok: false, error: expect.stringMatching(/at least 3 characters/) });
+      expect(await waiveTrailerDwell(trailerId, "no", NOW, W)).toMatchObject({ ok: false, error: expect.stringMatching(/at least 3 characters/) });
       expect(await waiveTrailerDwell(trailerId, "Customer's fault, free", NOW, W)).toEqual({ ok: true });
       const r = await row();
       expect(r.dwell).toMatchObject({ amount: 0, waived: true });
       expect(r.dwellTyped).toMatchObject({ waived: true, note: "Customer's fault, free" });
-      expect((await listEntityAudit(trailerId, 1, W))[0]).toMatchObject({ action: "dwell_waived" });
+      const waivedAudit = (await listEntityAudit(trailerId, 1, W))[0]!;
+      expect(waivedAudit).toMatchObject({ action: "dwell_waived" });
+      expect(waivedAudit.after).toHaveProperty("Stay began");
       expect(await waiveTrailerDwell(trailerId, null, NOW, W)).toMatchObject({ ok: false, error: expect.stringMatching(/already waived/) });
     });
 

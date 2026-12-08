@@ -732,6 +732,8 @@ dd>.sub{display:block;color:var(--dim)}
 .kc-wide{grid-column:1/-1}
 .kc-sub{margin:0 0 6px;font:600 11px/14px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--label)}
 .tl-grid.cols-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tl-grid.cols-6{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+@media (max-width:1120px){.tl-grid.cols-6{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
 /* Truck and trailer pages: the tab strip (the load drawer's tabs, as links so each tab is an address) and the one-unit map. Flat, square, 1px rules. */
 .eq-tabs{display:flex;gap:0;margin:0 0 14px;border-bottom:1px solid var(--line-hi);background:var(--bg);overflow-x:auto}
@@ -873,6 +875,9 @@ h2.t-sec{margin:14px 10px 8px;color:var(--mid)}
 .tl-stat .l,.km-label{margin:0 0 2px;font:500 11px/16px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
 .tl-stat .v,.km-value{font:500 var(--fs-figure)/26px var(--mono);letter-spacing:-.01em}
 .tl-stat .s,.km-sub{margin-top:2px;font:12px/16px var(--sans);color:var(--mid)}
+a.tl-stat{display:block;text-decoration:none;color:inherit}
+a.tl-stat:hover,a.tl-stat[data-active="1"]{background:var(--hover)}
+.tl-stat[data-active="1"] .l{color:var(--label)}
 .km-hero{padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-top-color:var(--line-hi)}
 .km-big{font:500 var(--fs-hero)/38px var(--mono);letter-spacing:-.02em}
 .km{gap:1px;background:var(--line);border:1px solid var(--line)}
@@ -1372,6 +1377,11 @@ html{zoom:var(--ui-zoom)}
 [data-ui="app"] .tl-grid:has(>.tl-stat) { border-radius:var(--r-note) !important; overflow:hidden; }
 [data-ui="app"] .tl-grid>.tl-card.tl-stat { background:transparent; border-width:0; border-radius:0 !important; padding:8px 14px 10px; }
 [data-ui="app"] .tl-grid>.tl-card.tl-stat+.tl-card.tl-stat { border-left-width:1px; }
+[data-ui="app"] .tl-grid>a.tl-stat:hover,[data-ui="app"] .tl-grid>a.tl-stat[data-active="1"] { background:var(--hover); }
+@media (max-width:1120px){
+  [data-ui="app"] .tl-grid.cols-6>.tl-card.tl-stat:nth-child(4) { border-left-width:0; }
+  [data-ui="app"] .tl-grid.cols-6>.tl-card.tl-stat:nth-child(n+4) { border-top-width:1px; }
+}
 [data-ui="app"] .km { border-radius:var(--r-note) !important; overflow:hidden; }
 [data-ui="app"] .km-hero { border-radius:var(--r-note) !important; }
 [data-ui="app"] .km-hero:has(+.km) { border-bottom-left-radius:0 !important; border-bottom-right-radius:0 !important; }

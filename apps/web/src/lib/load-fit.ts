@@ -19,6 +19,7 @@ export type LoadSpecs = {
   requiresLiftgate: boolean;
   requiresRamp: boolean;
   requiresPalletJack: boolean;
+  minTruckYear?: number | null;
 };
 
 export type TruckLimits = {
@@ -29,15 +30,16 @@ export type TruckLimits = {
   hasLiftgate: boolean;
   hasRamp: boolean;
   hasPalletJack: boolean;
+  year?: number | null;
 };
 
 export type TruckFit = { blocker: string | null; warnings: string[] };
 
-export const NO_SPECS: LoadSpecs = { weightLbs: null, lengthFt: null, widthFt: null, heightIn: null, hazmatClass: null, requiresLiftgate: false, requiresRamp: false, requiresPalletJack: false };
+export const NO_SPECS: LoadSpecs = { weightLbs: null, lengthFt: null, widthFt: null, heightIn: null, hazmatClass: null, requiresLiftgate: false, requiresRamp: false, requiresPalletJack: false, minTruckYear: null };
 
 /** Whether anything about the load's size, weight or needs was typed. */
 export const hasAnySpec = (s: LoadSpecs): boolean =>
-  s.weightLbs != null || s.lengthFt != null || s.widthFt != null || s.heightIn != null || !!s.hazmatClass || s.requiresLiftgate || s.requiresRamp || s.requiresPalletJack;
+  s.weightLbs != null || s.lengthFt != null || s.widthFt != null || s.heightIn != null || !!s.hazmatClass || s.requiresLiftgate || s.requiresRamp || s.requiresPalletJack || s.minTruckYear != null;
 
 /**
  * A load that needs a trailer a straight truck or van does not pull: a note, never a stop (a pickup can haul a flatbed's worth, and the desk does not know the body). Tractors and
@@ -69,6 +71,10 @@ export function truckFit(specs: LoadSpecs, truck: TruckLimits): TruckFit {
   );
   const blockers = drift.issues.filter((i) => i.level === "BLOCK").map((i) => i.message);
   const warnings = drift.issues.filter((i) => i.level === "WARNING").map((i) => i.message.replace("vehicle", "truck"));
+  if (specs.minTruckYear != null) {
+    if (truck.year != null && truck.year < specs.minTruckYear) blockers.push(`The load needs a ${specs.minTruckYear} or newer truck; this truck is a ${truck.year}.`);
+    else if (truck.year == null) warnings.push(`The load needs a ${specs.minTruckYear} or newer truck; this truck's model year is not on file.`);
+  }
   const wide = oversizeWords(specs);
   if (wide) warnings.push(`Oversize freight (${wide}): permits and escorts may be needed, and they are not in the verdict.`);
   if (specs.hazmatClass) warnings.push(`Hazmat class ${specs.hazmatClass}: check the truck and the driver can carry it.`);

@@ -9,7 +9,7 @@ import type { Dwell } from "@/lib/telematics";
 import { tried } from "./kit/tried";
 import { Modal } from "./kit/modal";
 import { useToast } from "./kit/toast";
-import { useDraft } from "./kit/use-draft";
+import { DraftNote, useDraft } from "./kit/use-draft";
 
 /**
  * A dropped trailer's dwell, and the right of a dispatcher or a billing person to change it. The company's terms (Settings, Rules) are the start; a figure a person types for this stay is the
@@ -43,23 +43,24 @@ export function DwellLine({ d, freeHours, typed, compact = false }: { d: Dwell; 
 }
 
 /** The adjust dialog: type a rate or the billable days, waive the fee, or go back to the company's figure. */
-export function DwellAdjust({ trailerId, number, d, typed, freeHours }: { trailerId: string; number: string; d: Dwell; typed: DwellTyped; freeHours: number }) {
+export function DwellAdjust({ trailerId, number, d, typed, freeHours, stayStartedAt }: { trailerId: string; number: string; d: Dwell; typed: DwellTyped; freeHours: number; stayStartedAt?: string | null }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
   const [open, setOpen] = React.useState(false);
-  const [form, setForm, draft] = useDraft(`dwell:${trailerId}`, { rate: typed.rate == null ? "" : String(typed.rate), days: typed.days == null ? "" : String(typed.days), note: typed.note ?? "" });
+  const stayKey = stayStartedAt ? String(Date.parse(stayStartedAt) || stayStartedAt) : "none";
+  const [form, setForm, draft] = useDraft(`dwell:${trailerId}:${stayKey}`, { rate: typed.rate == null ? "" : String(typed.rate), days: typed.days == null ? "" : String(typed.days), note: typed.note ?? "" });
   const [error, setError] = React.useState("");
   const isTyped = typed.rate != null || typed.days != null || typed.waived;
 
-  const run = (job: () => Promise<{ ok: true } | { ok: false; error: string }>, done: string, after?: () => void) =>
+  const run = (job: () => Promise<{ ok: true } | { ok: false; error: string }>, done: string, clear = false) =>
     start(async () => {
       const got = await tried(job);
       if (!got.ok) return setError(got.message);
       if (!got.value.ok) return setError(got.value.error);
       setError("");
-      draft.saved();
-      after?.();
+      if (clear) draft.discard();
+      else draft.saved();
       toast({ text: done, tone: "ok" });
       setOpen(false);
       router.refresh();
@@ -72,6 +73,7 @@ export function DwellAdjust({ trailerId, number, d, typed, freeHours }: { traile
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title={`${number}: dwell charge`} eyebrow="Trailer dwell">
         <div style={{ display: "grid", gap: 10 }}>
+          <DraftNote draft={draft} what="this dwell figure" />
           <p className="tl-sub">
             Company terms: {freeHours}h free, then {usd(d.computedRate, 2)} a day. As it stands the company figure is {d.computedDays} days over, {usd(d.computedAmount, 2)}. Type a rate or the billable days to replace them for this stay, or waive the fee. Leave a box blank to follow the company.
           </p>
@@ -95,16 +97,16 @@ export function DwellAdjust({ trailerId, number, d, typed, freeHours }: { traile
             </p>
           ) : null}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="tl-btn sm" disabled={pending} onClick={() => run(() => adjustTrailerDwellAction(trailerId, { ratePerDay: form.rate, billableDays: form.days, note: form.note }), "Dwell figure saved.")}>
+            <button type="button" className="tl-btn sm" disabled={pending} onClick={() => run(() => adjustTrailerDwellAction(trailerId, { ratePerDay: form.rate, billableDays: form.days, note: form.note, stayStartedAt }), "Dwell figure saved.")}>
               Save figure
             </button>
             {!typed.waived ? (
-              <button type="button" className="tl-btn ghost sm" disabled={pending} onClick={() => run(() => waiveTrailerDwellAction(trailerId, form.note), "Dwell fee waived.")}>
+              <button type="button" className="tl-btn ghost sm" disabled={pending} onClick={() => run(() => waiveTrailerDwellAction(trailerId, form.note, stayStartedAt), "Dwell fee waived.")}>
                 Waive the fee
               </button>
             ) : null}
             {isTyped ? (
-              <button type="button" className="tl-btn ghost sm" disabled={pending} onClick={() => run(() => clearTrailerDwellAction(trailerId), "Back to the company figure.", () => setForm({ rate: "", days: "", note: "" }))}>
+              <button type="button" className="tl-btn ghost sm" disabled={pending} onClick={() => run(() => clearTrailerDwellAction(trailerId, stayStartedAt), "Back to the company figure.", true)}>
                 Back to the company figure
               </button>
             ) : null}
