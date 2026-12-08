@@ -6,9 +6,10 @@ const H = 3_600_000;
 const D = 86_400_000;
 const at = (ms: number) => new Date(NOW.getTime() + ms);
 
-const driver = (over: Partial<{ id: string; name: string; cdlExpiry: Date | null; medicalCardExpiry: Date | null }> = {}) => ({
+const driver = (over: Partial<{ id: string; name: string; licenseNeed: "cdl" | "medical" | "none"; cdlExpiry: Date | null; medicalCardExpiry: Date | null }> = {}) => ({
   id: "d1",
   name: "Alex Rivera",
+  licenseNeed: "cdl" as "cdl" | "medical" | "none",
   cdlExpiry: at(200 * D),
   medicalCardExpiry: at(200 * D),
   ...over
@@ -96,6 +97,12 @@ describe("deriveAlerts", () => {
     const soon = load({ assignment: { status: "draft", dispatchedAt: null, driver: driver({ medicalCardExpiry: at(12 * D) }) } });
     expect(deriveAlerts([soon], NOW)[0]).toMatchObject({ code: "CLEARANCE_SOON", level: "warn" });
     expect(deriveAlerts([soon], NOW)[0]!.message).toContain("Medical card lapses in 12 days");
+
+    // Drivers plan 2.1: a date the driver needs that is not on file blocks the same way; a driver of no commercial vehicle needs neither.
+    const missing = load({ assignment: { status: "draft", dispatchedAt: null, driver: driver({ cdlExpiry: null }) } });
+    expect(deriveAlerts([missing], NOW)[0]).toMatchObject({ code: "DRIVER_CLEARANCE", level: "block", message: "Alex Rivera: CDL date not on file." });
+    const vanDriver = load({ assignment: { status: "draft", dispatchedAt: null, driver: driver({ licenseNeed: "none", cdlExpiry: null, medicalCardExpiry: null }) } });
+    expect(codes([vanDriver])).not.toContain("DRIVER_CLEARANCE");
 
     const declined = load({ assignment: { status: "declined", dispatchedAt: null, driver: driver({ cdlExpiry: at(-D) }) } });
     expect(codes([declined])).not.toContain("DRIVER_CLEARANCE");

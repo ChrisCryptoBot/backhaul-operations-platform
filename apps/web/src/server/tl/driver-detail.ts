@@ -3,6 +3,7 @@ import { driverScorecard, type ScoreLoad } from "@/lib/driver-scorecard";
 import { inScope, type Terminals } from "@/lib/scope";
 import { num, numOrNull } from "./convert";
 import { driverBlocker } from "./dispatch";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { allowedFor } from "./scope";
 import { currentWorkspaceId } from "./workspace";
 
@@ -40,9 +41,13 @@ export async function getDriverDetail(id: string, workspaceId = currentWorkspace
       paymentStatus: a.load.paymentStatus
     }));
   const scorecard = driverScorecard(delivered);
+  const fleetNeed = await fleetLicenseNeed(workspaceId);
+  const cleared = withLicenseNeed(d, fleetNeed);
   return {
     driver: d,
-    blocker: driverBlocker(d),
+    fleetNeed,
+    licenseNeed: cleared.licenseNeed,
+    blocker: driverBlocker(cleared),
     scorecard,
     recent: [...scorecard.perLoad].sort((a, b) => (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0)).slice(0, RECENT),
     open: live

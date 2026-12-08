@@ -88,6 +88,8 @@ model Workspace {
   /// How drivers in this workspace are paid by default (company | contractor) and which miles per-mile pay uses (logged | billable).
   defaultPayArrangement String                 @default("company") @map("default_pay_arrangement")
   payMilesBasis         String                 @default("logged") @map("pay_miles_basis")
+  /// The papers a driver needs when their own setting is blank (Drivers plan 2.1): cdl | medical | none. Every fleet starts on cdl. Checked in the database.
+  defaultLicenseNeed    String                 @default("cdl") @map("default_license_need")
   /// The driver link (docs/DRIVER_LINK_DESIGN.md): the Clerk Organization this workspace is mapped to on the bridge (null = not bridged: the dispatcher records the driver's answers), and the
   /// last `sync_seq` of the bridge table read, so each pull continues where the last one ended.
   bridgeOrgId           String?                @map("bridge_org_id")
@@ -632,6 +634,13 @@ model Driver {
   /// When they were taken out of service, and the day their lease ended (typed; null = not known): escrow is due back within 45 days of it, 49 CFR 376.12(k)(6). Both clear when they come back.
   deactivatedAt      DateTime? @map("deactivated_at")
   leaseEndedOn       DateTime? @map("lease_ended_on") @db.Date
+  /// Which papers this driver must have on file to be given a load (Drivers plan 2.1): cdl (CDL + medical card) | medical (medical card only) | none. Null = the workspace's default.
+  /// A typed date that has lapsed blocks whatever this says. Checked in the database (drivers_license_need_check).
+  licenseNeed        String?   @map("license_need")
+  /// Driver qualification dates (Drivers plan 2.3; 49 CFR 391.23, 391.25, 382.701): counted by the papers list, never a block on their own. Calendar days.
+  hiredOn            DateTime? @map("hired_on") @db.Date
+  mvrReviewedOn      DateTime? @map("mvr_reviewed_on") @db.Date
+  clearinghouseQueriedOn DateTime? @map("clearinghouse_queried_on") @db.Date
   /// A percent-paid contractor's statements carry the rated freight bill figures (49 CFR 376.12(g)): off until the billing office turns it on.
   freightFigures     Boolean   @default(false) @map("freight_figures")
   /// The billed charges a percent of the load covers besides the rate and the fuel surcharge, comma separated; null = the fleet's choice (settlements plan 4.7).

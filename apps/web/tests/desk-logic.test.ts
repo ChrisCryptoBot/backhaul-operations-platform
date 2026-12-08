@@ -73,15 +73,15 @@ describe("schedule windows", () => {
 describe("driver clearance", () => {
   const now = d("28T12:00");
   test("blocker names the lapsed card", () => {
-    expect(driverBlocker({ cdlExpiry: d("01T00:00"), medicalCardExpiry: null }, now)).toBe("CDL expired");
-    expect(driverBlocker({ cdlExpiry: null, medicalCardExpiry: d("01T00:00") }, now)).toBe("Medical card expired");
-    expect(driverBlocker({ cdlExpiry: null, medicalCardExpiry: null }, now)).toBeNull();
+    expect(driverBlocker({ licenseNeed: "none", cdlExpiry: d("01T00:00"), medicalCardExpiry: null }, now)).toBe("CDL expired");
+    expect(driverBlocker({ licenseNeed: "none", cdlExpiry: null, medicalCardExpiry: d("01T00:00") }, now)).toBe("Medical card expired");
+    expect(driverBlocker({ licenseNeed: "none", cdlExpiry: null, medicalCardExpiry: null }, now)).toBeNull();
   });
   test("soon picks the earliest card inside the window and ignores lapsed ones", () => {
-    const soon = clearanceSoon({ cdlExpiry: new Date(now.getTime() + 20 * 86_400_000), medicalCardExpiry: new Date(now.getTime() + 5 * 86_400_000) }, now, 30);
+    const soon = clearanceSoon({ licenseNeed: "cdl", cdlExpiry: new Date(now.getTime() + 20 * 86_400_000), medicalCardExpiry: new Date(now.getTime() + 5 * 86_400_000) }, now, 30);
     expect(soon).toMatchObject({ what: "Medical card", inDays: 5 });
-    expect(clearanceSoon({ cdlExpiry: new Date(now.getTime() + 90 * 86_400_000), medicalCardExpiry: null }, now, 30)).toBeNull();
-    expect(clearanceSoon({ cdlExpiry: d("01T00:00"), medicalCardExpiry: null }, now, 30)).toBeNull();
+    expect(clearanceSoon({ licenseNeed: "cdl", cdlExpiry: new Date(now.getTime() + 90 * 86_400_000), medicalCardExpiry: null }, now, 30)).toBeNull();
+    expect(clearanceSoon({ licenseNeed: "cdl", cdlExpiry: d("01T00:00"), medicalCardExpiry: null }, now, 30)).toBeNull();
   });
 });
 

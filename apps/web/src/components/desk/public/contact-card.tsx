@@ -1,5 +1,5 @@
 import React from "react";
-import { CONTACT, telHref } from "@/lib/contact";
+import { CONTACT, phoneText, telHref } from "@/lib/contact";
 
 /**
  * How to reach a person. It says a person answers, and shows only the ways that are real: the email and the booking link always, a phone line only when
@@ -14,7 +14,7 @@ export function ContactCard({ heading = "Talk to a person" }: { heading?: string
         {CONTACT.phone ? (
           <li>
             <span>Call</span>
-            <a href={telHref(CONTACT.phone)}>{CONTACT.phone}</a>
+            <a href={telHref(CONTACT.phone)}>{phoneText(CONTACT.phone)}</a>
           </li>
         ) : null}
         <li>

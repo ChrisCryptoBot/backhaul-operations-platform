@@ -23,7 +23,8 @@ import { reasonsFrom, type Reasons } from "@/lib/assign-reasons";
 import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, receiveHandoff, receiveOptions, recordDrop } from "@/server/tl/relay";
 import type { DropInput, MilesSource } from "@/lib/relay";
 import { retryBridgeDelivery } from "@/server/bridge/retry";
-import { endDriverLinkFromDesk, issueDriverInvite, pullDriverLinks } from "@/server/bridge/links";
+import { endDriverLinkFromDesk, endLinkOfInactiveDriver, issueDriverInvite, pullDriverLinks } from "@/server/bridge/links";
+import { setFleetLicenseNeed } from "@/server/tl/license-need";
 import { bridgeConfig } from "@/server/bridge/core";
 import { supabaseTransport } from "@/server/bridge/transport";
 import { pullAnswersNow, pullMessagesNow } from "@/server/bridge/live";
@@ -914,11 +915,21 @@ export async function removeLoadClaimAction(claimId: string): Promise<ClaimResul
   return out;
 }
 
-export async function setDriverActiveAction(id: string, active: boolean, leaseEndedOn: string | null = null): Promise<ActResult> {
+/** `phone`: taking a driver out of service also ended their phone link ("unlinked"), or could not reach the bridge to ("not_unlinked"; the deactivation stands). */
+export type SetDriverActiveResult = { ok: true; phone?: "unlinked" | "not_unlinked" } | Extract<ActResult, { ok: false }>;
+
+export async function setDriverActiveAction(id: string, active: boolean, leaseEndedOn: string | null = null, reason: string | null = null): Promise<SetDriverActiveResult> {
   await requireCan("dispatch");
-  const out = await setDriverActive(id, active, new Date(), { leaseEndedOn: typeof leaseEndedOn === "string" ? leaseEndedOn : null });
-  if (out.ok) refreshFleet();
-  return out;
+  const out = await setDriverActive(id, active, new Date(), { leaseEndedOn: typeof leaseEndedOn === "string" ? leaseEndedOn : null, reason: typeof reason === "string" ? reason : null });
+  if (!out.ok) return out;
+  // Drivers plan 1.2 (Q1): out of service means no phone link. Ending a link is otherwise the roster's (driver manager), so the dispatcher is told who can finish it if the bridge is down.
+  let phone: "unlinked" | "not_unlinked" | undefined;
+  if (!active) {
+    const ended = await endLinkOfInactiveDriver(linkTransport(), { driverId: id }).catch(() => ({ ok: false as const, error: "" }));
+    phone = !ended.ok ? "not_unlinked" : ended.unlinked ? "unlinked" : undefined;
+  }
+  refreshFleet();
+  return phone ? { ok: true, phone } : { ok: true };
 }
 
 /** The day a driver's lease ended: it sets when their escrow is due back, so it is the billing office's to correct (bill). */
@@ -1174,6 +1185,18 @@ export async function savePaySettingsAction(formData: FormData) {
   revalidatePath("/loads");
   revalidatePath("/settlements");
   redirect("/settings?tab=rules&note=" + encodeURIComponent(out.changed ? "Driver pay defaults saved." : "No changes to driver pay defaults."));
+}
+
+/** Which papers a driver must have on file when their own setting is blank (Drivers plan 2.1): the fleet's rule, an admin's. */
+export async function saveLicenseNeedAction(formData: FormData) {
+  await requireCan("admin");
+  const out = await setFleetLicenseNeed(formData.get("defaultLicenseNeed"));
+  if (!out.ok) redirect("/settings?tab=rules&error=" + encodeURIComponent(out.error));
+  revalidatePath("/settings");
+  revalidatePath("/drivers");
+  revalidatePath("/loads");
+  revalidatePath("/dispatch");
+  redirect("/settings?tab=rules&note=" + encodeURIComponent(out.changed ? "Driver papers saved." : "No change to driver papers."));
 }
 
 /** The fleet's invoicing rules (Invoices review 2.1): whether a load is invoiced only with its proof of delivery on file. Admin only. */
@@ -2044,9 +2067,9 @@ export async function discardSettlementAction(id: string, reason: string): Promi
 
 const asKind = (k: unknown): ImportKind | null => (k === "trucks" || k === "drivers" || k === "trailers" ? k : null);
 
-/** Reads a CSV and says what would be imported and what would not. Writes nothing. */
+/** Reads a CSV and says what would be imported and what would not. Writes nothing. Drivers plan 3.1: it reads the fleet's trucks and drivers to check the file, so it asks what the import asks. */
 export async function previewImportAction(kind: ImportKind, text: string): Promise<ImportPreview> {
-  const me = await requireCan("read");
+  const me = await requireCan("dispatch");
   const k = asKind(kind);
   if (!k || typeof text !== "string") return { ok: false, error: "That is not a file the desk can read." };
   return previewImport(k, text, undefined, { canSetPayrollId: can(me.role, me.grants, "payout") });

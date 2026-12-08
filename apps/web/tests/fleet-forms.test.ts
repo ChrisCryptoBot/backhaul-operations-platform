@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { canonicalTruckType, endOfCentralDay, industryValues, PROFILE_FIELDS, previewOf, profileFieldApplies, profileFloors, profileWarnings, truckMpg, validateDriver, validateProfile, validateTruck, ymdOf, type ProfileKey } from "../src/lib/fleet-forms";
+import { calendarDay, canonicalTruckType, dayText, endOfCentralDay, industryValues, PROFILE_FIELDS, previewOf, profileFieldApplies, profileFloors, profileWarnings, truckMpg, validateDriver, validateProfile, validateTruck, ymdOf, type ProfileKey } from "../src/lib/fleet-forms";
 
 const utc = (s: string) => Date.parse(s);
 
@@ -37,12 +37,45 @@ describe("driver form", () => {
     expect(validateDriver({ name: "Jo", payKind: "flat", payRate: "450" })).toMatchObject({ ok: true, payRate: 450 });
     const noRate = validateDriver({ name: "Jo", payKind: "hourly", payRate: "" });
     expect(!noRate.ok && noRate.errors.payRate).toBe("Type the rate.");
+    // Drivers plan m1: read strictly; hex, exponent and Infinity are not rates anyone typed.
+    for (const odd of ["0x1", "1e0", "Infinity", "0.6.5"]) {
+      const r = validateDriver({ name: "Jo", payKind: "cpm", payRate: odd });
+      expect(!r.ok && r.errors.payRate).toMatch(/More than 0/);
+    }
+    expect(validateDriver({ name: "Jo", payKind: "flat", payRate: "$1,200" })).toMatchObject({ ok: true, payRate: 1200 });
     const tooBig = validateDriver({ name: "Jo", payKind: "cpm", payRate: "65" });
     expect(!tooBig.ok && tooBig.errors.payRate).toMatch(/at most 5/);
     const noKind = validateDriver({ name: "Jo", payKind: "", payRate: "0.65" });
     expect(!noKind.ok && noKind.errors.payKind).toBe("Pick how they are paid.");
     const badKind = validateDriver({ name: "Jo", payKind: "tips", payRate: "1" });
     expect(!badKind.ok && badKind.errors.payKind).toBe("Per mile, hourly, a set amount or a percent of the rate.");
+  });
+
+  test("the form has no phone account: one posted anyway is not read (only the phone link sets it)", () => {
+    const r = validateDriver({ name: "Jo", phoneUserId: "user_someone_else" });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value).not.toHaveProperty("phoneUserId");
+    const bad = validateDriver({ name: "Jo", phoneUserId: "not an id!" });
+    expect(bad.ok).toBe(true);
+  });
+
+  test("papers needed is CDL, medical or none, blank for the fleet default; the qualification dates are calendar days", () => {
+    for (const need of ["cdl", "medical", "none", ""]) expect(validateDriver({ name: "Jo", licenseNeed: need })).toMatchObject({ ok: true });
+    const bad = validateDriver({ name: "Jo", licenseNeed: "hazmat", hiredOn: "2026-02-31", mvrReviewedOn: "last spring", clearinghouseQueriedOn: "1980-01-01" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(Object.keys(bad.errors).sort()).toEqual(["clearinghouseQueriedOn", "hiredOn", "licenseNeed", "mvrReviewedOn"]);
+    const r = validateDriver({ name: "Jo", licenseNeed: "medical", hiredOn: "2024-02-12", mvrReviewedOn: "2026-02-10", clearinghouseQueriedOn: "" });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.licenseNeed).toBe("medical");
+      expect(r.hiredOn!.toISOString()).toBe("2024-02-12T00:00:00.000Z");
+      expect(r.mvrReviewedOn!.toISOString()).toBe("2026-02-10T00:00:00.000Z");
+      expect(r.clearinghouseQueriedOn).toBeNull();
+    }
+    expect(calendarDay("2028-02-29")!.toISOString()).toBe("2028-02-29T00:00:00.000Z");
+    expect(calendarDay("2027-02-29")).toBeNull();
+    expect(dayText(new Date("2026-02-10T00:00:00Z"))).toBe("2026-02-10");
+    expect(dayText(null)).toBe("");
   });
 
   test("a stored expiry reads back as the same date on the Dallas calendar, and a card is good through its last day", () => {

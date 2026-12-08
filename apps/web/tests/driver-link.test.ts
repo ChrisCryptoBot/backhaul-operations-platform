@@ -96,6 +96,14 @@ describe("what the pull does with a link row", () => {
   it("flags a phone another driver in the fleet holds, and never moves it", () => {
     expect(decideLink(row({ claimed_by: "user_phone_2" }), drivers(), (p) => (p === "user_phone_2" ? "d2" : null))).toMatchObject({ kind: "flag", driverId: "d1" });
   });
+  it("ends a live claim for a driver taken out of service, whether or not they still hold that phone, and never links it (Drivers plan 1.2)", () => {
+    const out = new Map([["d1", { phoneUserId: null, active: false }]]);
+    expect(decideLink(row(), out, nobody)).toEqual({ kind: "end", driverId: "d1", phoneUserId: "user_phone_1", held: false });
+    const held = new Map([["d1", { phoneUserId: "user_phone_1", active: false }]]);
+    expect(decideLink(row(), held, nobody)).toEqual({ kind: "end", driverId: "d1", phoneUserId: "user_phone_1", held: true });
+    // An ended row for them is the ordinary unlink.
+    expect(decideLink(row({ revoked_at: NOW.toISOString() }), held, nobody)).toMatchObject({ kind: "unlink" });
+  });
   it("ignores unclaimed rows, unknown drivers and a claimed_by that is not a plain id", () => {
     expect(decideLink(row({ claimed_by: null }), drivers(), nobody).kind).toBe("ignore");
     expect(decideLink(row({ desk_driver_id: "ghost" }), drivers(), nobody).kind).toBe("ignore");
@@ -122,7 +130,7 @@ describe("the bridge table, in memory (claim rules as bridge.claim_driver_link)"
     expect(t.claim(h, "user_a", NOW)).toBe("ok");
     expect(t.claim(h, "user_a", NOW)).toBe("ok"); // a retried tap
     expect(t.claim(h, "user_b", NOW)).toBe("link_used");
-    expect(await t.claimedLinks("o", 10)).toHaveLength(1);
+    expect(await t.liveClaimedLinks("o", null, 10)).toHaveLength(1);
 
     const h2 = hashInviteCode("BBBBBBBBBB");
     await t.insertLink(newLinkRow({ orgId: "o", driverId: "d2", carrierName: "C", role: "company", codeHash: h2, expiresAt: inviteExpiresAt(NOW) }));
@@ -140,8 +148,26 @@ describe("the bridge table, in memory (claim rules as bridge.claim_driver_link)"
     await t.insertLink(newLinkRow({ orgId: "o", driverId: "d1", carrierName: "C", role: "company", codeHash: h, expiresAt: inviteExpiresAt(NOW) }));
     t.claim(h, "user_a", NOW);
     await t.endLink("o", "d1", NOW);
-    const [l] = await t.claimedLinks("o", 10);
+    expect(await t.liveClaimedLinks("o", null, 10)).toHaveLength(0);
+    const [l] = await t.endedLinksFor("o", ["d1"], ["user_a"]);
     expect(l).toMatchObject({ revoked_at: NOW.toISOString(), ended_by: "desk" });
+    // Only the drivers and phones asked about.
+    expect(await t.endedLinksFor("o", ["d1"], ["user_b"])).toHaveLength(0);
+    expect(await t.endedLinksFor("o", ["d2"], ["user_a"])).toHaveLength(0);
+  });
+
+  it("live links are read in id order, a page at a time, after the last id read", async () => {
+    const t = memoryTransport();
+    for (let k = 0; k < 5; k += 1) {
+      const h = hashInviteCode(`PAGE${String(k).padStart(6, "0")}`);
+      await t.insertLink(newLinkRow({ orgId: "o", driverId: `d${k}`, carrierName: "C", role: "owner_op_leased", codeHash: h, expiresAt: inviteExpiresAt(NOW) }));
+      t.claim(h, `user_${k}`, NOW);
+    }
+    const first = await t.liveClaimedLinks("o", null, 2);
+    const second = await t.liveClaimedLinks("o", first[1]!.id, 2);
+    const third = await t.liveClaimedLinks("o", second[1]!.id, 2);
+    expect([...first, ...second, ...third].map((l) => l.desk_driver_id).sort()).toEqual(["d0", "d1", "d2", "d3", "d4"]);
+    expect(third).toHaveLength(1);
   });
 });
 
@@ -158,14 +184,34 @@ describe("the real transport's link calls", () => {
     expect((init.headers as Record<string, string>)["Content-Profile"]).toBe("bridge");
   });
 
-  it("reads claimed links with the columns the desk needs and never the hash", async () => {
+  it("reads live claimed links by id, paged after the last id, with the columns the desk needs and never the hash", async () => {
     const f = ok([]);
     const t = supabaseTransport(cfg, f as unknown as typeof fetch);
-    await t.claimedLinks("desk_ws1", 50);
+    await t.liveClaimedLinks("desk_ws1", null, 50);
+    await t.liveClaimedLinks("desk_ws1", "6f1c2b9e-0000-4000-8000-000000000001", 50);
+    const [first] = f.mock.calls[0] as unknown as [string];
+    const [next] = f.mock.calls[1] as unknown as [string];
+    expect(first).toContain("org_id=eq.desk_ws1");
+    expect(first).toContain("claimed_by=not.is.null");
+    expect(first).toContain("revoked_at=is.null");
+    expect(first).toContain("order=id.asc");
+    expect(first).not.toContain("id=gt.");
+    expect(first).not.toContain("code_hash");
+    expect(next).toContain("id=gt.6f1c2b9e-0000-4000-8000-000000000001");
+    expect(next).toContain("order=id.asc");
+  });
+
+  it("reads ended links only for the drivers and phones asked about, newest first, and asks nothing for none", async () => {
+    const f = ok([]);
+    const t = supabaseTransport(cfg, f as unknown as typeof fetch);
+    expect(await t.endedLinksFor("o", [], ["user_a"])).toEqual([]);
+    expect(f).not.toHaveBeenCalled();
+    await t.endedLinksFor("o", ["d1", "d2"], ["user_a", "user_b"]);
     const [url] = f.mock.calls[0] as unknown as [string];
-    expect(url).toContain("org_id=eq.desk_ws1");
-    expect(url).toContain("claimed_by=not.is.null");
-    expect(url).not.toContain("code_hash");
+    expect(url).toContain("desk_driver_id=in.(d1,d2)");
+    expect(url).toContain("claimed_by=in.(user_a,user_b)");
+    expect(url).toContain("revoked_at=not.is.null");
+    expect(url).toContain("order=updated_at.desc");
   });
 
   it("withdraws only unclaimed codes when a new one is made", async () => {
@@ -179,7 +225,8 @@ describe("the real transport's link calls", () => {
 
   it("refuses an id that is not plain, and a failure never carries the key", async () => {
     const t = supabaseTransport(cfg, ok([]) as unknown as typeof fetch);
-    await expect(t.claimedLinks("o&x=y", 10)).rejects.toBeInstanceOf(BridgeTransportError);
+    await expect(t.liveClaimedLinks("o&x=y", null, 10)).rejects.toBeInstanceOf(BridgeTransportError);
+    await expect(t.liveClaimedLinks("o", "x&order=y", 10)).rejects.toBeInstanceOf(BridgeTransportError);
     const down = supabaseTransport(cfg, (async () => new Response("boom service-key-secret", { status: 500 })) as unknown as typeof fetch);
     const e = await down.insertLink({}).catch((x: Error) => x);
     expect(String((e as Error).message)).not.toContain("service-key-secret");
@@ -232,7 +279,7 @@ describe("connection kinds (sync plan Step 3)", () => {
     expect(t.claim(await code("disp_f", "owner_op_leased", { forcedDispatch: true, underAuthority: false, sponsored: false }), "u1", NOW)).toBe("already_linked");
     // A new code from a carrier already live replaces the old link quietly.
     expect(t.claim(await code("disp_b", "owner_op_leased"), "u1", NOW)).toBe("ok");
-    const b = (await t.claimedLinks("disp_b", 10)).sort((x, y) => (x.revoked_at ? 0 : 1) - (y.revoked_at ? 0 : 1));
+    const b = t.links.filter((l) => l.org_id === "disp_b" && l.claimed_by).sort((x, y) => (x.revoked_at ? 0 : 1) - (y.revoked_at ? 0 : 1));
     expect(b.map((l) => l.ended_by)).toEqual(["replaced", null]);
     // An employee works for one company: nothing else joins.
     expect(t.claim(await code("fleet_y", "company"), "u2", NOW)).toBe("ok");

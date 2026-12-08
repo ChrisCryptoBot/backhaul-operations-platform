@@ -1582,6 +1582,7 @@ mod(
     plans=[
         "i-want-you-to-synthetic-canyon-of-0883a2c4-5eb3-4f72-8b98-4272323ba175.md",
         "review-prev-finalziation-plan-async-shamir-of-5ca0472d-2830-4a10-91e0-8679e19e3269.md",
+        "glowing-tumbling-grove-of-81788128-b12e-40b6-a24f-e74b50d2df7b.md",
     ],
     docs=["DRIVER_LINK_DESIGN.md", "DRIVER_SHIFTS.md", "DESIGN_BRIEF.md"],
     handoff=["Fleet.dc.html"],

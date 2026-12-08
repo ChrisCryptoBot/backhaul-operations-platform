@@ -1,5 +1,5 @@
 import { daysAgoWords, daysPastDue } from "./overdue";
-import { clearanceSoon, driverBlocker } from "./clearance";
+import { clearanceSoon, driverBlocker, type LicenseNeed } from "./clearance";
 import { trailerBlocker, trailerClearanceSoon } from "./trailer-clearance";
 import { activeWindow, loadWindow, windowsOverlap, type Window } from "./schedule";
 import { activeTz } from "./tz";
@@ -216,7 +216,7 @@ export type AlertLoad = {
   assignment: null | {
     status: string;
     dispatchedAt: Date | null;
-    driver: { id: string; name: string; cdlExpiry: Date | null; medicalCardExpiry: Date | null; coiExpiresAt?: Date | null; vetStatus?: string | null; vetAuthorityActive?: boolean | null };
+    driver: { id: string; name: string; licenseNeed: LicenseNeed; cdlExpiry: Date | null; medicalCardExpiry: Date | null; coiExpiresAt?: Date | null; vetStatus?: string | null; vetAuthorityActive?: boolean | null };
   };
 };
 

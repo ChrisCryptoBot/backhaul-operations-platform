@@ -31,7 +31,7 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
     await prisma.workspace.create({ data: { id: W, name: "IM desk", plan: "enterprise" } });
     const dallas = await prisma.vehicle.create({ data: { workspaceId: W, name: "IM Dallas", type: "box_truck", terminal: "Dallas" } as never });
     const houston = await prisma.vehicle.create({ data: { workspaceId: W, name: "IM Houston", type: "box_truck", terminal: "Houston" } as never });
-    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "IM Driver", terminal: "Dallas" } as never })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: W, name: "IM Driver", terminal: "Dallas", licenseNeed: "none" } as never })).id;
     const out = async (key: string, over: Record<string, unknown>) => {
       const l = await prisma.load.create({ data: { workspaceId: W, loadNumber: `IM-${key}`, brokerName: "IM Customer", originAddress: "Dallas, TX", destinationAddress: "Tulsa, OK", loadedMiles: 200, status: "completed", completedAt: daysAgo(60), quotedRevenue: 1000, ...over } as never });
       ids[key] = l.id;
@@ -144,7 +144,7 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
 
     test("an hourly driver's estimate is the trip's hours, not nothing, and follows the miles once they are corrected", async () => {
       const l = await prisma.load.create({ data: { workspaceId: W, loadNumber: "IM-H", brokerName: "IM Customer", status: "draft", quotedRevenue: 800, loadedMiles: 400, pickupDeadheadMiles: 0, returnDeadheadMiles: 100, isBackhaul: false, stops: { create: [{ stopSequence: 1, stopType: "pickup", stopRole: "pickup", addressString: "Dallas, TX", timeWindowEarliest: new Date("2030-01-10T14:00:00Z"), timeWindowLatest: new Date("2030-01-10T16:00:00Z") }, { stopSequence: 2, stopType: "delivery", stopRole: "delivery", addressString: "Tulsa, OK", timeWindowEarliest: new Date("2030-01-10T22:00:00Z") }] } } as never });
-      const hourly = (await prisma.driver.create({ data: { workspaceId: W, name: "IM Hourly", terminal: "Dallas" } as never })).id;
+      const hourly = (await prisma.driver.create({ data: { workspaceId: W, name: "IM Hourly", terminal: "Dallas", licenseNeed: "none" } as never })).id;
       await assignDriver({ loadId: l.id, driverId: hourly, pay: { kind: "hourly", rate: 20 } }, NOW, W);
       // 500 miles at 50 mph is 10 hours: $200.
       expect(Number((await prisma.assignment.findUniqueOrThrow({ where: { loadId: l.id } })).payEstimate)).toBe(200);
@@ -160,7 +160,7 @@ describe.skipIf(!run)("invoices, one money view, on the demo database", () => {
 
   test("payroll counts what is ready to send apart from what waits on something", async () => {
     const mk = async (n: string, over: Record<string, unknown>, d?: Record<string, unknown>) => {
-      const dr = await prisma.driver.create({ data: { workspaceId: W, name: `IM PR ${n}`, ...(d ?? {}) } as never });
+      const dr = await prisma.driver.create({ data: { workspaceId: W, name: `IM PR ${n}`, licenseNeed: "none", ...(d ?? {}) } as never });
       await prisma.settlement.create({ data: { workspaceId: W, driverId: dr.id, number: `ST-IM-${n}`, status: "final", periodStart: new Date("2026-10-12T00:00:00Z"), periodEnd: new Date("2026-10-18T00:00:00Z"), total: 500, finalizedAt: NOW, ...over } as never });
     };
     await mk("ok", {}, { payArrangement: "contractor", payrollEmployeeId: "E1" });

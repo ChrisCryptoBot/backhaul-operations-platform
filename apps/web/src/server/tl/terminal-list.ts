@@ -1,8 +1,10 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { cleanDriverCode } from "@/lib/driver-code";
 import { recordAudit } from "./audit";
 import { currentWorkspaceId } from "./workspace";
+import { allowedFor } from "./scope";
+import { terminalChoiceError, terminalIs, type Terminals } from "@/lib/scope";
 
 /**
  * The terminals a fleet has, as a list people manage (Settings, Terminals). A terminal is a yard, branch or region. A driver's terminal is their home base, never a fence: any driver can be given
@@ -128,8 +130,11 @@ export async function archiveTerminal(id: string, now = new Date(), workspaceId 
   return { ok: true };
 }
 
-/** Give drivers a home terminal from the list (null takes it away). Only a terminal on the list may be picked. */
-export async function setDriversHome(driverIds: string[], terminal: string | null, now = new Date(), workspaceId = currentWorkspaceId()): Promise<TerminalResult> {
+/**
+ * Give drivers a home terminal from the list (null takes it away). Only a terminal on the list may be picked. Drivers plan 3.1: someone limited to some terminals moves only their own
+ * drivers, only to one of their terminals, and cannot take the terminal away (the driver would leave their reach). `allowed` stands in for the request's limit in tests.
+ */
+export async function setDriversHome(driverIds: string[], terminal: string | null, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<TerminalResult> {
   const ids = [...new Set(driverIds)];
   if (ids.length === 0) return { ok: false, error: "Pick at least one driver." };
   let name: string | null = null;
@@ -138,7 +143,10 @@ export async function setDriversHome(driverIds: string[], terminal: string | nul
     if (!t) return { ok: false, error: "That terminal is not on the list. An admin adds terminals in Settings." };
     name = t.name;
   }
-  const drivers = await prisma.driver.findMany({ where: { id: { in: ids }, workspaceId }, select: { id: true, name: true, terminal: true } });
+  const al = await allowedFor(workspaceId, allowed);
+  const outside = terminalChoiceError(al, name);
+  if (outside) return { ok: false, error: outside };
+  const drivers = await prisma.driver.findMany({ where: { id: { in: ids }, workspaceId, ...terminalIs(al) }, select: { id: true, name: true, terminal: true } });
   if (drivers.length !== ids.length) return { ok: false, error: "One of those drivers is not on this desk." };
   const moving = drivers.filter((d) => (d.terminal ?? null) !== name);
   if (moving.length === 0) return { ok: true };
@@ -152,18 +160,24 @@ export async function setDriversHome(driverIds: string[], terminal: string | nul
   return { ok: true };
 }
 
-/** Change a driver's code: letters and digits, up to eight, never one another driver holds. */
-export async function setDriverCode(id: string, codeInput: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<TerminalResult> {
+/** Change a driver's code: letters and digits, up to eight, never one another driver holds. Only a driver inside the person's terminals (Drivers plan 3.1). */
+export async function setDriverCode(id: string, codeInput: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<TerminalResult> {
   const code = cleanDriverCode(codeInput);
   if (code.length < 2) return { ok: false, error: "A code is two to eight letters or digits." };
-  const d = await prisma.driver.findFirst({ where: { id, workspaceId }, select: { id: true, name: true, code: true } });
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...terminalIs(await allowedFor(workspaceId, allowed)) }, select: { id: true, name: true, code: true } });
   if (!d) return { ok: false, error: "That driver does not exist." };
   if (d.code === code) return { ok: true, id };
   const taken = await prisma.driver.findFirst({ where: { workspaceId, code, id: { not: id } }, select: { name: true } });
   if (taken) return { ok: false, error: `${code} is already ${taken.name}'s code.` };
-  await prisma.$transaction(async (tx) => {
-    await tx.driver.update({ where: { id }, data: { code } });
-    await recordAudit({ entity: "fleet", entityId: id, action: "driver_code_changed", summary: `${d.name}: code ${d.code ?? "none"} to ${code}`, before: { Code: d.code }, after: { Code: code }, at: now, workspaceId }, tx);
-  });
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.driver.update({ where: { id }, data: { code } });
+      await recordAudit({ entity: "fleet", entityId: id, action: "driver_code_changed", summary: `${d.name}: code ${d.code ?? "none"} to ${code}`, before: { Code: d.code }, after: { Code: code }, at: now, workspaceId }, tx);
+    });
+  } catch (e) {
+    // Drivers plan 4.2: another driver was given the same code at the same moment; the database's unique index refused this one.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, error: `${code} was just given to another driver. Pick another code.` };
+    throw e;
+  }
   return { ok: true, id };
 }

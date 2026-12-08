@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { driverBlocker } from "@/lib/clearance";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { loadWindow } from "@/lib/schedule";
 import { inScope, type Terminals } from "@/lib/scope";
 import { batonDigestText, dropProblems, legPayEstimate, receiveProblems, relayBadge, waitMinutes, type DropInput, type HandoffType, type Problem } from "@/lib/relay";
@@ -208,7 +209,7 @@ export async function receiveHandoff(handoffId: string, input: ReceiveInput, now
   const al = allowed !== undefined ? allowed : await currentAllowed(workspaceId);
   if (!inScope(al, driver.terminal)) throw new RelayError("driver_outside_limit", `${driver.name} is based outside the terminals you work.`);
   // The next driver has to be cleared through the end of the trip they take over.
-  const blocker = driverBlocker(driver, now, loadWindow(load.stops)?.end ?? null);
+  const blocker = driverBlocker(withLicenseNeed(driver, await fleetLicenseNeed(workspaceId)), now, loadWindow(load.stops)?.end ?? null);
   if (blocker) throw new RelayError("driver_not_cleared", `${driver.name}: ${blocker}.`);
 
   const sameTruck = h.type === "slip_seat";

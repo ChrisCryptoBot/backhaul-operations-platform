@@ -1,5 +1,4 @@
-import { currentAllowed } from "@/server/tl/scope";
-import { currentTerminal } from "@/server/tl/terminal";
+import { phoneText } from "@/lib/contact";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React from "react";
@@ -8,14 +7,18 @@ import { DriverRowActions, DriverTaxEdit, FreightFiguresSwitch, type DriverRow }
 import { AssignmentChip, Card, PageHead, Stat } from "@/components/desk/ui";
 import { ACTION_LABEL } from "@/lib/audit-diff";
 import { dateTime, dayYear, miles, payLabel, shortDate, usd } from "@/lib/desk-format";
-import { ymdOf } from "@/lib/fleet-forms";
+import { paperLine, reviewDue } from "@/lib/papers";
+import { LICENSE_NEED_LABEL } from "@/lib/clearance";
+import { currentWorkspaceId } from "@/server/tl/workspace";
+import { dayText, ymdOf } from "@/lib/fleet-forms";
 import { paidMethodLabel } from "@/lib/pay-method";
 import { nonCashLabel, payrollStateOf } from "@/lib/statement-pay";
 import { can, whoCan } from "@/lib/roles";
 import { checkAccess } from "@/server/tl/access";
-import { listAudit } from "@/server/tl/audit";
+import { listDriverAudit } from "@/server/tl/audit";
 import { numOrNull } from "@/server/tl/convert";
 import { getDriverDetail } from "@/server/tl/driver-detail";
+import { resolvedWorkerType } from "@/server/tl/worker-type";
 import { workspacePaySettings } from "@/server/tl/dispatch";
 import { PAY_ARRANGEMENT_LABEL, WORKER_TYPE_LABEL, resolvePayArrangement, workerTypeOf } from "@/lib/pay-arrangement";
 import { totalLabel } from "@/lib/settlement";
@@ -24,7 +27,7 @@ import { listDriverSettlements } from "@/server/tl/settlement";
 import { CanGate } from "@/components/desk/kit/can-gate";
 import { DriverCodeEdit } from "@/components/desk/driver-code-edit";
 import { addressText, isExemptClassification, profileGaps, taxClassificationLabel, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
-import { driverTaxValuesOf } from "@/server/tl/fleet";
+import { driverFormFingerprint, driverTaxFingerprint, driverTaxValuesOf } from "@/server/tl/fleet";
 import { DriverDeductions } from "@/components/desk/driver-deductions";
 import { driverDeductions } from "@/server/tl/deductions";
 import { DriverPhoneLink, type PhoneLinkView } from "@/components/desk/driver-phone-link";
@@ -35,6 +38,7 @@ import { suggestedLinkRole } from "@/lib/driver-link";
 export const dynamic = "force-dynamic";
 
 const pct = (n: number | null) => (n == null ? "—" : `${Math.round(n * 100)}%`);
+const loadsWord = (n: number) => `${n} ${n === 1 ? "load" : "loads"}`;
 const late = (m: number | null) => (m == null ? null : m >= 120 ? `${Math.round(m / 60)} h late at worst` : `${m} min late at worst`);
 
 /** One driver: whether they can take a load, what they are on now, and how they have done on the loads they delivered. */
@@ -42,20 +46,26 @@ export default async function DriverPage({ params }: { params: { id: string } })
   // First, and on its own: a driver outside the person's terminals is not found, and nothing else of theirs is read (settlements plan 2.3).
   const d = await getDriverDetail(params.id);
   if (!d) notFound();
-  const [statements, access, deductions, link] = await Promise.all([listDriverSettlements(params.id), checkAccess("read"), driverDeductions(params.id), driverLinkView(params.id)]);
-  if (!deductions) notFound();
+  const [access, link, paySettings] = await Promise.all([checkAccess("read"), driverLinkView(params.id), workspacePaySettings()]);
   const me = access.ok ? access.identity : null;
   const canBill = !!me && can(me.role, me.grants, "bill");
   const seeTax = !!me && can(me.role, me.grants, "billing_details");
+  // Statements and deductions are the billing office's: read only for someone who sees them (Drivers plan, also seen).
+  const [statements, deductions] = seeTax ? await Promise.all([listDriverSettlements(params.id), driverDeductions(params.id)]) : [null, null];
+  if (seeTax && !deductions) notFound();
+  // What customers paid short is invoice money: the figures grant (Invoices Q-1A), not the driver manager's (Drivers plan 3.3).
+  const seeFigures = !!me && can(me.role, me.grants, "figures");
   const canRoster = !!me && can(me.role, me.grants, "roster");
+  const now = new Date();
   // Dates cross to the client as text.
   const linkView: PhoneLinkView =
     link.state.kind === "linked"
       ? { kind: "linked", since: link.state.since ? link.state.since.toISOString() : null, what: link.role ? linkKindText(link.role, link.switches) : undefined }
       : link.state.kind === "pending"
-        ? { kind: "pending", expiresAt: link.state.expiresAt.toISOString() }
+        ? { kind: "pending", expiresAt: link.state.expiresAt.toISOString(), what: link.role ? linkKindText(link.role, link.switches) : undefined }
         : { kind: link.state.kind };
-  const history = await listAudit({ group: "fleet", q: d.driver.name, pageSize: 8 }, undefined, await currentTerminal(), (await currentAllowed()) == null);
+  // Drivers plan 3.3: their own events by id (older ones by their exact name), the money ones only for the billing office.
+  const history = await listDriverAudit(d.driver.id, d.driver.name, { seesPay: seeTax });
   const p = d.driver;
   const s = d.scorecard;
   const row: DriverRow = {
@@ -75,21 +85,25 @@ export default async function DriverPage({ params }: { params: { id: string } })
     terminal: p.terminal ?? "",
     carrierMc: p.carrierMcNumber ?? "",
     carrierDot: p.carrierDotNumber ?? "",
-    phoneUserId: p.phoneUserId ?? "",
+    licenseNeed: p.licenseNeed ?? "",
+    hiredOn: dayText(p.hiredOn),
+    mvrReviewedOn: dayText(p.mvrReviewedOn),
+    clearinghouseQueriedOn: dayText(p.clearinghouseQueriedOn),
     active: p.active,
     onLoads: d.open.length,
-    onLoadNumbers: d.open.map((o) => o.loadNumber ?? "a load")
+    onLoadNumbers: d.open.map((o) => o.loadNumber ?? "a load"),
+    fingerprint: driverFormFingerprint(p, seeTax)
   };
 
-  // The one classification (Payroll plan Phase 2): the resolved pay arrangement decides W-2 or 1099.
-  const paySettings = await workspacePaySettings();
-  const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.role, workspaceDefault: paySettings.defaultPayArrangement });
-  const workerType = workerTypeOf(arrangement);
+  // The one classification (Payroll plan Phase 2): the resolved pay arrangement decides W-2 or 1099. Drivers plan 3.4: the claimed link's kind, never a waiting code's, and the
+  // worker type read where payroll reads it, so the page and the statements agree.
+  const arrangement = resolvePayArrangement({ driverArrangement: p.payArrangement, inviteRole: link.claimedRole, workspaceDefault: paySettings.defaultPayArrangement });
+  const workerType = (await resolvedWorkerType(currentWorkspaceId(), p.id)) ?? workerTypeOf(arrangement);
   // A contractor paid by percent (usually, or on any load): their statements can carry what the loads were rated at (settlements plan 3.4).
   const paidPercent = p.percentCovers != null || p.defaultPayKind === "percent" || p.assignments.some((a) => a.payKind === "percent");
   const showFigures = workerType === "contractor" && (p.freightFigures || p.defaultPayKind === "percent" || p.assignments.some((a) => a.payKind === "percent"));
 
-  const statementStatus = (st: (typeof statements.rows)[number]) => {
+  const statementStatus = (st: NonNullable<typeof statements>["rows"][number]) => {
     if (st.status === "void") return <span className="tl-chip bad">Void</span>;
     if (st.status === "draft") return <span className="tl-chip info">Draft</span>;
     const pState = payrollStateOf(st);
@@ -105,11 +119,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
   // Beside Their phone when there is no tax card to pair it with, else last on the page.
   const changes = (
     <Card title="Changes">
-      {history.rows.length === 0 ? (
+      {history.length === 0 ? (
         <p className="tl-note">Nothing has been changed on this driver yet.</p>
       ) : (
         <ul className="feed">
-          {history.rows.map((e) => (
+          {history.map((e) => (
             <li key={e.id}>
               <div><b>{ACTION_LABEL[e.action] ?? e.action}</b> · {e.summary}</div>
               <div className="t">{dateTime(e.createdAt)} · {e.actor}</div>
@@ -133,11 +147,11 @@ export default async function DriverPage({ params }: { params: { id: string } })
       {s.loads === 0 ? (
         <p className="tl-note" style={{ marginBottom: 14 }}>No delivered loads yet, so there is nothing to score. The figures below fill in as this driver delivers.</p>
       ) : (
-        <div className={`tl-grid ${seeTax ? "cols-4" : "cols-3"}`} style={{ marginBottom: 14 }}>
+        <div className={`tl-grid cols-${2 + (seeTax ? 1 : 0) + (seeFigures ? 1 : 0)}`} style={{ marginBottom: 14 }}>
           <Stat label="On time" value={pct(s.onTime.rate)} sub={`${s.onTime.onTime} of ${s.onTime.scored} stops${late(s.worstLateMinutes) ? ` · ${late(s.worstLateMinutes)}` : ""}`} />
-          <Stat label="Empty miles" value={pct(s.empty.share)} sub={`${miles(s.empty.miles)} of ${miles(s.empty.total)} driven`} />
-          {seeTax ? <Stat label="Owed on delivered loads" value={usd(s.pay, 2)} sub={`${s.loads} ${s.loads === 1 ? "load" : "loads"}, estimates at each load's pay`} /> : null}
-          <Stat label="Short-paid by the customer" value={String(s.shortPaid.loads)} sub={s.shortPaid.loads > 0 ? `${usd(s.shortPaid.dollars, 2)} below the invoices` : "None paid below the invoice"} tone={s.shortPaid.loads > 0 ? "warn" : undefined} />
+          <Stat label="Empty miles" value={pct(s.empty.share)} sub={`${miles(s.empty.miles)} of ${miles(s.empty.total)} driven${s.empty.unknown > 0 ? ` · ${loadsWord(s.empty.unknown)} without miles` : ""}`} />
+          {seeTax ? <Stat label="Owed on delivered loads" value={usd(s.pay.total, 2)} sub={s.pay.unknown > 0 ? `${loadsWord(s.loads - s.pay.unknown)} at each load's pay · ${loadsWord(s.pay.unknown)} without an estimate` : `${loadsWord(s.loads)}, estimates at each load's pay`} /> : null}
+          {seeFigures ? <Stat label="Short-paid by the customer" value={String(s.shortPaid.loads)} sub={s.shortPaid.loads > 0 ? `${usd(s.shortPaid.dollars, 2)} below the invoices` : "None paid below the invoice"} tone={s.shortPaid.loads > 0 ? "warn" : undefined} /> : null}
         </div>
       )}
 
@@ -166,18 +180,38 @@ export default async function DriverPage({ params }: { params: { id: string } })
           title="Details"
           action={
             <CanGate caps={["dispatch"]}>
-              <DriverRowActions driver={row} seesPay={seeTax} defaultArrangement={(await workspacePaySettings()).defaultPayArrangement} />
+              <DriverRowActions driver={row} seesPay={seeTax} defaultArrangement={paySettings.defaultPayArrangement} fleetNeed={d.fleetNeed} />
             </CanGate>
           }>
           <dl className="tl-kv">
             <dt>Phone</dt>
-            <dd>{p.phone ?? <span className="dim">Not on file</span>}</dd>
+            <dd>{p.phone ? phoneText(p.phone) : <span className="dim">Not on file</span>}</dd>
             <dt>Email</dt>
             <dd>{p.email ?? <span className="dim">Not on file</span>}</dd>
+            <dt>Papers needed</dt>
+            <dd>
+              {LICENSE_NEED_LABEL[d.licenseNeed]}
+              {p.licenseNeed ? null : <span className="dim"> (fleet default)</span>}
+            </dd>
             <dt>CDL</dt>
-            <dd>{p.cdlClass || p.cdlExpiry ? [p.cdlClass ? `Class ${p.cdlClass}` : null, p.cdlExpiry ? `to ${shortDate(p.cdlExpiry)}` : null].filter(Boolean).join(" · ") : <span className="dim">Not on file</span>}</dd>
+            <dd>
+              {[p.cdlClass ? `Class ${p.cdlClass}` : null, p.cdlExpiry ? paperLine({ name: "Good", expires: p.cdlExpiry }, now).replace(/^Good /, "") : null].filter(Boolean).join(" · ") ||
+                (d.licenseNeed === "cdl" ? <span className="t-st say" data-tone="bad">Not on file: needed to take a load</span> : <span className="dim">Not needed</span>)}
+            </dd>
             <dt>Medical card</dt>
-            <dd>{p.medicalCardExpiry ? `to ${shortDate(p.medicalCardExpiry)}` : <span className="dim">Not on file</span>}</dd>
+            <dd>
+              {p.medicalCardExpiry ? paperLine({ name: "Good", expires: p.medicalCardExpiry }, now).replace(/^Good /, "") : d.licenseNeed !== "none" ? <span className="t-st say" data-tone="bad">Not on file: needed to take a load</span> : <span className="dim">Not needed</span>}
+            </dd>
+            <dt>Hired</dt>
+            <dd>{p.hiredOn ? dayYear(p.hiredOn, "UTC") : <span className="dim">Not on file</span>}</dd>
+            <dt>Last MVR review</dt>
+            <dd>{p.mvrReviewedOn ? `${dayYear(p.mvrReviewedOn, "UTC")} · ${paperLine({ name: "next", expires: reviewDue(p.mvrReviewedOn), due: true }, now)}` : <span className="dim">Not on file</span>}</dd>
+            {d.licenseNeed === "cdl" || p.clearinghouseQueriedOn ? (
+              <>
+                <dt>Last Clearinghouse query</dt>
+                <dd>{p.clearinghouseQueriedOn ? `${dayYear(p.clearinghouseQueriedOn, "UTC")} · ${paperLine({ name: "next", expires: reviewDue(p.clearinghouseQueriedOn), due: true }, now)}` : <span className="dim">Not on file</span>}</dd>
+              </>
+            ) : null}
             <dt>Pay arrangement</dt>
             <dd>
               {PAY_ARRANGEMENT_LABEL[arrangement]}
@@ -209,7 +243,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
             title="Payroll and tax"
             action={
               <CanGate caps={["payout"]}>
-                <DriverTaxEdit driverId={p.id} driverName={p.name} initial={driverTaxValuesOf(p)} />
+                <DriverTaxEdit driverId={p.id} driverName={p.name} initial={{ ...driverTaxValuesOf(p), fingerprint: driverTaxFingerprint(p) }} />
               </CanGate>
             }>
             <dl className="tl-kv">
@@ -288,7 +322,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
                 <th className="num">On time</th>
                 <th className="num">Empty</th>
                 {seeTax ? <th className="num">Pay</th> : null}
-                <th className="num">Short-paid</th>
+                {seeFigures ? <th className="num">Short-paid</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -298,9 +332,9 @@ export default async function DriverPage({ params }: { params: { id: string } })
                   <td>{l.lane}</td>
                   <td>{shortDate(l.completedAt)}</td>
                   <td className="num">{l.stopsScored === 0 ? <span className="dim">—</span> : `${l.stopsOnTime} of ${l.stopsScored}`}</td>
-                  <td className="num">{miles(l.emptyMiles)}</td>
-                  {seeTax ? <td className="num">{usd(l.pay, 2)}</td> : null}
-                  <td className="num">{l.shortBy > 0 ? usd(l.shortBy, 2) : <span className="dim">—</span>}</td>
+                  <td className="num">{l.emptyMiles == null ? <span className="dim">—</span> : miles(l.emptyMiles)}</td>
+                  {seeTax ? <td className="num">{l.pay == null ? <span className="dim">—</span> : usd(l.pay, 2)}</td> : null}
+                  {seeFigures ? <td className="num">{l.shortBy > 0 ? usd(l.shortBy, 2) : <span className="dim">—</span>}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -311,7 +345,7 @@ export default async function DriverPage({ params }: { params: { id: string } })
         </p>
       </Card>
 
-      {seeTax ? (
+      {statements ? (
       <Card
         title={`Pay statements${statements.total > statements.rows.length ? ` · latest ${statements.rows.length} of ${statements.total}` : statements.total > 0 ? ` · ${statements.total}` : ""}`}
         action={
@@ -359,9 +393,10 @@ export default async function DriverPage({ params }: { params: { id: string } })
       </Card>
       ) : null}
 
-      {seeTax ? (
+      {deductions ? (
       <DriverDeductions
-        escrowBack={p.active ? null : escrowReturn(p.leaseEndedOn ? p.leaseEndedOn.toISOString().slice(0, 10) : null, deductions.today)}
+        rehired={p.active}
+        escrowBack={p.active && !p.leaseEndedOn ? null : escrowReturn(p.leaseEndedOn ? p.leaseEndedOn.toISOString().slice(0, 10) : null, deductions.today)}
         driverId={p.id}
         employee={deductions.employee}
         escrowHeldCents={deductions.escrowHeldCents}

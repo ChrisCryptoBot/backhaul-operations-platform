@@ -10,6 +10,11 @@ import { inScope, type Terminals } from "./scope";
  * Those last three are only known for a driver who has been checked: a driver nobody checked (a company driver, most of them) is not blocked for it.
  */
 export type Clearance = {
+  /**
+   * Which papers this driver must have on file (Drivers plan 2.1), already resolved: the driver's own setting, else the fleet's default (`licenseNeedOf`). Required, so every caller
+   * says it: "cdl" needs a CDL and a medical card date, "medical" a medical card date, "none" neither. A typed date that has lapsed blocks whatever this says.
+   */
+  licenseNeed: LicenseNeed;
   cdlExpiry: Date | null;
   medicalCardExpiry: Date | null;
   /** The certificate of insurance on the driver's own authority (carrier vetting), when there is one. */
@@ -19,6 +24,25 @@ export type Clearance = {
   /** Whether the carrier check found the operating authority active (null: not known). */
   vetAuthorityActive?: boolean | null;
 };
+
+/** cdl: a CDL and a medical card (a 26,001 lb vehicle, 16+ passengers or placarded hazmat: 49 CFR 383.5, 383.23); medical: a medical card only (a CMV of 10,001 lb or more, 390.5, 391.41); none. */
+export const LICENSE_NEEDS = ["cdl", "medical", "none"] as const;
+export type LicenseNeed = (typeof LICENSE_NEEDS)[number];
+export const LICENSE_NEED_LABEL: Record<LicenseNeed, string> = { cdl: "CDL and medical card", medical: "Medical card only", none: "Neither (not a commercial vehicle)" };
+export const isLicenseNeed = (v: unknown): v is LicenseNeed => typeof v === "string" && (LICENSE_NEEDS as readonly string[]).includes(v);
+
+/** The driver's own setting, else the fleet's default, else CDL (the strictest, which every fleet starts on). */
+export function licenseNeedOf(own: string | null | undefined, fleetDefault: string | null | undefined): LicenseNeed {
+  return isLicenseNeed(own) ? own : isLicenseNeed(fleetDefault) ? fleetDefault : "cdl";
+}
+
+/** The card dates this driver needs that are not on file, in the order a person would fill them in. */
+export function missingPapers(d: Pick<Clearance, "licenseNeed" | "cdlExpiry" | "medicalCardExpiry">): string[] {
+  const out: string[] = [];
+  if (d.licenseNeed === "cdl" && !d.cdlExpiry) out.push("CDL");
+  if ((d.licenseNeed === "cdl" || d.licenseNeed === "medical") && !d.medicalCardExpiry) out.push("Medical card");
+  return out;
+}
 
 const CARDS = (d: Clearance): Array<{ what: string; on: Date | null }> => [
   { what: "CDL", on: d.cdlExpiry },
@@ -32,6 +56,8 @@ const CARDS = (d: Clearance): Array<{ what: string; on: Date | null }> => [
  */
 export function driverBlocker(d: Clearance, now = new Date(), until?: Date | null): string | null {
   for (const c of CARDS(d)) if (c.on && c.on.getTime() < now.getTime()) return `${c.what} expired`;
+  const missing = missingPapers(d)[0];
+  if (missing) return `${missing} date not on file`;
   if (d.vetAuthorityActive === false) return "Operating authority is not active";
   if (d.vetStatus === "failed") return "Failed the carrier check";
   if (until && until.getTime() > now.getTime()) {

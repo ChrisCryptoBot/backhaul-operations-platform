@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { fuelKindOf } from "@/lib/eia";
 import { prisma } from "@/lib/db";
 import { driverBlocker } from "@/lib/clearance";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { truckBodyNote } from "@/lib/load-fit";
 import { OWN_BODY, truckFit, type TruckLimits } from "@/lib/load-fit";
 import { trailerFit } from "@/lib/trailer-fit";
@@ -419,6 +420,7 @@ export async function fitQuote(input: QuoteInput, workspaceId = currentWorkspace
   const times = input.stops.map((s) => s.appointment).filter((t): t is number => t != null);
   const anchor = times.length > 0 ? times : [now.getTime()];
   const schedules = await loadSchedules(workspaceId, trucks.flatMap((t) => t.drivers.map((d) => d.id)), dateKeyOf(Math.min(...anchor), tz), dateKeyOf(Math.max(...anchor), tz));
+  const fleetNeed = await fleetLicenseNeed(workspaceId);
   const shiftOf = (driverId: string | undefined) => (driverId ? quoteShift(schedules.get(driverId) ?? null, input.stops, now.getTime(), tz) : NO_QUOTE_SHIFT);
   for (const t of trucks) {
     if (!t.costProfile) continue;
@@ -430,7 +432,7 @@ export async function fitQuote(input: QuoteInput, workspaceId = currentWorkspace
       let ownBlock: string | null = null;
       if (d) {
         // Good for the whole trip, as assigning asks (dispatch.ts): a card that lapses before the last delivery closes blocks, not only one that lapses before the pickup.
-        ownBlock = driverBlocker(d, now, winByTruck.get(t.id)?.end ?? pickupAt);
+        ownBlock = driverBlocker(withLicenseNeed(d, fleetNeed), now, winByTruck.get(t.id)?.end ?? pickupAt);
         if (!ownBlock && clashes.has(d.id)) ownBlock = `Already on ${clashes.get(d.id) ?? "another load"} at that time`;
         blocked = blocked ?? ownBlock;
       }

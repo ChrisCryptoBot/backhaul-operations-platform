@@ -57,7 +57,7 @@ describe("on time, by the phone's rule (an hour early and half an hour late are 
 
 describe("a driver's scorecard", () => {
   it("is empty with no loads: no rates, nothing owed", () => {
-    expect(driverScorecard([])).toMatchObject({ loads: 0, onTime: { scored: 0, onTime: 0, rate: null }, empty: { share: null }, pay: 0, shortPaid: { loads: 0, dollars: 0 }, worstLateMinutes: null });
+    expect(driverScorecard([])).toMatchObject({ loads: 0, onTime: { scored: 0, onTime: 0, rate: null }, empty: { share: null, unknown: 0 }, pay: { total: 0, unknown: 0 }, shortPaid: { loads: 0, dollars: 0 }, worstLateMinutes: null });
   });
 
   it("gives the on-time rate over every stop scored, and the worst lateness", () => {
@@ -74,8 +74,16 @@ describe("a driver's scorecard", () => {
     expect(card.empty.share).toBeCloseTo(70 / 530, 6);
   });
 
-  it("adds up the pay it estimates, to the cent, and treats a load with none as nothing", () => {
-    expect(driverScorecard([load({ payEstimate: 130.1 }), load({ id: "l2", payEstimate: 99.95 }), load({ id: "l3", payEstimate: null })]).pay).toBe(230.05);
+  it("adds up the pay it estimates, to the cent; a load with no estimate is a blank, left out of the total and counted (Drivers plan m7)", () => {
+    const card = driverScorecard([load({ payEstimate: 130.1 }), load({ id: "l2", payEstimate: 99.95 }), load({ id: "l3", payEstimate: null })]);
+    expect(card.pay).toEqual({ total: 230.05, unknown: 1 });
+    expect(card.perLoad.find((l) => l.id === "l3")!.pay).toBeNull();
+  });
+
+  it("a load with no miles entered has unknown empty miles, left out of the share and counted, not read as none (Drivers plan m7)", () => {
+    const card = driverScorecard([load({ pickupDeadheadMiles: 20, loadedMiles: 260, returnDeadheadMiles: 20 }), load({ id: "l2", pickupDeadheadMiles: 0, loadedMiles: 0, returnDeadheadMiles: 0 })]);
+    expect(card.empty).toEqual({ miles: 40, total: 300, share: 40 / 300, unknown: 1 });
+    expect(card.perLoad.find((l) => l.id === "l2")).toMatchObject({ emptyMiles: null, totalMiles: null });
   });
 
   it("counts a customer who paid less than the invoice, and by how much", () => {

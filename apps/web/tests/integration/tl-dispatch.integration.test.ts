@@ -55,7 +55,7 @@ describe.skipIf(!run)("dispatcher flow on the TrueLane-shaped tables", () => {
   });
 
   test("a driver with a lapsed card cannot be assigned", async () => {
-    expect(driverBlocker({ cdlExpiry: new Date("2020-01-01"), medicalCardExpiry: null })).toBe("CDL expired");
+    expect(driverBlocker({ licenseNeed: "none", cdlExpiry: new Date("2020-01-01"), medicalCardExpiry: null })).toBe("CDL expired");
     const lapsed = await prisma.driver.create({ data: { workspaceId: "demo-workspace", name: "Lapsed Test", cdlExpiry: new Date("2020-01-01") } });
     const other = await prisma.load.findFirstOrThrow({ where: { status: "draft", assignment: null } });
     await expect(assignDriver({ loadId: other.id, driverId: lapsed.id, pay: { kind: "flat", rate: 300 } })).rejects.toBeInstanceOf(DispatchError);

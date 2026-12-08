@@ -854,7 +854,7 @@ export async function finalizeSettlement(id: string, draft: Draft, now = new Dat
         const label = advanceLabel({ amountCents: totalCents.negated().toNumber(), givenOn, method: CARRIED_METHOD, note: s.number });
         const a = await tx.driverAdvance.create({ data: { workspaceId, driverId: s.driverId, amount: shortfall, givenOn: new Date(`${givenOn}T00:00:00Z`), method: CARRIED_METHOD, repayAmount: shortfall, note: s.number } });
         await tx.driverLedgerEntry.create({ data: { workspaceId, driverId: s.driverId, advanceId: a.id, settlementId: id, kind: "advance", label, amount: shortfall, reason: `${s.number} came to ${money(statement.total)}` } });
-        await recordAudit({ entity: "fleet", action: "advance_given", summary: `${s.driver.name}: ${money(shortfall.toNumber())} carried forward from ${s.number}, taken back on later statements as far as each covers it`, before: null, after: { "Carried forward": money(shortfall.toNumber()), From: s.number }, at: now, workspaceId }, tx);
+        await recordAudit({ entity: "fleet", entityId: s.driverId, action: "advance_given", summary: `${s.driver.name}: ${money(shortfall.toNumber())} carried forward from ${s.number}, taken back on later statements as far as each covers it`, before: null, after: { "Carried forward": money(shortfall.toNumber()), From: s.number }, at: now, workspaceId }, tx);
       }
       // Each fuel purchase comes off one statement, once: taken from the state it was read in, so one a second statement took a moment ago stops this one rather than coming off twice. It
       // must still be settled: a purchase the card voided since the draft was read stops the finalize the same way.
@@ -1297,7 +1297,8 @@ export async function getSettlement(id: string, workspaceId = currentWorkspaceId
     const { loads, fuelOptions, statement, deductionOptions, escrowHeldCents, choices, reimbursements, fuelRefunds, interest, adjustmentLoads, held, percent, workerType } = await draftStatement(s, { hours, adjustments: adjustmentRows, fuel: fuelPicked, deductions: typedChoices(s.deductionChoices), percent: typedPercent(s.percentChoices) });
     const [{ notes, release: releaseNote }, suggestions, payRates] = await Promise.all([statementNotes(prisma, workspaceId, { driverId: s.driverId, settlementId: s.id, loads, held, reimbursements, escrowHeldCents }, new Date()), suggestedExtras(prisma, workspaceId, loads), payItemRates(workspaceId)]);
     const toDecide = await payItems(workspaceId, { driverId: s.driverId });
-    const escrowBack = s.driver.active ? null : escrowReturn(s.driver.leaseEndedOn ? ymd(s.driver.leaseEndedOn) : null, dallasDay(Date.now(), await workspaceTimezone(workspaceId)));
+    // Drivers plan Q5: a driver brought back with the old lease's escrow held keeps its end day, so the release is still offered against it.
+    const escrowBack = s.driver.active && !s.driver.leaseEndedOn ? null : escrowReturn(s.driver.leaseEndedOn ? ymd(s.driver.leaseEndedOn) : null, dallasDay(Date.now(), await workspaceTimezone(workspaceId)));
     return { ...base, status: "draft", toDecide, adjustmentLoads, held, percent, notes, releaseNote, suggestions, payRates, workerType, escrowBack, interest, loads, hours, adjustmentRows, fuelOptions, fuelPicked: fuelPicked.filter((id) => fuelOptions.some((f) => f.id === id && !f.held)), deductionOptions, deductionChoices: choices, escrowHeldCents, reimbursements, fuelRefunds, statement };
   }
   const lines = (Array.isArray(s.lines) ? s.lines : []) as unknown as StatementLine[];

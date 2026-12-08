@@ -34,8 +34,16 @@ export interface BridgeTransport {
   revokeUnclaimedLinks(orgId: string, deskDriverId: string, at: Date): Promise<void>;
   /** End this driver's live link from the desk side. */
   endLink(orgId: string, deskDriverId: string, at: Date): Promise<void>;
-  /** This fleet's claimed links (live or ended), so the pull can link and unlink. */
-  claimedLinks(orgId: string, limit: number): Promise<LinkRow[]>;
+  /**
+   * This fleet's claimed links that are still live, by id, after `afterId` (null: from the start): the pull pages through them all (Drivers plan 1.3), so a fleet with
+   * hundreds of past links never stops seeing new claims.
+   */
+  liveClaimedLinks(orgId: string, afterId: string | null, limit: number): Promise<LinkRow[]>;
+  /**
+   * Ended links for these drivers, claimed by one of these phones (the ones the desk still holds for them), newest first: the only ended rows the pull needs, so old ended
+   * rows never crowd out the ones that matter.
+   */
+  endedLinksFor(orgId: string, deskDriverIds: string[], phoneUserIds: string[]): Promise<LinkRow[]>;
   /** Messages (Phase 2 step 3): write a desk message for the phone. A row with the same sender and client id already there is returned as it is (a re-delivery). */
   insertDriverMessage(row: Record<string, unknown>): Promise<DriverMessageRow>;
   /** This fleet's messages from phones the desk has not taken yet, oldest first. */
@@ -214,8 +222,16 @@ export function supabaseTransport(cfg: BridgeConfig, fetchImpl: typeof fetch = f
       const q = `?org_id=eq.${plain(orgId)}&desk_driver_id=eq.${plain(deskDriverId)}&revoked_at=is.null`;
       await call(links + q, { method: "PATCH", headers: headers(true), body: JSON.stringify({ revoked_at: at.toISOString(), ended_by: "desk" }) });
     },
-    async claimedLinks(orgId, limit) {
-      const q = `?org_id=eq.${plain(orgId)}&claimed_by=not.is.null&select=${LINK_COLUMNS}&order=updated_at.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
+    async liveClaimedLinks(orgId, afterId, limit) {
+      // Keyset paging needs the order to be the key: by id, after the last id read.
+      const after = afterId == null ? "" : `&id=gt.${plain(afterId)}`;
+      const q = `?org_id=eq.${plain(orgId)}&claimed_by=not.is.null&revoked_at=is.null${after}&select=${LINK_COLUMNS}&order=id.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
+      const out = await call(links + q, { method: "GET", headers: headers(false) });
+      return Array.isArray(out) ? (out as LinkRow[]) : [];
+    },
+    async endedLinksFor(orgId, deskDriverIds, phoneUserIds) {
+      if (deskDriverIds.length === 0 || phoneUserIds.length === 0) return [];
+      const q = `?org_id=eq.${plain(orgId)}&desk_driver_id=in.${inList(deskDriverIds)}&claimed_by=in.${inList(phoneUserIds)}&revoked_at=not.is.null&select=${LINK_COLUMNS}&order=updated_at.desc&limit=1000`;
       const out = await call(links + q, { method: "GET", headers: headers(false) });
       return Array.isArray(out) ? (out as LinkRow[]) : [];
     },
@@ -635,9 +651,21 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
       guard();
       for (const l of linkTable) if (l.org_id === orgId && l.desk_driver_id === deskDriverId && !l.revoked_at) Object.assign(l, { revoked_at: when.toISOString(), ended_by: "desk" });
     },
-    async claimedLinks(orgId, limit) {
+    async liveClaimedLinks(orgId, afterId, limit) {
       guard();
-      return linkTable.filter((l) => l.org_id === orgId && l.claimed_by).slice(0, limit).map((l) => ({ ...l }));
+      return linkTable
+        .filter((l) => l.org_id === orgId && l.claimed_by && !l.revoked_at && (afterId == null || l.id > afterId))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .slice(0, limit)
+        .map((l) => ({ ...l }));
+    },
+    async endedLinksFor(orgId, deskDriverIds, phoneUserIds) {
+      guard();
+      // The table keeps insertion order; the newest change is the latest-ended row, so newest first is the reverse.
+      return linkTable
+        .filter((l) => l.org_id === orgId && l.revoked_at && l.claimed_by && deskDriverIds.includes(l.desk_driver_id) && phoneUserIds.includes(l.claimed_by))
+        .sort((a, b) => (a.revoked_at! < b.revoked_at! ? 1 : a.revoked_at! > b.revoked_at! ? -1 : 0))
+        .map((l) => ({ ...l }));
     },
     async insertDriverMessage(row) {
       guard();

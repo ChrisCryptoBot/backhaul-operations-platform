@@ -188,25 +188,25 @@ describe.skipIf(!run)("disruptions, detention, fleet editing, planner and broker
 
   test("drivers: added with their dates, changed with a before and after, never silently edited, and held in service while on an open load", async () => {
     expect(await saveDriver({ name: "", cdlExpiry: "2031-02-31" }, null)).toMatchObject({ ok: false, errors: { name: expect.any(String), cdlExpiry: expect.any(String) } });
-    const added = await saveDriver({ name: "W4 Second", phone: "555-0123", cdlClass: "B", cdlExpiry: "2030-06-30", assignedVehicleId: truckId }, null);
+    const added = await saveDriver({ name: "W4 Second", phone: "555-0123", cdlClass: "B", cdlExpiry: "2030-06-30", medicalCardExpiry: "2030-06-30", assignedVehicleId: truckId }, null);
     if (!added.ok) throw new Error("add");
     expect((await listAudit({ group: "fleet", q: "W4 Second" })).rows[0]).toMatchObject({ action: "driver_added", after: { Name: "W4 Second", Truck: "W4 Truck" } });
 
-    expect(await saveDriver({ name: "W4 Second", phone: "555-0123", cdlClass: "B", cdlExpiry: "2030-06-30", assignedVehicleId: truckId }, added.id)).toMatchObject({ ok: true, changed: false });
-    expect(await saveDriver({ name: "W4 Second", phone: "555-0199", cdlClass: "B", cdlExpiry: "2030-06-30", assignedVehicleId: truckId }, added.id)).toMatchObject({ ok: true, changed: true });
+    expect(await saveDriver({ name: "W4 Second", phone: "555-0123", cdlClass: "B", cdlExpiry: "2030-06-30", medicalCardExpiry: "2030-06-30", assignedVehicleId: truckId }, added.id)).toMatchObject({ ok: true, changed: false });
+    expect(await saveDriver({ name: "W4 Second", phone: "555-0199", cdlClass: "B", cdlExpiry: "2030-06-30", medicalCardExpiry: "2030-06-30", assignedVehicleId: truckId }, added.id)).toMatchObject({ ok: true, changed: true });
     const ev = (await listAudit({ group: "fleet", q: "W4 Second" })).rows.find((e) => e.action === "driver_changed")!;
     expect(ev).toMatchObject({ before: { Phone: "555-0123" }, after: { Phone: "555-0199" } });
     expect(await saveDriver({ name: "W4 Second", assignedVehicleId: "nope" }, added.id)).toMatchObject({ ok: false, errors: { assignedVehicleId: expect.any(String) } });
 
     const l = await makeLoad("F1", 40 * D, 41 * D);
     await assignDriver({ loadId: l.id, driverId: added.id, pay: { kind: "flat", rate: 400 } });
-    const blocked = await setDriverActive(added.id, false);
+    const blocked = await setDriverActive(added.id, false, new Date(), { reason: "Left the fleet" });
     expect(blocked).toMatchObject({ ok: false });
     if (!blocked.ok) expect(blocked.error).toContain("W4-F1");
     expect((await prisma.driver.findUniqueOrThrow({ where: { id: added.id } })).active).toBe(true);
 
     await prisma.assignment.deleteMany({ where: { loadId: l.id } });
-    expect(await setDriverActive(added.id, false)).toEqual({ ok: true });
+    expect(await setDriverActive(added.id, false, new Date(), { reason: "Left the fleet" })).toEqual({ ok: true });
     expect((await prisma.driver.findUniqueOrThrow({ where: { id: added.id } })).active).toBe(false);
     expect(await setDriverActive(added.id, true)).toEqual({ ok: true }); // the undo
     expect((await listAudit({ group: "fleet", q: "W4 Second" })).rows.map((e) => e.action)).toEqual(expect.arrayContaining(["driver_deactivated", "driver_reactivated"]));

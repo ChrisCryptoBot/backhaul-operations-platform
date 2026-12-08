@@ -71,6 +71,7 @@ Memory notes for this module (leads, re-check every claim): driver-shifts-status
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\i-want-you-to-synthetic-canyon-of-0883a2c4-5eb3-4f72-8b98-4272323ba175.md
   - C:\Users\14698\.claude\plans\review-prev-finalziation-plan-async-shamir-of-5ca0472d-2830-4a10-91e0-8679e19e3269.md
+  - C:\Users\14698\.claude\plans\glowing-tumbling-grove-of-81788128-b12e-40b6-a24f-e74b50d2df7b.md
 Desk docs (dispatch-desk/docs): DRIVER_LINK_DESIGN.md, DRIVER_SHIFTS.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

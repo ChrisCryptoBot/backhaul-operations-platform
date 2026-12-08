@@ -30,12 +30,14 @@ export async function interestOwed(db: Db, workspaceId: string, drivers: Readonl
   const [rates, claims, ended, tz] = await Promise.all([
     db.escrowInterestRate.findMany({ where: { workspaceId }, select: { quarter: true, rate: true } }),
     db.escrowInterestClaim.findMany({ where: { workspaceId, driverId: { in: withFund } }, select: { driverId: true, quarter: true, fromOn: true, throughOn: true } }),
-    db.driver.findMany({ where: { workspaceId, id: { in: withFund }, leaseEndedOn: { not: null } }, select: { id: true } }),
+    db.driver.findMany({ where: { workspaceId, id: { in: withFund }, leaseEndedOn: { not: null } }, select: { id: true, active: true } }),
     workspaceTimezone(workspaceId)
   ]);
   const day = (d: Date) => toCentralLocal(d.getTime(), tz).slice(0, 10);
   const rateOf = new Map(rates.map((r) => [r.quarter, milli(r.rate)]));
-  const closing = new Set(ended.map((d) => d.id));
+  // Drivers plan Q5: a driver brought back keeps the old lease's end while its escrow is held; once it has gone back, a new fund earns by the quarter as usual.
+  const heldNow = (id: string) => entries.filter((e) => e.driverId === id).reduce((sum, e) => sum - cents(e.amount), 0) > 0;
+  const closing = new Set(ended.filter((d) => !d.active || heldNow(d.id)).map((d) => d.id));
   const fund = new Map<string, FundEntry[]>();
   // Signed as on the statement: held is negative, a release positive. Into the fund is the other way round.
   for (const e of entries) fund.set(e.driverId, [...(fund.get(e.driverId) ?? []), { day: day(e.settlement?.finalizedAt ?? e.createdAt), cents: -cents(e.amount) }]);

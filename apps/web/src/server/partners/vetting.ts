@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { recordAudit } from "@/server/tl/audit";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { allowedFor } from "@/server/tl/scope";
+import { terminalIs, type Terminals } from "@/lib/scope";
 import { callPartner, providerName } from "./call";
 
 /**
@@ -16,8 +18,9 @@ export type VetResult = { ok: true; provider: string; status: string; coiExpires
 
 const digits = (v: string | null) => (v ?? "").replace(/\D/g, "") || null;
 
-export async function vetDriverCarrier(driverId: string, now = new Date(), workspaceId = currentWorkspaceId()): Promise<VetResult> {
-  const d = await prisma.driver.findFirst({ where: { id: driverId, workspaceId } });
+/** Only a driver inside the person's terminals (Drivers plan 3.1); `allowed` stands in for the request's limit in tests. */
+export async function vetDriverCarrier(driverId: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<VetResult> {
+  const d = await prisma.driver.findFirst({ where: { id: driverId, workspaceId, ...terminalIs(await allowedFor(workspaceId, allowed)) } });
   if (!d) return { ok: false, error: "That driver does not exist." };
   const mc = digits(d.carrierMcNumber);
   const dot = digits(d.carrierDotNumber);
@@ -32,7 +35,7 @@ export async function vetDriverCarrier(driverId: string, now = new Date(), works
       data: { vetStatus: result.data.status, coiExpiresAt: coiValid, vetCheckedAt: now, vetSafetyScore: result.data.safetyScore ?? null, vetAuthorityActive: result.data.authorityActive ?? null, vetFlags: result.data.flags && result.data.flags.length > 0 ? result.data.flags : Prisma.DbNull }
     });
     await recordAudit(
-      { entity: "fleet", action: "carrier_vetted", summary: `${d.name}: carrier checked with ${providerName(provider)}, ${vetLabel(result.data.status).toLowerCase()}${coiValid ? `, insurance good through ${coiValid.toISOString().slice(0, 10)}` : ""}${result.data.safetyScore != null ? `, safety score ${result.data.safetyScore}` : ""}${(result.data.flags ?? []).length > 0 ? `. ${result.data.flags!.slice(0, 3).join(" ")}` : ""}`, before: { Check: vetLabel(d.vetStatus) }, after: { Check: vetLabel(result.data.status), "Insurance good through": coiValid ? coiValid.toISOString().slice(0, 10) : null, "Safety score": result.data.safetyScore != null ? String(result.data.safetyScore) : null }, at: now, workspaceId },
+      { entity: "fleet", entityId: driverId, action: "carrier_vetted", summary: `${d.name}: carrier checked with ${providerName(provider)}, ${vetLabel(result.data.status).toLowerCase()}${coiValid ? `, insurance good through ${coiValid.toISOString().slice(0, 10)}` : ""}${result.data.safetyScore != null ? `, safety score ${result.data.safetyScore}` : ""}${(result.data.flags ?? []).length > 0 ? `. ${result.data.flags!.slice(0, 3).join(" ")}` : ""}`, before: { Check: vetLabel(d.vetStatus) }, after: { Check: vetLabel(result.data.status), "Insurance good through": coiValid ? coiValid.toISOString().slice(0, 10) : null, "Safety score": result.data.safetyScore != null ? String(result.data.safetyScore) : null }, at: now, workspaceId },
       tx
     );
   });

@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
-import { driverDeductions, escrowToReturn } from "@/server/tl/deductions";
+import { draftDeductionOptions, driverDeductions, escrowToReturn } from "@/server/tl/deductions";
 import { setEscrowRate } from "@/server/tl/escrow-interest";
 import { setDriverActive, setLeaseEnd } from "@/server/tl/fleet";
 import { finalizeSettlement, getSettlement, startSettlement, unsettledByDriver } from "@/server/tl/settlement";
 
 /**
  * Settlements plan 3.3 (49 CFR 376.12(k)(6)) on a database: taking a driver with escrow out of service asks for the day their lease ended; the fund shows as due back 45 days after it until a
- * statement returns it; coming back clears it; and every part of it is held to the person's terminals.
+ * statement returns it; coming back keeps it while the old fund is held (Drivers plan Q5); and every part of it is held to the person's terminals.
  *   DATABASE_URL=postgresql://demo:demo@localhost:54330/demo_test RUN_DB_INTEGRATION=true npx vitest run tests/integration/escrow-return.integration.test.ts
  */
 const run = process.env.RUN_DB_INTEGRATION === "true";
@@ -26,7 +26,7 @@ async function wipe() {
 describe.skipIf(!run)("escrow back when a lease ends", () => {
   let held = "";
   let none = "";
-  const act = (id: string, active: boolean, leaseEndedOn?: string | null, allowed: string | null = null) => setDriverActive(id, active, NOW, { leaseEndedOn, allowed, workspaceId: W });
+  const act = (id: string, active: boolean, leaseEndedOn?: string | null, allowed: string | null = null) => setDriverActive(id, active, NOW, { leaseEndedOn, allowed, workspaceId: W, reason: "Lease ended" });
   const row = (id: string) => prisma.driver.findUniqueOrThrow({ where: { id } });
   const owed = async (id: string) => (await unsettledByDriver(W, NOW)).find((u) => u.driverId === id);
 
@@ -96,7 +96,7 @@ describe.skipIf(!run)("escrow back when a lease ends", () => {
     expect(await owed(held)).toBeUndefined();
   });
 
-  test("the date is corrected by billing, audited, only for a driver out of service; coming back clears it and escrow is taken again", async () => {
+  test("the date is corrected by billing, audited, only for a driver out of service; coming back keeps it while the old fund is held (Drivers plan Q5), and takes no new escrow", async () => {
     expect(await setLeaseEnd(held, "2026-11-01", NOW, W, null)).toMatchObject({ ok: false, error: expect.stringContaining("in service") });
     await act(held, false, "2026-11-10");
     expect(await setLeaseEnd(held, "2026-12-01", NOW, W, null)).toMatchObject({ ok: false });
@@ -105,11 +105,28 @@ describe.skipIf(!run)("escrow back when a lease ends", () => {
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "lease_end_set" } });
     expect(audit.summary).toContain("lease ended 2026-10-01 (was 2026-11-10)");
     expect(await act(held, true)).toEqual({ ok: true });
-    expect(await row(held)).toMatchObject({ active: true, deactivatedAt: null, leaseEndedOn: null });
-    expect(await escrowToReturn(W, NOW)).toEqual([]);
+    expect(await row(held)).toMatchObject({ active: true, deactivatedAt: null, leaseEndedOn: new Date("2026-10-01T00:00:00Z") });
+    expect((await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "driver_reactivated" } })).summary).toContain("escrow from the lease that ended 2026-10-01 is still due back by 2026-11-15");
+    expect(await escrowToReturn(W, NOW)).toMatchObject([{ driverId: held, heldCents: 150000, back: { dueBy: "2026-11-15", state: "late" } }]);
+    // Billing can still correct the day while the old fund is held.
+    expect(await setLeaseEnd(held, "2026-10-05", NOW, W, null)).toEqual({ ok: true });
     const s = await startSettlement({ driverId: held, start: "2026-11-09", end: "2026-11-15" }, NOW, W, null);
     if (!s.ok) throw new Error("no draft");
-    expect((await getSettlement(s.id, W))!).toMatchObject({ escrowBack: null, deductionOptions: [{ label: "Escrow", proposedCents: 10000 }] });
+    expect((await getSettlement(s.id, W))!).toMatchObject({ escrowBack: { dueBy: "2026-11-19" }, deductionOptions: [] });
+  });
+
+  test("Drivers plan Q5: once the old fund has gone back, a driver brought back pays escrow as usual and is off the list; with none held, coming back clears the day", async () => {
+    await act(held, false, "2026-11-10");
+    await act(held, true);
+    await prisma.driverLedgerEntry.create({ data: { workspaceId: W, driverId: held, kind: "escrow_release", label: "Escrow back", amount: 1500 } });
+    expect(await escrowToReturn(W, NOW)).toEqual([]);
+    expect(await setLeaseEnd(held, "2026-11-01", NOW, W, null)).toMatchObject({ ok: false, error: expect.stringContaining("in service") });
+    // Nothing is left to settle, so the next statement's offer is read directly: escrow is taken again.
+    expect((await draftDeductionOptions(prisma, W, [{ driverId: held, start: "2026-11-09", end: "2026-11-15", workerType: "contractor" }]))[0]).toMatchObject({ options: [{ label: "Escrow", proposedCents: 10000 }], escrowHeldCents: 0 });
+    // Out and back again with nothing held: the day goes.
+    await act(held, false, null);
+    await act(held, true);
+    expect(await row(held)).toMatchObject({ active: true, leaseEndedOn: null });
   });
 
   test("one already out of service before this, with no date: due back, date unknown, until it is entered", async () => {

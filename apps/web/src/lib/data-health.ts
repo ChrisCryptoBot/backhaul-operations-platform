@@ -47,7 +47,8 @@ export type HealthLoad = {
 };
 
 export type HealthTruck = { id: string; name: string; hasProfile: boolean; hasBase: boolean; hasMpg: boolean };
-export type HealthDriver = { id: string; name: string; hasCdlDate: boolean; hasMedicalDate: boolean; hasPhone: boolean };
+/** `licenseNeed`: the papers this driver must have (Drivers plan 2.1); left out = CDL and medical card, as before. */
+export type HealthDriver = { id: string; name: string; hasCdlDate: boolean; hasMedicalDate: boolean; hasPhone: boolean; licenseNeed?: "cdl" | "medical" | "none" };
 export type HealthTrailer = { id: string; number: string; hasRegistration: boolean; hasInspection: boolean };
 
 export type ModuleKey = "loads" | "stops" | "trucks" | "drivers" | "trailers";
@@ -80,8 +81,8 @@ export const TRUCK_CHECKS: Array<CheckDef<HealthTruck>> = [
   { key: "mpg", module: "trucks", label: "Miles per gallon", why: "Fuel cost per mile and the fuel check use it.", applies: () => true, pass: (t) => t.hasMpg }
 ];
 export const DRIVER_CHECKS: Array<CheckDef<HealthDriver>> = [
-  { key: "cdl", module: "drivers", label: "CDL expiry", why: "The desk cannot stop a lapsed licence it does not know about.", applies: () => true, pass: (d) => d.hasCdlDate },
-  { key: "medical", module: "drivers", label: "Medical card expiry", why: "The desk cannot stop a lapsed medical card it does not know about.", applies: () => true, pass: (d) => d.hasMedicalDate },
+  { key: "cdl", module: "drivers", label: "CDL expiry", why: "The desk cannot stop a lapsed licence it does not know about.", applies: (d) => (d.licenseNeed ?? "cdl") === "cdl", pass: (d) => d.hasCdlDate },
+  { key: "medical", module: "drivers", label: "Medical card expiry", why: "The desk cannot stop a lapsed medical card it does not know about.", applies: (d) => (d.licenseNeed ?? "cdl") !== "none", pass: (d) => d.hasMedicalDate },
   { key: "phone", module: "drivers", label: "Phone", why: "Messages and the driver link need a phone.", applies: () => true, pass: (d) => d.hasPhone }
 ];
 export const TRAILER_CHECKS: Array<CheckDef<HealthTrailer>> = [

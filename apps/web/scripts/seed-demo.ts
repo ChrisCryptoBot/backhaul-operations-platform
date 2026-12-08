@@ -206,7 +206,7 @@ async function main() {
           workspaceId: WORKSPACE_ID,
           name,
           code,
-          phone: `555-01${String(10 + i)}`,
+          phone: `(214) 555-01${String(10 + i)}`,
           email: `driver${i + 1}@example.test`,
           cdlClass: "A",
           cdlExpiry: new Date(Date.now() + (200 + i * 90) * DAY),

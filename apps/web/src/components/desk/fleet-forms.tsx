@@ -21,12 +21,13 @@ import { ConfirmDialog, Modal } from "./kit/modal";
 import { fuelKindOf } from "@/lib/eia";
 import { useToast } from "./kit/toast";
 import { LiveFuelPrice } from "./live-fuel-price";
-import { DraftNote, useDraft } from "./kit/use-draft";
+import { DraftNote, useDraft, type DraftControls } from "./kit/use-draft";
 import { DateInput } from "./date-input";
 import { activeTz } from "@/lib/tz";
 import { useTerminalNames } from "./terminal-names";
 import { TERMINAL_LIST_ID, TERMINAL_MAX_LENGTH } from "@/lib/terminal";
 import { POSTAL_STATES, TAX_CLASSIFICATIONS, TIN_STATUSES, TIN_TYPES } from "@/lib/form1099";
+import { LICENSE_NEED_LABEL, LICENSE_NEEDS, type LicenseNeed } from "@/lib/clearance";
 
 // ── Small pieces ───────────────────────────────────────────────────────────────────────────────
 
@@ -68,18 +69,22 @@ function useShownErrors<K extends string>() {
 
 // ── Drivers ────────────────────────────────────────────────────────────────────────────────────
 
-export type DriverRow = { id: string; name: string; phone: string | null; email: string | null; cdlClass: string | null; cdlExpiry: string; medicalCardExpiry: string; truckId: string | null; truckName: string | null; payArrangement: string; payKind: string; payRate: string; terminal: string; carrierMc: string; carrierDot: string; phoneUserId: string; active: boolean; onLoads: number; onLoadNumbers: string[] };
+export type DriverRow = { id: string; name: string; phone: string | null; email: string | null; cdlClass: string | null; cdlExpiry: string; medicalCardExpiry: string; truckId: string | null; truckName: string | null; payArrangement: string; payKind: string; payRate: string; terminal: string; carrierMc: string; carrierDot: string; licenseNeed: string; hiredOn: string; mvrReviewedOn: string; clearinghouseQueriedOn: string; active: boolean; onLoads: number; onLoadNumbers: string[]; /** Drivers plan 4.1: what the form opens with, from the server (server/tl/fleet.ts driverFormFingerprint). */ fingerprint?: string };
 
-/** `seesPay` false: the usual pay of a driver on file is not in the form (nor in what the page sent), and the server keeps it as it is. A new driver's can still be typed. */
-function DriverDialog({ open, onClose, driver, defaultArrangement = "company", seesPay = true }: { open: boolean; onClose: () => void; driver?: DriverRow; defaultArrangement?: PayArrangement; seesPay?: boolean }) {
+/**
+ * `seesPay` false: the usual pay of a driver on file is not in the form (nor in what the page sent), and the server keeps it as it is. A new driver's can still be typed.
+ * `fleetNeed`: the fleet's default for which papers a driver must have on file (Settings), named on the "Fleet default" choice.
+ */
+function DriverDialog({ open, onClose, driver, defaultArrangement = "company", seesPay = true, fleetNeed = "cdl" }: { open: boolean; onClose: () => void; driver?: DriverRow; defaultArrangement?: PayArrangement; seesPay?: boolean; fleetNeed?: LicenseNeed }) {
   const payShown = seesPay || !driver;
   const terminalNames = useTerminalNames();
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
-  const blank: Record<keyof DriverValues, string> = { name: "", phone: "", email: "", cdlClass: "A", cdlExpiry: "", medicalCardExpiry: "", assignedVehicleId: "", payArrangement: "", payKind: "", payRate: "", terminal: "", carrierMc: "", carrierDot: "", phoneUserId: "" };
-  const initial = driver ? { name: driver.name, phone: driver.phone ?? "", email: driver.email ?? "", cdlClass: driver.cdlClass ?? "", cdlExpiry: driver.cdlExpiry, medicalCardExpiry: driver.medicalCardExpiry, assignedVehicleId: driver.truckId ?? "", payArrangement: driver.payArrangement, payKind: driver.payKind, payRate: driver.payRate, terminal: driver.terminal, carrierMc: driver.carrierMc, carrierDot: driver.carrierDot, phoneUserId: driver.phoneUserId } : blank;
-  const [values, setValues, draft] = useDraft<Record<keyof DriverValues, string>>(`driver:${driver?.id ?? "new"}${payShown ? "" : ":no-pay"}`, initial);
+  const blank: Record<keyof DriverValues, string> = { name: "", phone: "", email: "", cdlClass: "A", cdlExpiry: "", medicalCardExpiry: "", assignedVehicleId: "", payArrangement: "", payKind: "", payRate: "", terminal: "", carrierMc: "", carrierDot: "", licenseNeed: "", hiredOn: "", mvrReviewedOn: "", clearinghouseQueriedOn: "" };
+  const initial: Record<keyof DriverValues, string> & { fingerprint?: string } = driver ? { fingerprint: driver.fingerprint ?? "", name: driver.name, phone: driver.phone ?? "", email: driver.email ?? "", cdlClass: driver.cdlClass ?? "", cdlExpiry: driver.cdlExpiry, medicalCardExpiry: driver.medicalCardExpiry, assignedVehicleId: driver.truckId ?? "", payArrangement: driver.payArrangement, payKind: driver.payKind, payRate: driver.payRate, terminal: driver.terminal, carrierMc: driver.carrierMc, carrierDot: driver.carrierDot, licenseNeed: driver.licenseNeed, hiredOn: driver.hiredOn, mvrReviewedOn: driver.mvrReviewedOn, clearinghouseQueriedOn: driver.clearinghouseQueriedOn } : blank;
+  // The fingerprint of what the form opened with rides in the draft with the typing (Drivers plan 4.1): a draft kept from before someone else's save is refused, not saved over it.
+  const [values, setValues, draft] = useDraft<Record<keyof DriverValues, string> & { fingerprint?: string }>(`driver:${driver?.id ?? "new"}${payShown ? "" : ":no-pay"}`, initial);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof DriverValues, string>>>({});
   const [message, setMessage] = React.useState("");
   const shown = useShownErrors<keyof DriverValues>();
@@ -182,12 +187,33 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company", s
           </Field>
         </div>
         ) : null}
+        <Field label="Papers needed" error={errors.licenseNeed} hint="What must be on file before they can take a load. A van or pickup driver may need neither; a typed date that has lapsed blocks either way.">
+          <select value={values.licenseNeed} onChange={set("licenseNeed")}>
+            <option value="">Fleet default ({LICENSE_NEED_LABEL[fleetNeed]})</option>
+            {LICENSE_NEEDS.map((n) => (
+              <option key={n} value={n}>
+                {LICENSE_NEED_LABEL[n]}
+              </option>
+            ))}
+          </select>
+        </Field>
         <div className="dlg-two">
           <Field label="CDL good through" error={errors.cdlExpiry} hint="A card that has lapsed blocks assignments.">
             <DateInput type="date" value={values.cdlExpiry} onChange={set("cdlExpiry")} />
           </Field>
           <Field label="Medical card good through" error={errors.medicalCardExpiry}>
             <DateInput type="date" value={values.medicalCardExpiry} onChange={set("medicalCardExpiry")} />
+          </Field>
+        </div>
+        <div className="dlg-three">
+          <Field label="Hired" error={errors.hiredOn}>
+            <DateInput type="date" value={values.hiredOn} onChange={set("hiredOn")} />
+          </Field>
+          <Field label="Last MVR review" error={errors.mvrReviewedOn} hint="Due every 12 months.">
+            <DateInput type="date" value={values.mvrReviewedOn} onChange={set("mvrReviewedOn")} />
+          </Field>
+          <Field label="Last Clearinghouse query" error={errors.clearinghouseQueriedOn} hint="Due every 12 months for a CDL driver.">
+            <DateInput type="date" value={values.clearinghouseQueriedOn} onChange={set("clearinghouseQueriedOn")} />
           </Field>
         </div>
         <Field label="Home terminal" error={errors.terminal} hint="Their home base, not a limit: any driver can be given a load from anywhere. An admin adds terminals in Settings.">
@@ -206,9 +232,6 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company", s
           </Field>
           <Field label="Carrier DOT" error={errors.carrierDot}>
             <input value={values.carrierDot} onChange={set("carrierDot")} inputMode="numeric" autoComplete="off" />
-          </Field>
-          <Field label="Phone account" error={errors.phoneUserId} hint="The id their TrueLane app signs in with. Blank: you record their answers here.">
-            <input value={values.phoneUserId} onChange={set("phoneUserId")} autoComplete="off" maxLength={200} />
           </Field>
         </div>
         {message ? (
@@ -235,11 +258,12 @@ function DriverDialog({ open, onClose, driver, defaultArrangement = "company", s
  */
 const TIN_FULL_ERROR = "Only the last four digits. Never type the full number here: it stays with the payroll company.";
 
-function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { open: boolean; onClose: () => void; driverId: string; driverName: string; initial: DriverTaxValues }) {
+function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { open: boolean; onClose: () => void; driverId: string; driverName: string; initial: DriverTaxValues & { fingerprint?: string } }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
-  const [values, setValues, draft] = useDraft<DriverTaxValues>(`driver-tax:${driverId}`, initial);
+  // The fingerprint of what the form opened with is kept in the draft with the typing (Drivers plan 4.1).
+  const [values, setValues, draft] = useDraft<DriverTaxValues & { fingerprint?: string }>(`driver-tax:${driverId}`, initial);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof DriverTaxValues, string>>>({});
   const [tinRefused, setTinRefused] = React.useState(false);
   const [message, setMessage] = React.useState("");
@@ -371,7 +395,7 @@ function DriverTaxDialog({ open, onClose, driverId, driverName, initial }: { ope
   );
 }
 
-export function DriverTaxEdit({ driverId, driverName, initial }: { driverId: string; driverName: string; initial: DriverTaxValues }) {
+export function DriverTaxEdit({ driverId, driverName, initial }: { driverId: string; driverName: string; initial: DriverTaxValues & { fingerprint?: string } }) {
   const [open, setOpen] = React.useState(false);
   return (
     <>
@@ -383,7 +407,7 @@ export function DriverTaxEdit({ driverId, driverName, initial }: { driverId: str
   );
 }
 
-export function AddDriver({ use, defaultArrangement = "company" }: { use?: UnitUse; defaultArrangement?: PayArrangement }) {
+export function AddDriver({ use, defaultArrangement = "company", fleetNeed = "cdl" }: { use?: UnitUse; defaultArrangement?: PayArrangement; fleetNeed?: LicenseNeed }) {
   const [open, setOpen] = React.useState(false);
   if (use?.full) return <AtLimit use={use} label="Add a driver" />;
   return (
@@ -391,7 +415,7 @@ export function AddDriver({ use, defaultArrangement = "company" }: { use?: UnitU
       <button type="button" className="tl-btn primary" onClick={() => setOpen(true)}>
         Add a driver{countText(use)}
       </button>
-      <DriverDialog open={open} onClose={() => setOpen(false)} defaultArrangement={defaultArrangement} />
+      <DriverDialog open={open} onClose={() => setOpen(false)} defaultArrangement={defaultArrangement} fleetNeed={fleetNeed} />
     </>
   );
 }
@@ -429,7 +453,7 @@ export function FreightFiguresSwitch({ driverId, on, canEdit }: { driverId: stri
 
 /** Edit, and take out of service or bring back. A driver on an open load shows that and cannot be taken out until they are off it. */
 /** `list`: in a table the row opens the driver, so only Edit is there (and Reactivate on one out of service); taking someone out of service is on their page. */
-export function DriverRowActions({ driver, list = false, defaultArrangement = "company", seesPay = false }: { driver: DriverRow; list?: boolean; defaultArrangement?: PayArrangement; seesPay?: boolean }) {
+export function DriverRowActions({ driver, list = false, defaultArrangement = "company", seesPay = false, fleetNeed = "cdl" }: { driver: DriverRow; list?: boolean; defaultArrangement?: PayArrangement; seesPay?: boolean; fleetNeed?: LicenseNeed }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
@@ -439,34 +463,53 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
   const [leaseOpen, setLeaseOpen] = React.useState(false);
   const [leaseError, setLeaseError] = React.useState("");
   const [leaseEnd, setLeaseEnd, leaseKept] = useDraft(`lease-end:${driver.id}`, new Date().toLocaleDateString("en-CA", { timeZone: activeTz() }));
-  const toggle = (active: boolean, leaseEndedOn: string | null = null) =>
-    start(async () => {
-      const out = await setDriverActiveAction(driver.id, active, leaseEndedOn);
-      if (!out.ok) {
-        if (out.code === "lease_end") {
-          setLeaseError(leaseEndedOn == null ? "" : out.error);
-          setLeaseOpen(true);
+  // Drivers plan 4.3 (Chris: required): why they are taken out of service, asked first and written on the audit row. Kept for the lease-end step when the fleet holds escrow.
+  const [reasonOpen, setReasonOpen] = React.useState(false);
+  const reasonRef = React.useRef("");
+  const reasonDraft = React.useRef<DraftControls | null>(null);
+  const toggle = (active: boolean, leaseEndedOn: string | null = null, reason: string | null = null) =>
+    new Promise<boolean>((resolve) =>
+      start(async () => {
+        const out = await setDriverActiveAction(driver.id, active, leaseEndedOn, reason);
+        if (!out.ok) {
+          if (out.code === "lease_end") {
+            setReasonOpen(false);
+            setLeaseError(leaseEndedOn == null ? "" : out.error);
+            setLeaseOpen(true);
+            // The reason stays in its draft until the lease day goes through too.
+            resolve(false);
+            return;
+          }
+          toast({ text: out.error, tone: "bad" });
+          resolve(false);
           return;
         }
-        toast({ text: out.error, tone: "bad" });
+        resolve(true);
+        if (!active) reasonDraft.current?.saved();
+        if (leaseEndedOn != null) leaseKept.saved();
+        setReasonOpen(false);
+        setLeaseOpen(false);
+        router.refresh();
+      if (out.phone === "not_unlinked") {
+        toast({ text: `${driver.name} taken out of service. The phone link could not be reached, so their phone is still linked: the desk ends it when the link is back, or a driver manager can end it on the driver page.`, tone: "bad", ms: 12000 });
         return;
       }
-      if (leaseEndedOn != null) leaseKept.saved();
-      setLeaseOpen(false);
-      router.refresh();
-      toast({
-        text: active ? `${driver.name} is back in service.` : `${driver.name} taken out of service.`,
-        tone: "ok",
-        action: {
-          label: "Undo",
-          run: async () => {
-            const undone = await setDriverActiveAction(driver.id, !active, leaseEndedOn);
-            if (!undone.ok) toast({ text: undone.error, tone: "bad" });
-            router.refresh();
-          }
+      const undo = {
+        label: "Undo",
+        run: async () => {
+          const undone = await setDriverActiveAction(driver.id, !active, leaseEndedOn, active ? "Brought back by mistake: undone" : null);
+          if (!undone.ok) toast({ text: undone.error, tone: "bad" });
+          router.refresh();
         }
+      };
+      toast({
+        text: active ? `${driver.name} is back in service.` : out.phone === "unlinked" ? `${driver.name} taken out of service and their phone unlinked. A new code links it again if they come back.` : `${driver.name} taken out of service.`,
+        tone: "ok",
+        // Bringing them back does not bring the phone link back, so there is no one-click undo once it has ended.
+        ...(out.phone === "unlinked" ? {} : { action: undo })
       });
-    });
+      })
+    );
   return (
     <div className="row-actions">
       {locked && !list ? (
@@ -479,21 +522,37 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
       </button>
       {driver.active ? (
         list ? null : (
-          <button type="button" className="tl-btn ghost sm" disabled={pending || locked} title={locked ? "Take them off their open loads first" : undefined} onClick={() => toggle(false)}>
+          <button type="button" className="tl-btn ghost sm" disabled={pending || locked} title={locked ? "Take them off their open loads first" : undefined} onClick={() => setReasonOpen(true)}>
             Deactivate
           </button>
         )
       ) : (
-        <button type="button" className="tl-btn sm" disabled={pending} onClick={() => toggle(true)}>
+        <button type="button" className="tl-btn sm" disabled={pending} onClick={() => void toggle(true)}>
           Reactivate
         </button>
       )}
+      <ConfirmDialog
+        open={reasonOpen}
+        onClose={() => !pending && setReasonOpen(false)}
+        onConfirm={(reason) => {
+          reasonRef.current = reason;
+          return toggle(false, null, reason);
+        }}
+        eyebrow="Take out of service"
+        title={driver.name}
+        confirmLabel={pending ? "Saving…" : "Deactivate"}
+        destructive
+        askReason
+        draftKey={`deactivate-reason:${driver.id}`}
+        draftRef={reasonDraft}>
+        <p className="tl-note">They cannot be given a load until they are brought back. Say why: it goes in the change log.</p>
+      </ConfirmDialog>
       <Modal open={leaseOpen} onClose={() => !pending && setLeaseOpen(false)} eyebrow="Take out of service" title={driver.name}>
         <form
           className="dlg-form"
           onSubmit={(e) => {
             e.preventDefault();
-            toggle(false, leaseEnd);
+            void toggle(false, leaseEnd, reasonRef.current);
           }}>
           <p className="tl-note">Escrow is held for {driver.name}. It is due back within 45 days of the day their lease ended (49 CFR 376.12(k)(6)).</p>
           <Field label="Lease ended on" error={leaseError || undefined}>
@@ -509,7 +568,7 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
           </div>
         </form>
       </Modal>
-      <DriverDialog open={open} onClose={() => setOpen(false)} driver={driver} defaultArrangement={defaultArrangement} seesPay={seesPay} />
+      <DriverDialog open={open} onClose={() => setOpen(false)} driver={driver} defaultArrangement={defaultArrangement} seesPay={seesPay} fleetNeed={fleetNeed} />
     </div>
   );
 }

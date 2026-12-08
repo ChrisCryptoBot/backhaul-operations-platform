@@ -1,3 +1,4 @@
+import { phoneText } from "./contact";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { DEDUCTION_ROW_LABEL, hasEscrow, type EscrowAccounting } from "./deductions";
 import { adjustmentText } from "./adjustments";
@@ -217,7 +218,7 @@ export async function buildStatementPdf(d: StatementPdfData): Promise<Uint8Array
   text(d.issuer.name, M, 16, bold);
   right(m.stamp ? `PAY STATEMENT - ${m.stamp.text}` : "PAY STATEMENT", PAGE_W - M, 16, bold);
   y -= 18;
-  const fromLines = [d.issuer.address, [d.issuer.mc ? `MC ${d.issuer.mc}` : null, d.issuer.dot ? `DOT ${d.issuer.dot}` : null].filter(Boolean).join(" | "), [d.issuer.phone, d.issuer.email].filter(Boolean).join(" | ")].filter((s): s is string => !!s);
+  const fromLines = [d.issuer.address, [d.issuer.mc ? `MC ${d.issuer.mc}` : null, d.issuer.dot ? `DOT ${d.issuer.dot}` : null].filter(Boolean).join(" | "), [phoneText(d.issuer.phone), d.issuer.email].filter(Boolean).join(" | ")].filter((s): s is string => !!s);
   const meta: Array<[string, string]> = [
     ["Number", d.number],
     ["Paid to", d.driver.code ? `${d.driver.name} (${d.driver.code})` : d.driver.name],

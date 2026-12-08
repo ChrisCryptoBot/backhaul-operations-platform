@@ -191,10 +191,10 @@ describe.skipIf(!run)("Phase 2 edit integrity, time zones, holder trail, contact
       data: { workspaceId: W2, number: "TR-P2-1", type: "dry_van", status: "available" } as never
     })).id;
     driverId = (await prisma.driver.create({
-      data: { workspaceId: W2, name: "P2 Driver 1", phoneUserId: "user_p2_driver_1", active: true } as never
+      data: { workspaceId: W2, name: "P2 Driver 1", phoneUserId: "user_p2_driver_1", active: true, licenseNeed: "none" } as never
     })).id;
     driver2Id = (await prisma.driver.create({
-      data: { workspaceId: W2, name: "P2 Driver 2", phoneUserId: "user_p2_driver_2", active: true } as never
+      data: { workspaceId: W2, name: "P2 Driver 2", phoneUserId: "user_p2_driver_2", active: true, licenseNeed: "none" } as never
     })).id;
   });
 

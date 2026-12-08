@@ -59,6 +59,7 @@ const EXEMPT: Record<string, string> = {
   "components/desk/kpi/choice.tsx": "a filter box that goes into the address (the filter form around it applies the chosen name)",
   "app/(desk)/trailers/page.tsx": "filters that go into the address",
   "app/(desk)/audit/page.tsx": "filters that go into the address",
+  "app/(desk)/drivers/page.tsx": "search and the papers filter that go into the address (Drivers plan 2.2)",
   "app/(desk)/payroll/page.tsx": "search and filters that go into the address (Payroll plan Phase 4); the ticks and the batch form keep theirs with useDraft in partner-actions",
   "app/(desk)/dispatch/page.tsx": "filters that go into the address",
   "app/(desk)/settlements/page.tsx": "search, period and tab on the Finalized list that go into the address (settlements plan 5.2); start-all keeps its period with useDraft in settlement-forms",

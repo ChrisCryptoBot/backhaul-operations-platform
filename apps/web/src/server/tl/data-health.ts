@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/db";
+import { licenseNeedOf } from "@/lib/clearance";
+import { fleetLicenseNeed } from "@/server/tl/license-need";
 import { buildDataHealth, fuelTaxCheck, type DataHealth, type FuelTaxCheck, type HealthDriver, type HealthLoad, type HealthTrailer, type HealthTruck, type PingPoint, type PingTrip } from "@/lib/data-health";
 import { returnDrift } from "@/lib/ifta-return";
 import { decimalCents, MONEY_READ_CAP, moneyIntegrity, type MoneyFuelLine, type MoneyIntegrity, type MoneyInvoice, type MoneyStatement } from "@/lib/money-integrity";
@@ -301,14 +303,15 @@ export async function getDataHealth(q: HealthQuery, now = new Date(), workspaceI
         where l.workspace_id = ${workspaceId} and l.deleted_at is null and l.status in ('completed', 'tonu') and coalesce(l.completed_at, l.updated_at) >= ${since}${scope}
         order by coalesce(l.completed_at, l.updated_at) desc limit ${MAX_HEALTH_LOADS + 1}`,
       prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null, ...here }, select: { id: true, name: true, mpg: true, homeBaseAddress: true, homeBaseLat: true, costProfile: { select: { vehicleId: true } } }, take: UNIT_CAP, orderBy: { name: "asc" } }),
-      prisma.driver.findMany({ where: { workspaceId, active: true, ...here }, select: { id: true, name: true, cdlExpiry: true, medicalCardExpiry: true, phone: true }, take: UNIT_CAP, orderBy: { name: "asc" } }),
+      prisma.driver.findMany({ where: { workspaceId, active: true, ...here }, select: { id: true, name: true, licenseNeed: true, cdlExpiry: true, medicalCardExpiry: true, phone: true }, take: UNIT_CAP, orderBy: { name: "asc" } }),
       prisma.trailer.findMany({ where: { workspaceId, archivedAt: null, ...here }, select: { id: true, number: true, registrationExpiry: true, inspectionExpiry: true }, take: UNIT_CAP, orderBy: { number: "asc" } }),
       prisma.fuelTransaction.count({ where: { workspaceId, status: "settled" } })
     ]);
     const truncated = raw.length > MAX_HEALTH_LOADS;
     const loads = raw.slice(0, MAX_HEALTH_LOADS).map(toLoad);
     const unitTrucks: HealthTruck[] = trucks.map((t) => ({ id: t.id, name: t.name ?? "Truck", hasProfile: t.costProfile != null, hasBase: !!t.homeBaseAddress?.trim() || t.homeBaseLat != null, hasMpg: t.mpg != null }));
-    const unitDrivers: HealthDriver[] = drivers.map((d) => ({ id: d.id, name: d.name, hasCdlDate: d.cdlExpiry != null, hasMedicalDate: d.medicalCardExpiry != null, hasPhone: !!d.phone?.trim() }));
+    const fleetNeed = await fleetLicenseNeed(workspaceId);
+    const unitDrivers: HealthDriver[] = drivers.map((d) => ({ id: d.id, name: d.name, hasCdlDate: d.cdlExpiry != null, hasMedicalDate: d.medicalCardExpiry != null, hasPhone: !!d.phone?.trim(), licenseNeed: licenseNeedOf(d.licenseNeed, fleetNeed) }));
     const unitTrailers: HealthTrailer[] = trailers.map((t) => ({ id: t.id, number: t.number, hasRegistration: t.registrationExpiry != null, hasInspection: t.inspectionExpiry != null }));
     const [trips, fuelTax, money] = await Promise.all([pingTrips(workspaceId, loads, now.getTime()), fuelTaxRead(workspaceId, since, terminals, tz, now), moneyRead(workspaceId, since)]);
     const health = buildDataHealth({ loads, trucks: unitTrucks, drivers: unitDrivers, trailers: unitTrailers, hasCardData: cardRows > 0, trips });

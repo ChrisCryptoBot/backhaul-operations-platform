@@ -1,5 +1,6 @@
 "use client";
 
+import { telHref } from "@/lib/contact";
 import { useRouter } from "next/navigation";
 import React from "react";
 import { chasedAction } from "@/app/(desk)/actions";
@@ -48,7 +49,7 @@ export function ChaseActions({
         </a>
       ) : null}
       {phone ? (
-        <a className="tl-btn sm" aria-label={what ? `Call the customer about ${what}` : undefined} href={`tel:${phone.replace(/[^\d+]/g, "")}`} onClick={() => note("phone")}>
+        <a className="tl-btn sm" aria-label={what ? `Call the customer about ${what}` : undefined} href={telHref(phone)} onClick={() => note("phone")}>
           Call
         </a>
       ) : null}

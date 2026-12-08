@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { describePay } from "@/lib/audit-diff";
 import { blockerAtSend, driverBlocker } from "@/lib/clearance";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { dateTime, usd } from "@/lib/desk-format";
 import { activeWindow, loadWindow, windowsOverlap, type StopWindow, type Window } from "@/lib/schedule";
 import { PAY_KIND_KEYS, PERCENT_MAX, rateConTotal } from "@/lib/pay";
@@ -223,7 +224,7 @@ export async function assignDriver(
   if (!driver || !driver.active) throw new DispatchError("driver_not_found", "That driver is not available.");
   if (!inScope(allowed, driver.terminal)) throw new DispatchError("driver_outside_limit", `${driver.name} is based outside the terminals you work. Ask an admin to change what you can see, or to assign them.`);
   // Good for the whole trip, not just today: a card that lapses before the last delivery window closes blocks (src/lib/clearance.ts).
-  const blocker = driverBlocker(driver, now, loadWindow(load.stops)?.end ?? load.scheduledDate ?? null);
+  const blocker = driverBlocker(withLicenseNeed(driver, await fleetLicenseNeed(workspaceId)), now, loadWindow(load.stops)?.end ?? load.scheduledDate ?? null);
   if (blocker) throw new DispatchError("driver_not_cleared", `${driver.name}: ${blocker}.`);
 
   // The truck goes with the driver: a load with no truck takes the truck this driver usually drives (inside the person's limit), so its cost floor, its verdict and the truck checks are
@@ -538,7 +539,7 @@ export async function dispatchLoad(loadId: string, now = new Date(), opts: { sen
   if (a.status !== "draft") throw new DispatchError("already_sent", "This load was already sent to the driver.");
   // Checked again at send, not only at assign (DQ review M5; Chris 2026-12-05): a card that lapsed or was corrected, a vet that failed, times that moved, a driver made inactive, a truck archived
   // or a driver moved out of the sender's terminals since the load was assigned. Hours are not asked again here: their reason was taken at assign.
-  const sendBlocker = blockerAtSend(a.driver, a.load, scope, now);
+  const sendBlocker = blockerAtSend(withLicenseNeed(a.driver, await fleetLicenseNeed(workspaceId)), a.load, scope, now);
   if (sendBlocker) throw new DispatchError(sendBlocker.code, sendBlocker.message);
   const updated = await prisma.$transaction(async (tx) => {
     // The load itself is still on the desk and still sendable, checked again inside this transaction: a delete that lands between the read above and here is either waited for

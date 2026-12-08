@@ -4,7 +4,9 @@ import React from "react";
 import { PayItemsForm } from "@/components/desk/pay-items-form";
 import { COVER_KINDS, coversText, coversWords, parseCovers } from "@/lib/pay-items";
 import { payItemRates } from "@/server/tl/pay-items";
-import { saveInvoiceSettingsAction, savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
+import { saveInvoiceSettingsAction, saveLicenseNeedAction, savePaySettingsAction, saveTimezoneAction, setAppearanceAction } from "../actions";
+import { LICENSE_NEED_LABEL, LICENSE_NEEDS } from "@/lib/clearance";
+import { fleetLicenseNeed } from "@/server/tl/license-need";
 import { getInvoiceSettings } from "@/server/tl/invoice-settings";
 import { PAY_ARRANGEMENTS, PAY_ARRANGEMENT_LABEL, PAY_MILES_BASES, PAY_MILES_BASIS_LABEL } from "@/lib/pay-arrangement";
 import { workspacePaySettings } from "@/server/tl/dispatch";
@@ -89,6 +91,7 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const zone = await workspaceTimezone(currentWorkspaceId());
   const paySettings = await workspacePaySettings(currentWorkspaceId());
   const invoiceSettings = await getInvoiceSettings(currentWorkspaceId());
+  const fleetNeed = await fleetLicenseNeed(currentWorkspaceId());
   const covers = parseCovers(paySettings.percentCovers);
   const [keyStatus, hooks, factoringTerms] = await Promise.all([allCredentialStatus(), webhookPaths(), getFactoringTerms()]);
   const host = headers().get("x-forwarded-host") ?? headers().get("host") ?? "";
@@ -410,6 +413,21 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
             ))}
           </form>
           <span className="tl-sub">{paySettings.podHold ? "A contractor's load delivered with no proof of delivery stays off their statement until one is added or someone overrides it." : "A load delivered with no proof of delivery is paid, with a caution on the statement."}</span>
+        </div>
+      </Card>
+      <Card title="Driver papers" className="tl-card">
+        <div className="st-row">
+          <span className="th-label" id="st-license-need">Papers needed</span>
+          <form action={saveLicenseNeedAction} className="t-seg" role="group" aria-labelledby="st-license-need">
+            {LICENSE_NEEDS.map((n) => (
+              <button key={n} type="submit" name="defaultLicenseNeed" value={n} aria-pressed={fleetNeed === n}>
+                {n === "cdl" ? "CDL and medical card" : n === "medical" ? "Medical card only" : "Neither"}
+              </button>
+            ))}
+          </form>
+          <span className="tl-sub">
+            A driver needs {LICENSE_NEED_LABEL[fleetNeed].toLowerCase()} on file to take a load, unless their own setting on Drivers says otherwise. A typed date that has lapsed always blocks.
+          </span>
         </div>
       </Card>
       <Card title="Invoicing" className="tl-card">

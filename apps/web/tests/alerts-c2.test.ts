@@ -6,7 +6,7 @@ const H = 3_600_000;
 const D = 86_400_000;
 const at = (ms: number) => new Date(NOW.getTime() + ms);
 
-const driver = { id: "d1", name: "Alex Rivera", cdlExpiry: at(200 * D), medicalCardExpiry: at(200 * D) };
+const driver = { id: "d1", name: "Alex Rivera", licenseNeed: "cdl" as const, cdlExpiry: at(200 * D), medicalCardExpiry: at(200 * D) };
 
 function load(over: Partial<AlertLoad> = {}): AlertLoad {
   return {

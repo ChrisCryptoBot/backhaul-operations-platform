@@ -173,6 +173,19 @@ export const scopeWords = (t: Terminals): string | null => {
   return l == null ? null : l.length === 1 ? `${l[0]} terminal` : l.length === 0 ? "no terminals" : `${l.length} terminals`;
 };
 
+/**
+ * Drivers plan 3.1: where a person with a terminal limit may put a driver: one of their terminals, never blank (a driver with no terminal is outside every limit, so they would lose
+ * them). Null when the choice is fine, including everything for someone with no limit. The words are the refusal, shown at the field.
+ */
+export function terminalChoiceError(t: Terminals, name: string | null | undefined): string | null {
+  const l = termList(t);
+  if (l == null) return null;
+  if (l.length === 0) return "You work no terminals yet. An admin sets yours in Settings, Team.";
+  const n = (name ?? "").trim();
+  if (!n) return `Pick one of your terminals: ${l.join(", ")}.`;
+  return l.some((x) => x.toLowerCase() === n.toLowerCase()) ? null : `${n} is outside the terminals you work (${l.join(", ")}).`;
+}
+
 /** Whether a unit based at `name` is inside the scope: everything is, a list is when it holds the name (ignoring case). A unit with no terminal is in no listed terminal. */
 export const inScope = (t: Terminals, name: string | null | undefined): boolean => {
   const l = termList(t);

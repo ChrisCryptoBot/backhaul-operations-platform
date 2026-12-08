@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { saveTruckHomeCoordinates } from "@/server/geo/persist";
 import { percentText } from "@/lib/pay";
 import { prisma } from "@/lib/db";
 import { addressText, taxClassificationLabel, tinStatusLabel, tinTypeLabel } from "@/lib/form1099";
-import { PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validateDriver, validateDriverTax, validateProfile, validateTruck, ymdOf, type DriverTaxValues, type DriverValues,type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type TruckValues } from "@/lib/fleet-forms";
+import { dayText, PAY_KINDS, PROFILE_FIELDS, profileFieldApplies, profileFloors, validateDriver, validateDriverTax, validateProfile, validateTruck, ymdOf, type DriverTaxValues, type DriverValues,type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type TruckValues } from "@/lib/fleet-forms";
 import { COST_ARCHETYPES, normalizeArchetype, normalizeFscCutAnswer } from "@/truelane/lib/domain/costArchetype";
 import { categoriesCarrySplit, resolveWizardInsurance } from "@/truelane/lib/insuranceFields";
 import type { AuditSnapshot } from "@/lib/audit-diff";
@@ -21,7 +22,8 @@ import { resolvedWorkerType } from "./worker-type";
 import { workspaceTimezone } from "./zone";
 import { checkLeaseEnd, ESCROW_RETURN_DAYS, escrowDueBy } from "@/lib/lease-end";
 import { toCentralLocal } from "@/lib/zoned";
-import { terminalFilter, type Terminals } from "@/lib/scope";
+import { isLicenseNeed, LICENSE_NEED_LABEL } from "@/lib/clearance";
+import { inScope, terminalChoiceError, terminalFilter, type Terminals } from "@/lib/scope";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so it cannot be changed by id alone. */
 const driverInScope = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
@@ -35,7 +37,7 @@ const driverInScope = (al: Terminals): Prisma.DriverWhereInput => (al == null ? 
 export type FieldErrors<K extends string> = Partial<Record<K, string>>;
 export type SaveResult<K extends string> = { ok: true; id: string; changed: boolean } | { ok: false; errors?: FieldErrors<K>; error?: string };
 /** `code` "lease_end": the act needs the day the driver's lease ended, which the form then asks for (settlements plan 3.3). */
-export type ActResult = { ok: true } | { ok: false; error: string; code?: "lease_end" };
+export type ActResult = { ok: true } | { ok: false; error: string; code?: "lease_end" | "reason" };
 
 const OPEN_LOAD = ["draft", "accepted", "in_progress"];
 const OPEN_ASSIGNMENT = ["draft", "dispatched", "accepted", "in_progress"];
@@ -54,8 +56,35 @@ function payText(kind: string, rate: string): string | null {
 }
 
 function driverSnapshot(v: DriverValues, truckName: string | null): AuditSnapshot {
-  return { Name: v.name, Phone: v.phone || null, Email: v.email || null, "CDL class": v.cdlClass || null, "CDL good through": v.cdlExpiry || null, "Medical card good through": v.medicalCardExpiry || null, Truck: truckName, "Pay arrangement": v.payArrangement || null, "Usual pay": payText(v.payKind, v.payRate), Terminal: v.terminal || null, "Carrier MC": v.carrierMc || null, "Carrier DOT": v.carrierDot || null, "Phone account": v.phoneUserId || null };
+  return { Name: v.name, Phone: v.phone || null, Email: v.email || null, "CDL class": v.cdlClass || null, "CDL good through": v.cdlExpiry || null, "Medical card good through": v.medicalCardExpiry || null, Truck: truckName, "Pay arrangement": v.payArrangement || null, "Usual pay": payText(v.payKind, v.payRate), Terminal: v.terminal || null, "Carrier MC": v.carrierMc || null, "Carrier DOT": v.carrierDot || null, "Papers needed": isLicenseNeed(v.licenseNeed) ? LICENSE_NEED_LABEL[v.licenseNeed] : "Fleet default", Hired: v.hiredOn || null, "MVR reviewed": v.mvrReviewedOn || null, "Clearinghouse queried": v.clearinghouseQueriedOn || null };
 }
+
+/** The driver form's own fields as they are on file, as the form opens with them. */
+function driverValuesOf(d: Prisma.DriverGetPayload<object>): DriverValues {
+  return { name: d.name, phone: d.phone ?? "", email: d.email ?? "", cdlClass: d.cdlClass ?? "", cdlExpiry: ymdOf(d.cdlExpiry), medicalCardExpiry: ymdOf(d.medicalCardExpiry), assignedVehicleId: d.assignedVehicleId ?? "", payArrangement: d.payArrangement ?? "", payKind: d.defaultPayKind ?? "", payRate: d.defaultPayRate == null ? "" : String(num(d.defaultPayRate)), terminal: d.terminal ?? "", carrierMc: d.carrierMcNumber ?? "", carrierDot: d.carrierDotNumber ?? "", licenseNeed: d.licenseNeed ?? "", hiredOn: dayText(d.hiredOn), mvrReviewedOn: dayText(d.mvrReviewedOn), clearinghouseQueriedOn: dayText(d.clearinghouseQueriedOn) };
+}
+
+const fingerprintOf = (v: Record<string, string>) => createHash("sha256").update(JSON.stringify(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))).digest("hex").slice(0, 24);
+
+/**
+ * Drivers plan 4.1: what the driver form opened with, over that form's own fields only (`withPay` false: the form of someone who may not see driver pay has none). The page sends it with
+ * the form and the save compares it with the row it has locked: an ELD, payroll or vetting write touches none of these fields, so it never makes a false conflict.
+ */
+export function driverFormFingerprint(d: Prisma.DriverGetPayload<object>, withPay: boolean): string {
+  const v: Record<string, string> = { ...driverValuesOf(d) };
+  if (!withPay) {
+    delete v.payKind;
+    delete v.payRate;
+  }
+  return fingerprintOf(v);
+}
+
+/** The same for the payroll and tax form, over its own fields. */
+export function driverTaxFingerprint(d: Parameters<typeof driverTaxValuesOf>[0]): string {
+  return fingerprintOf({ ...driverTaxValuesOf(d) });
+}
+
+export const CHANGED_SINCE_OPENED = "This driver changed since you opened it. Your typing is kept: reopen to see the new values.";
 
 /**
  * `canPayout`: whether the person may also change how a driver is paid once money has gone to them (Payroll plan Phase 2, Q10): a dispatcher picks company or
@@ -63,57 +92,83 @@ function driverSnapshot(v: DriverValues, truckName: string | null): AuditSnapsho
  * terminal limit in tests. `keepPay`: the person may not see driver pay (settlements plan 2.3), so their form has no usual pay in it; the pay on file stays, whatever was sent.
  */
 export async function saveDriver(raw: Record<string, unknown>, id: string | null, now = new Date(), opts: { canPayout?: boolean; keepPay?: boolean; allowed?: Terminals } = {}): Promise<SaveResult<keyof DriverValues>> {
-  if (opts.keepPay && id != null) {
-    const on = await prisma.driver.findFirst({ where: { id, workspaceId: (await currentWorkspace()).id }, select: { defaultPayKind: true, defaultPayRate: true } });
-    raw = { ...raw, payKind: on?.defaultPayKind ?? "", payRate: on?.defaultPayRate == null ? "" : String(num(on.defaultPayRate)) };
-  }
+  // Drivers plan 4.1: the fingerprint of what the form opened with (kept in its draft); a form from before this was sent has none and is not checked.
+  const openedAs = typeof raw.fingerprint === "string" && raw.fingerprint ? raw.fingerprint : null;
+  // keepPay: the pay on file is read under the row lock below and never written from this form.
+  if (opts.keepPay && id != null) raw = { ...raw, payKind: "", payRate: "" };
   const check = validateDriver(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
   const ws = await currentWorkspace();
   const v = check.value;
-  v.terminal = (await canonicalTerminals(prisma, ws.id, [v.terminal])).get(cleanTerminalName(v.terminal).toLowerCase()) ?? "";
+  const al = await allowedFor(ws.id, opts.allowed);
+  // A driver outside the person's terminals reads as not there (Drivers plan 3.1).
+  const prev = id == null ? null : await prisma.driver.findFirst({ where: { id, workspaceId: ws.id, ...driverInScope(al) }, include: { assignedVehicle: true } });
+  if (id != null && !prev) return { ok: false, error: "That driver does not exist." };
+  // Drivers plan 3.2: the home terminal is one on the list, as the roster picks it, never a new name made here; a driver already at a terminal since retired may stay there.
+  const typed = cleanTerminalName(v.terminal);
+  if (typed) {
+    const listed = await prisma.terminal.findFirst({ where: { workspaceId: ws.id, archivedAt: null, name: { equals: typed, mode: "insensitive" } }, select: { name: true } });
+    if (listed) v.terminal = listed.name;
+    else if (prev?.terminal && prev.terminal.toLowerCase() === typed.toLowerCase()) v.terminal = prev.terminal;
+    else return { ok: false, errors: { terminal: "That terminal is not on the list. An admin adds terminals in Settings." } };
+  } else v.terminal = "";
+  // 3.1: someone limited to some terminals keeps the driver inside them.
+  const outside = terminalChoiceError(al, v.terminal);
+  if (outside) return { ok: false, errors: { terminal: outside } };
   const truck = v.assignedVehicleId ? await prisma.vehicle.findFirst({ where: { id: v.assignedVehicleId, workspaceId: ws.id, archivedAt: null } }) : null;
   if (v.assignedVehicleId && !truck) return { ok: false, errors: { assignedVehicleId: "That truck is not available." } };
-  const data = { name: v.name, phone: v.phone || null, email: v.email || null, cdlClass: v.cdlClass || null, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, assignedVehicleId: truck?.id ?? null, payArrangement: v.payArrangement || null, defaultPayKind: v.payKind || null, defaultPayRate: check.payRate, terminal: v.terminal || null, carrierMcNumber: v.carrierMc || null, carrierDotNumber: v.carrierDot || null, phoneUserId: v.phoneUserId || null };
+  // 3.1: a truck based outside their terminals is not theirs to hand out (one with no terminal is anyone's; the truck already on the driver may stay).
+  if (truck && truck.terminal && !inScope(al, truck.terminal) && truck.id !== prev?.assignedVehicleId) return { ok: false, errors: { assignedVehicleId: `${truck.name ?? "That truck"} is based at ${truck.terminal}, outside the terminals you work.` } };
+  const data = { name: v.name, phone: v.phone || null, email: v.email || null, cdlClass: v.cdlClass || null, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, assignedVehicleId: truck?.id ?? null, payArrangement: v.payArrangement || null, defaultPayKind: v.payKind || null, defaultPayRate: check.payRate, terminal: v.terminal || null, carrierMcNumber: v.carrierMc || null, carrierDotNumber: v.carrierDot || null, licenseNeed: v.licenseNeed || null, hiredOn: check.hiredOn, mvrReviewedOn: check.mvrReviewedOn, clearinghouseQueriedOn: check.clearinghouseQueriedOn };
+  // The driver's phone account is not on this form: it is set only by the phone link (server/bridge/links.ts), when the driver types the code the desk gave them.
   const after = driverSnapshot(v, truck?.name ?? null);
-  // One phone account is one driver on a desk: a second driver with the same id would get the first one's loads.
-  if (v.phoneUserId) {
-    const taken = await prisma.driver.findFirst({ where: { workspaceId: ws.id, phoneUserId: v.phoneUserId, ...(id ? { id: { not: id } } : {}) }, select: { name: true } });
-    if (taken) return { ok: false, errors: { phoneUserId: `That phone account is already ${taken.name}'s.` } };
-  }
 
   if (id == null) {
-    const created = await prisma.$transaction(async (tx) => {
-      // A plan holds twice as many drivers as trucks; the count is taken with the workspace locked so two adds at the edge cannot both pass.
-      await lockWorkspace(tx, ws.id);
-      const room = await roomFor("driver", 1, ws.id, tx);
-      if (!room.ok) return room;
-      const d = await tx.driver.create({ data: { workspaceId: ws.id, ...data, code: await allocateDriverCode(tx, ws.id, v.name) } });
-      await recordAudit({ entity: "fleet", action: "driver_added", summary: `${v.name} added as a driver`, before: null, after, at: now, workspaceId: ws.id }, tx);
-      return d;
-    });
-    if ("ok" in created) return { ok: false, error: created.message };
-    return { ok: true, id: created.id, changed: true };
+    try {
+      const created = await prisma.$transaction(async (tx) => {
+        // A plan holds twice as many drivers as trucks; the count is taken with the workspace locked so two adds at the edge cannot both pass.
+        await lockWorkspace(tx, ws.id);
+        const room = await roomFor("driver", 1, ws.id, tx);
+        if (!room.ok) return room;
+        const d = await tx.driver.create({ data: { workspaceId: ws.id, ...data, code: await allocateDriverCode(tx, ws.id, v.name) } });
+        await recordAudit({ entity: "fleet", entityId: d.id, action: "driver_added", summary: `${v.name} added as a driver`, before: null, after, at: now, workspaceId: ws.id }, tx);
+        return d;
+      });
+      if ("ok" in created) return { ok: false, error: created.message };
+      return { ok: true, id: created.id, changed: true };
+    } catch (e) {
+      // Drivers plan 4.2: another add took the same driver code at the same moment; nothing was written.
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, error: "Another driver was added at the same moment and took the same code. Save again." };
+      throw e;
+    }
   }
 
-  const prev = await prisma.driver.findFirst({ where: { id, workspaceId: ws.id, ...driverInScope(await allowedFor(ws.id, opts.allowed)) }, include: { assignedVehicle: true } });
-  if (!prev) return { ok: false, error: "That driver does not exist." };
-  // How a driver is paid decides W-2 or 1099. Once a statement has been finalized for them it is the billing office's to change (it moves payroll and the 1099
-  // from then on; statements already finalized keep the worker type frozen on them).
-  if ((prev.payArrangement ?? "") !== v.payArrangement && !opts.canPayout && (await prisma.settlement.count({ where: { workspaceId: ws.id, driverId: id, status: { in: ["final", "void"] } } })) > 0) {
-    return { ok: false, errors: { payArrangement: `${prev.name} has been paid on a statement, so how they are paid is the billing office's to change (Accounting or Admin).` } };
-  }
-  const before = driverSnapshot(
-    { name: prev.name, phone: prev.phone ?? "", email: prev.email ?? "", cdlClass: prev.cdlClass ?? "", cdlExpiry: ymdOf(prev.cdlExpiry), medicalCardExpiry: ymdOf(prev.medicalCardExpiry), assignedVehicleId: prev.assignedVehicleId ?? "", payArrangement: prev.payArrangement ?? "", payKind: prev.defaultPayKind ?? "", payRate: prev.defaultPayRate == null ? "" : String(num(prev.defaultPayRate)), terminal: prev.terminal ?? "", carrierMc: prev.carrierMcNumber ?? "", carrierDot: prev.carrierDotNumber ?? "", phoneUserId: prev.phoneUserId ?? "" },
-    prev.assignedVehicle?.name ?? null
-  );
-  const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
-  if (moved.length === 0) return { ok: true, id, changed: false };
-  await prisma.$transaction(async (tx) => {
-    await tx.driver.update({ where: { id }, data });
-    await recordAudit({ entity: "fleet", action: "driver_changed", summary: `${v.name}: changed ${moved.join(", ").toLowerCase()}`, before, after, at: now, workspaceId: ws.id }, tx);
+  // Drivers plan 4.1: the row is locked, then everything this save decides on is read from it: the fingerprint, the pay on file, the paid statements. Two saves from one opening cannot
+  // both pass, and nothing changes between a check and the write.
+  const out = await prisma.$transaction(async (tx): Promise<SaveResult<keyof DriverValues>> => {
+    await tx.$queryRaw`select id from drivers where id = ${id} and workspace_id = ${ws.id} for update`;
+    const cur = await tx.driver.findFirst({ where: { id, workspaceId: ws.id, ...driverInScope(al) }, include: { assignedVehicle: true } });
+    if (!cur) return { ok: false, error: "That driver does not exist." };
+    if (openedAs && openedAs !== driverFormFingerprint(cur, !opts.keepPay)) return { ok: false, error: CHANGED_SINCE_OPENED };
+    if (opts.keepPay) {
+      v.payKind = cur.defaultPayKind ?? "";
+      v.payRate = cur.defaultPayRate == null ? "" : String(num(cur.defaultPayRate));
+    }
+    // How a driver is paid decides W-2 or 1099. Once a statement has been finalized for them it is the billing office's to change (it moves payroll and the 1099
+    // from then on; statements already finalized keep the worker type frozen on them).
+    if ((cur.payArrangement ?? "") !== v.payArrangement && !opts.canPayout && (await tx.settlement.count({ where: { workspaceId: ws.id, driverId: id, status: { in: ["final", "void"] } } })) > 0) {
+      return { ok: false, errors: { payArrangement: `${cur.name} has been paid on a statement, so how they are paid is the billing office's to change (Accounting or Admin).` } };
+    }
+    const before = driverSnapshot(driverValuesOf(cur), cur.assignedVehicle?.name ?? null);
+    const afterNow = driverSnapshot(v, truck?.name ?? null);
+    const moved = Object.keys(afterNow).filter((k) => (before[k] ?? null) !== (afterNow[k] ?? null));
+    if (moved.length === 0) return { ok: true, id, changed: false };
+    const { defaultPayKind, defaultPayRate, ...rest } = data;
+    await tx.driver.update({ where: { id }, data: opts.keepPay ? rest : { ...rest, defaultPayKind, defaultPayRate } });
+    await recordAudit({ entity: "fleet", entityId: id, action: "driver_changed", summary: `${v.name}: changed ${moved.join(", ").toLowerCase()}`, before, after: afterNow, at: now, workspaceId: ws.id }, tx);
+    return { ok: true, id, changed: true };
   });
-  return { ok: true, id, changed: true };
+  return out;
 }
 
 /** The tax profile in the audit log: the last four digits at most, never more (there is nothing more on the desk to write). */
@@ -134,68 +189,85 @@ export async function saveDriverTax(raw: Record<string, unknown>, id: string, no
   const check = validateDriverTax(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
   const v = check.value;
-  const prev = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) } });
-  if (!prev) return { ok: false, error: "That driver does not exist." };
-  if ((prev.payrollEmployeeId ?? "") !== v.payrollEmployeeId) {
-    // One payroll id is one worker: a second driver under it would have both statements paid to one person.
-    if (v.payrollEmployeeId) {
-      const taken = await prisma.driver.findFirst({ where: { workspaceId, payrollEmployeeId: v.payrollEmployeeId, id: { not: id } }, select: { name: true } });
-      if (taken) return { ok: false, errors: { payrollEmployeeId: `That payroll id is already ${taken.name}'s.` } };
-    }
-    // A statement that is with payroll (or was sent without an answer yet) was sent under the old id: changing it now would confuse what was paid to whom.
-    const inFlight = await prisma.settlement.findFirst({ where: { workspaceId, driverId: id, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { number: true } });
-    if (inFlight) return { ok: false, errors: { payrollEmployeeId: `${inFlight.number} is with payroll under the current id. Change it once payroll has paid or refused it.` } };
-  }
-  const before = driverTaxSnapshot(driverTaxValuesOf(prev));
-  const after = driverTaxSnapshot(v);
-  const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
-  if (moved.length === 0) return { ok: true, id, changed: false };
+  const openedAs = typeof raw.fingerprint === "string" && raw.fingerprint ? raw.fingerprint : null;
+  const al = await allowedFor(workspaceId, allowed);
   const data = { payrollEmployeeId: v.payrollEmployeeId || null, taxClassification: v.taxClassification || null, legalName: v.legalName || null, tinType: v.tinType || null, tinLast4: v.tinLast4 || null, tinStatus: v.tinStatus, taxAddressLine1: v.taxAddressLine1 || null, taxAddressLine2: v.taxAddressLine2 || null, taxCity: v.taxCity || null, taxState: v.taxState || null, taxZip: v.taxZip || null };
   try {
-    await prisma.$transaction(async (tx) => {
+    // Drivers plan 4.1: the row locked, the fingerprint and the payroll checks read under the lock.
+    return await prisma.$transaction(async (tx): Promise<SaveResult<keyof DriverTaxValues>> => {
+      await tx.$queryRaw`select id from drivers where id = ${id} and workspace_id = ${workspaceId} for update`;
+      const prev = await tx.driver.findFirst({ where: { id, workspaceId, ...driverInScope(al) } });
+      if (!prev) return { ok: false, error: "That driver does not exist." };
+      if (openedAs && openedAs !== driverTaxFingerprint(prev)) return { ok: false, error: CHANGED_SINCE_OPENED };
+      if ((prev.payrollEmployeeId ?? "") !== v.payrollEmployeeId) {
+        // One payroll id is one worker: a second driver under it would have both statements paid to one person.
+        if (v.payrollEmployeeId) {
+          const taken = await tx.driver.findFirst({ where: { workspaceId, payrollEmployeeId: v.payrollEmployeeId, id: { not: id } }, select: { name: true } });
+          if (taken) return { ok: false, errors: { payrollEmployeeId: `That payroll id is already ${taken.name}'s.` } };
+        }
+        // A statement that is with payroll (or was sent without an answer yet) was sent under the old id: changing it now would confuse what was paid to whom.
+        const inFlight = await tx.settlement.findFirst({ where: { workspaceId, driverId: id, status: "final", paidAt: null, payrollSentAt: { not: null } }, select: { number: true } });
+        if (inFlight) return { ok: false, errors: { payrollEmployeeId: `${inFlight.number} is with payroll under the current id. Change it once payroll has paid or refused it.` } };
+      }
+      const before = driverTaxSnapshot(driverTaxValuesOf(prev));
+      const after = driverTaxSnapshot(v);
+      const moved = Object.keys(after).filter((k) => (before[k] ?? null) !== (after[k] ?? null));
+      if (moved.length === 0) return { ok: true, id, changed: false };
       await tx.driver.update({ where: { id }, data });
-      await recordAudit({ entity: "fleet", action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k === "Payroll id" ? "payroll id" : k === "Tax classification" ? "tax classification" : k)).join(", ")} on the payroll and tax profile`, before, after, at: now, workspaceId }, tx);
+      await recordAudit({ entity: "fleet", entityId: id, action: "driver_tax_changed", summary: `${prev.name}: changed ${moved.map((k) => (k === "Legal name" ? "legal name" : k === "Payroll id" ? "payroll id" : k === "Tax classification" ? "tax classification" : k)).join(", ")} on the payroll and tax profile`, before, after, at: now, workspaceId }, tx);
+      return { ok: true, id, changed: true };
     });
   } catch (e) {
     // Two saves at once giving two drivers one id: the database's unique index refuses the second.
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { ok: false, errors: { payrollEmployeeId: "That payroll id was just given to another driver. Reload to see who." } };
     throw e;
   }
-  return { ok: true, id, changed: true };
 }
 
 /**
  * Take a driver out of service, or bring them back. A driver on an open load cannot be taken out until they are off it. One the fleet holds escrow for is taken out only with the day their lease
  * ended: the fund is due back within 45 days of it (49 CFR 376.12(k)(6)). Held to the person's terminals, as every other change to a driver is.
+ * Drivers plan Q5 (Chris: keep): a driver brought back while escrow from the old lease is still held keeps that lease's end day, so the "due back by" line stays until the fund is
+ * returned; with nothing held it is cleared.
  */
-export async function setDriverActive(id: string, active: boolean, now = new Date(), opts: { leaseEndedOn?: string | null; allowed?: Terminals; workspaceId?: string } = {}): Promise<ActResult> {
+export async function setDriverActive(id: string, active: boolean, now = new Date(), opts: { leaseEndedOn?: string | null; allowed?: Terminals; workspaceId?: string; reason?: string | null } = {}): Promise<ActResult> {
   const workspaceId = opts.workspaceId ?? currentWorkspaceId();
-  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, opts.allowed)) }, include: { assignments: { where: { status: { in: OPEN_ASSIGNMENT }, load: { deletedAt: null, status: { in: OPEN_LOAD } } }, include: { load: true } } } });
-  if (!d) return { ok: false, error: "That driver does not exist." };
-  if (d.active === active) return { ok: true };
-  if (!active && d.assignments.length > 0) {
-    const nums = d.assignments.map((a) => a.load.loadNumber ?? "a load");
-    return { ok: false, error: `${d.name} is on ${list(nums)}. Take them off ${d.assignments.length === 1 ? "it" : "those"} first.` };
-  }
-  let leaseEndedOn: string | null = null;
-  if (!active && ((await ledgerBalances(prisma, workspaceId, [id])).get(id)?.escrowHeldCents ?? 0) > 0) {
-    if (opts.leaseEndedOn == null) return { ok: false, code: "lease_end", error: `Escrow is held for ${d.name}. Enter the day their lease ended: it is due back within ${ESCROW_RETURN_DAYS} days of it.` };
-    const check = checkLeaseEnd(opts.leaseEndedOn, toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10));
-    if (!check.ok) return { ok: false, code: "lease_end", error: check.error };
-    leaseEndedOn = check.day;
-  }
-  const refused = await prisma.$transaction(async (tx) => {
+  const al = await allowedFor(workspaceId, opts.allowed);
+  // Drivers plan 4.3 (Chris: required): why they are taken out of service, written on the audit row.
+  const reason = (opts.reason ?? "").trim().slice(0, 500);
+  const today = toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10);
+  // Drivers plan 4.1: the row locked, then the open loads and the escrow read under the lock, so a load assigned between the check and the change cannot slip through.
+  return prisma.$transaction(async (tx): Promise<ActResult> => {
+    await tx.$queryRaw`select id from drivers where id = ${id} and workspace_id = ${workspaceId} for update`;
+    const d = await tx.driver.findFirst({ where: { id, workspaceId, ...driverInScope(al) }, include: { assignments: { where: { status: { in: OPEN_ASSIGNMENT }, load: { deletedAt: null, status: { in: OPEN_LOAD } } }, include: { load: true } } } });
+    if (!d) return { ok: false, error: "That driver does not exist." };
+    if (d.active === active) return { ok: true };
+    if (!active && d.assignments.length > 0) {
+      const nums = d.assignments.map((a) => a.load.loadNumber ?? "a load");
+      return { ok: false, error: `${d.name} is on ${list(nums)}. Take them off ${d.assignments.length === 1 ? "it" : "those"} first.` };
+    }
+    if (!active && reason.length < 3) return { ok: false, code: "reason", error: `Say why ${d.name} is taken out of service.` };
+    let leaseEndedOn: string | null = null;
+    const escrowHeld = ((await ledgerBalances(tx, workspaceId, [id])).get(id)?.escrowHeldCents ?? 0) > 0;
+    // Brought back with the old lease's escrow still held: its end day stays (Q5).
+    const keptLeaseEnd = active && escrowHeld && d.leaseEndedOn ? d.leaseEndedOn.toISOString().slice(0, 10) : null;
+    if (!active && escrowHeld) {
+      if (opts.leaseEndedOn == null) return { ok: false, code: "lease_end", error: `Escrow is held for ${d.name}. Enter the day their lease ended: it is due back within ${ESCROW_RETURN_DAYS} days of it.` };
+      const check = checkLeaseEnd(opts.leaseEndedOn, today);
+      if (!check.ok) return { ok: false, code: "lease_end", error: check.error };
+      leaseEndedOn = check.day;
+    }
     // Bringing a driver back is adding one to the plan's count.
     if (active) {
       await lockWorkspace(tx, d.workspaceId);
       const room = await roomFor("driver", 1, d.workspaceId, tx);
-      if (!room.ok) return room.message;
+      if (!room.ok) return { ok: false, error: room.message };
     }
-    await tx.driver.update({ where: { id }, data: { active, deactivatedAt: active ? null : now, leaseEndedOn: leaseEndedOn ? new Date(`${leaseEndedOn}T00:00:00Z`) : null } });
-    await recordAudit({ entity: "fleet", action: active ? "driver_reactivated" : "driver_deactivated", summary: `${d.name} ${active ? "brought back" : "taken out of service"}${leaseEndedOn ? `, lease ended ${leaseEndedOn}: escrow due back by ${escrowDueBy(leaseEndedOn)}` : ""}`, before: { Status: d.active ? "Active" : "Deactivated" }, after: { Status: active ? "Active" : "Deactivated", ...(leaseEndedOn ? { "Lease ended": leaseEndedOn, "Escrow due back by": escrowDueBy(leaseEndedOn) } : {}) }, at: now, workspaceId }, tx);
-    return null;
+    await tx.driver.update({ where: { id }, data: { active, deactivatedAt: active ? null : now, ...(keptLeaseEnd ? {} : { leaseEndedOn: leaseEndedOn ? new Date(`${leaseEndedOn}T00:00:00Z`) : null }) } });
+    const kept = keptLeaseEnd ? `; escrow from the lease that ended ${keptLeaseEnd} is still due back by ${escrowDueBy(keptLeaseEnd)}` : "";
+    await recordAudit({ entity: "fleet", entityId: id, action: active ? "driver_reactivated" : "driver_deactivated", summary: `${d.name} ${active ? "brought back" : "taken out of service"}${leaseEndedOn ? `, lease ended ${leaseEndedOn}: escrow due back by ${escrowDueBy(leaseEndedOn)}` : ""}${kept}`, ...(!active ? { reason } : {}), before: { Status: d.active ? "Active" : "Deactivated" }, after: { Status: active ? "Active" : "Deactivated", ...(leaseEndedOn ? { "Lease ended": leaseEndedOn, "Escrow due back by": escrowDueBy(leaseEndedOn) } : {}) }, at: now, workspaceId }, tx);
+    return { ok: true };
   });
-  return refused ? { ok: false, error: refused } : { ok: true };
 }
 
 /**
@@ -209,7 +281,7 @@ export async function setFreightFigures(id: string, on: boolean, now = new Date(
   if (d.freightFigures === on) return { ok: true };
   await prisma.$transaction(async (tx) => {
     await tx.driver.update({ where: { id }, data: { freightFigures: on } });
-    await recordAudit({ entity: "fleet", action: "freight_figures_set", summary: `${d.name}: rated freight bill figures ${on ? "put on" : "taken off"} their statements`, before: { "Freight bill figures": d.freightFigures ? "On" : "Off" }, after: { "Freight bill figures": on ? "On" : "Off" }, at: now, workspaceId }, tx);
+    await recordAudit({ entity: "fleet", entityId: id, action: "freight_figures_set", summary: `${d.name}: rated freight bill figures ${on ? "put on" : "taken off"} their statements`, before: { "Freight bill figures": d.freightFigures ? "On" : "Off" }, after: { "Freight bill figures": on ? "On" : "Off" }, at: now, workspaceId }, tx);
   });
   return { ok: true };
 }
@@ -223,28 +295,33 @@ export async function setPercentCovers(id: string, covers: string | null, now = 
   const said = (v: string | null) => (v == null ? "The fleet's setting" : coversWords(parseCovers(v)));
   await prisma.$transaction(async (tx) => {
     await tx.driver.update({ where: { id }, data: { percentCovers: next } });
-    await recordAudit({ entity: "fleet", action: "percent_covers_set", summary: `${d.name}: their percent covers ${next == null ? "what the fleet's setting says" : said(next)}`, before: { "Percent covers": said(d.percentCovers) }, after: { "Percent covers": said(next) }, at: now, workspaceId }, tx);
+    await recordAudit({ entity: "fleet", entityId: id, action: "percent_covers_set", summary: `${d.name}: their percent covers ${next == null ? "what the fleet's setting says" : said(next)}`, before: { "Percent covers": said(d.percentCovers) }, after: { "Percent covers": said(next) }, at: now, workspaceId }, tx);
   });
   return { ok: true };
 }
 
-/** Enter or correct the day a driver's lease ended (the billing office's): only for a driver out of service. Audited; the date escrow is due back moves with it. */
+/**
+ * Enter or correct the day a driver's lease ended (the billing office's): for a driver out of service, or one brought back while escrow from the old lease is still held (Drivers plan Q5).
+ * Audited; the date escrow is due back moves with it. Decided under the driver's row lock, so a reactivation or a return of the escrow cannot cross it.
+ */
 export async function setLeaseEnd(id: string, typed: string, now = new Date(), workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<ActResult> {
-  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) }, select: { name: true, active: true, leaseEndedOn: true } });
+  const d = await prisma.driver.findFirst({ where: { id, workspaceId, ...driverInScope(await allowedFor(workspaceId, allowed)) }, select: { name: true } });
   if (!d) return { ok: false, error: "That driver does not exist." };
-  if (d.active) return { ok: false, error: `${d.name} is in service. Take them out of service first.` };
   const check = checkLeaseEnd(typed, toCentralLocal(now.getTime(), await workspaceTimezone(workspaceId)).slice(0, 10));
   if (!check.ok) return { ok: false, error: check.error };
-  // A calendar date, read as it is stored: no clock moves it.
-  const was = d.leaseEndedOn ? d.leaseEndedOn.toISOString().slice(0, 10) : null;
-  if (was === check.day) return { ok: true };
-  const done = await prisma.$transaction(async (tx) => {
-    const out = await tx.driver.updateMany({ where: { id, workspaceId, active: false }, data: { leaseEndedOn: new Date(`${check.day}T00:00:00Z`) } });
-    if (out.count !== 1) return false;
-    await recordAudit({ entity: "fleet", action: "lease_end_set", summary: `${d.name}: lease ended ${check.day}${was ? ` (was ${was})` : ""}, escrow due back by ${escrowDueBy(check.day)}`, before: { "Lease ended": was }, after: { "Lease ended": check.day, "Escrow due back by": escrowDueBy(check.day) }, at: now, workspaceId }, tx);
-    return true;
+  return prisma.$transaction(async (tx): Promise<ActResult> => {
+    await tx.$queryRaw`select id from drivers where id = ${id} and workspace_id = ${workspaceId} for update`;
+    const locked = await tx.driver.findFirst({ where: { id, workspaceId }, select: { active: true, leaseEndedOn: true } });
+    if (!locked) return { ok: false, error: "That driver does not exist." };
+    // In service: only a driver brought back with an old lease's end on file and its escrow still held (Q5); a driver on their current lease has no end to date.
+    if (locked.active && (!locked.leaseEndedOn || ((await ledgerBalances(tx, workspaceId, [id])).get(id)?.escrowHeldCents ?? 0) <= 0)) return { ok: false, error: `${d.name} is in service on their lease. Take them out of service first.` };
+    // A calendar date, read as it is stored: no clock moves it.
+    const was = locked.leaseEndedOn ? locked.leaseEndedOn.toISOString().slice(0, 10) : null;
+    if (was === check.day) return { ok: true };
+    await tx.driver.update({ where: { id }, data: { leaseEndedOn: new Date(`${check.day}T00:00:00Z`) } });
+    await recordAudit({ entity: "fleet", entityId: id, action: "lease_end_set", summary: `${d.name}: lease ended ${check.day}${was ? ` (was ${was})` : ""}, escrow due back by ${escrowDueBy(check.day)}`, before: { "Lease ended": was }, after: { "Lease ended": check.day, "Escrow due back by": escrowDueBy(check.day) }, at: now, workspaceId }, tx);
+    return { ok: true };
   });
-  return done ? { ok: true } : { ok: false, error: `${d.name} was just brought back into service.` };
 }
 
 // ── Trucks ─────────────────────────────────────────────────────────────────────────────────────

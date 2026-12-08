@@ -82,20 +82,27 @@ export type LinkDecision =
   /** `replaced`: the phone claimed a newer code from this fleet, which takes the link over (the pull links it next). */
   | { kind: "unlink"; driverId: string; phoneUserId: string; endedBy: "desk" | "driver" | "replaced" }
   | { kind: "flag"; driverId: string; why: string }
+  /** Drivers plan 1.2 (Q1): a live claim for a driver taken out of service is ended on the bridge, never linked (`held`: the driver still holds that phone on the desk). */
+  | { kind: "end"; driverId: string; phoneUserId: string; held: boolean }
   | { kind: "ignore" };
 
 const PHONE_ID = /^[A-Za-z0-9_.:@-]{1,200}$/;
+
+/** A phone account id the bridge can be asked about (the same characters the transport allows in a query). */
+export const isPhoneId = (v: string | null | undefined): v is string => typeof v === "string" && PHONE_ID.test(v);
 
 /**
  * One link row against the desk: a claimed, live row links the driver to that phone account; a claimed row that was ended clears it (only if it is still that account); a phone account another
  * driver in the fleet already holds is flagged, never moved. Unclaimed rows and rows for drivers the desk does not have are ignored.
  */
-export function decideLink(row: LinkRow, drivers: ReadonlyMap<string, { phoneUserId: string | null }>, holderOf: (phoneUserId: string) => string | null): LinkDecision {
+export function decideLink(row: LinkRow, drivers: ReadonlyMap<string, { phoneUserId: string | null; active?: boolean }>, holderOf: (phoneUserId: string) => string | null): LinkDecision {
   const d = drivers.get(row.desk_driver_id);
   if (!d || !row.claimed_by || !PHONE_ID.test(row.claimed_by)) return { kind: "ignore" };
   if (row.revoked_at) {
     return d.phoneUserId === row.claimed_by ? { kind: "unlink", driverId: row.desk_driver_id, phoneUserId: row.claimed_by, endedBy: row.ended_by === "driver" ? "driver" : row.ended_by === "replaced" ? "replaced" : "desk" } : { kind: "ignore" };
   }
+  // Out of service: the phone is not held for a driver who no longer drives here (a code made before, claimed after; or the bridge was down when they were taken out).
+  if (d.active === false) return { kind: "end", driverId: row.desk_driver_id, phoneUserId: row.claimed_by, held: d.phoneUserId === row.claimed_by };
   if (d.phoneUserId === row.claimed_by) return { kind: "ignore" };
   const holder = holderOf(row.claimed_by);
   if (holder && holder !== row.desk_driver_id) return { kind: "flag", driverId: row.desk_driver_id, why: "That phone account is already linked to another driver in this fleet. End that link first." };

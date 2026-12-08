@@ -9,6 +9,8 @@ import { profileFuelPerMile } from "@/truelane/lib/fuelPriceForRates";
 import { ALL_VEHICLE_CATEGORIES, getCostProfileIndustryHydrationStrings, getVehicleCategoryPreset, type VehicleCategory } from "@/truelane/constants/vehicleData";
 import { centralInstant, centralParts } from "./zoned";
 import { TERMINAL_MAX_LENGTH } from "./terminal";
+import { isLicenseNeed } from "./clearance";
+import { readDecimal } from "./numbers";
 import { isTaxClassification, POSTAL_STATES, TIN_STATUSES, TIN_TYPES } from "./form1099";
 
 /**
@@ -40,9 +42,26 @@ export type DriverValues = {
   /** The carrier authority the driver (or their company) runs under: digits, for the insurance check. Blank when they drive under yours. */
   carrierMc: string;
   carrierDot: string;
-  /** The driver's own phone account (the id their TrueLane app signs in with). Blank: you record their answers on the desk. */
-  phoneUserId: string;
+  /** Which papers they must have on file to take a load (Drivers plan 2.1): "cdl", "medical", "none", or blank for the fleet's default. */
+  licenseNeed: string;
+  /** Driver qualification dates (Drivers plan 2.3), "2026-03-01" or blank: hired, last MVR review, last Clearinghouse query. */
+  hiredOn: string;
+  mvrReviewedOn: string;
+  clearinghouseQueriedOn: string;
 };
+
+/** A calendar day ("2026-03-01") as it is kept in a date column (midnight UTC), or null when it is not a real day from 1990 to 2100. */
+export function calendarDay(ymd: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return null;
+  const [y, mo, d] = [Number.parseInt(m[1]!, 10), Number.parseInt(m[2]!, 10), Number.parseInt(m[3]!, 10)];
+  if (y < 1990 || y > 2100) return null;
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? t : null;
+}
+
+/** A date column's day back as "2026-03-01" for a date field. */
+export const dayText = (d: Date | null | undefined): string => (d ? d.toISOString().slice(0, 10) : "");
 
 export const PAY_KINDS = [
   { key: "cpm", label: "Per mile", unit: "$ a mile", max: 5 },
@@ -72,7 +91,7 @@ export function ymdOf(d: Date | null | undefined): string {
 }
 
 export type DriverCheck =
-  | { ok: true; value: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null }
+  | { ok: true; value: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null; hiredOn: Date | null; mvrReviewedOn: Date | null; clearinghouseQueriedOn: Date | null }
   | { ok: false; errors: Partial<Record<keyof DriverValues, string>> };
 
 export function validateDriver(input: Raw): DriverCheck {
@@ -90,13 +109,18 @@ export function validateDriver(input: Raw): DriverCheck {
     terminal: str(input.terminal).replace(/\s+/g, " "),
     carrierMc: str(input.carrierMc).replace(/^mc[\s-]*/i, ""),
     carrierDot: str(input.carrierDot).replace(/^dot[\s-]*/i, ""),
-    phoneUserId: str(input.phoneUserId)
+    licenseNeed: str(input.licenseNeed),
+    hiredOn: str(input.hiredOn),
+    mvrReviewedOn: str(input.mvrReviewedOn),
+    clearinghouseQueriedOn: str(input.clearinghouseQueriedOn)
   };
   const errors: Partial<Record<keyof DriverValues, string>> = {};
   if (v.carrierMc && !/^\d{3,8}$/.test(v.carrierMc)) errors.carrierMc = "Digits only, for example 123456.";
   if (v.carrierDot && !/^\d{3,8}$/.test(v.carrierDot)) errors.carrierDot = "Digits only, for example 1234567.";
   if (v.payArrangement && !isPayArrangement(v.payArrangement)) errors.payArrangement = `Pick ${PAY_ARRANGEMENTS.join(" or ")}.`;
-  if (v.phoneUserId && !/^[A-Za-z0-9_.:@-]{3,200}$/.test(v.phoneUserId)) errors.phoneUserId = "Paste the id exactly as the driver's app shows it: letters, digits and _ . : @ - only.";
+  if (v.licenseNeed && !isLicenseNeed(v.licenseNeed)) errors.licenseNeed = "Pick CDL and medical card, medical card only, or neither.";
+  const days = { hiredOn: v.hiredOn ? calendarDay(v.hiredOn) : null, mvrReviewedOn: v.mvrReviewedOn ? calendarDay(v.mvrReviewedOn) : null, clearinghouseQueriedOn: v.clearinghouseQueriedOn ? calendarDay(v.clearinghouseQueriedOn) : null };
+  for (const k of ["hiredOn", "mvrReviewedOn", "clearinghouseQueriedOn"] as const) if (v[k] && !days[k]) errors[k] = "A real date.";
   if (v.terminal.length > TERMINAL_MAX_LENGTH) errors.terminal = "That terminal name is too long.";
   if (v.name.length < 2) errors.name = "Type the driver's name.";
   else if (v.name.length > 80) errors.name = "That name is too long.";
@@ -113,13 +137,14 @@ export function validateDriver(input: Raw): DriverCheck {
   let payRate: number | null = null;
   if (v.payKind && !kind) errors.payKind = "Per mile, hourly, a set amount or a percent of the rate.";
   else if (kind) {
-    const n = Number(v.payRate);
+    // Read strictly (Drivers plan m1): "0x10", "1e1" or "Infinity" is not a rate anyone typed.
+    const n = readDecimal(v.payRate) ?? Number.NaN;
     if (v.payRate === "") errors.payRate = "Type the rate.";
     else if (!Number.isFinite(n) || n <= 0 || n > kind.max) errors.payRate = `More than 0 and at most ${kind.max}.`;
     else payRate = n;
   } else if (v.payRate) errors.payKind = "Pick how they are paid.";
   if (Object.keys(errors).length > 0) return { ok: false, errors };
-  return { ok: true, value: v, cdlExpiry: cdl, medicalCardExpiry: med, payRate };
+  return { ok: true, value: v, cdlExpiry: cdl, medicalCardExpiry: med, payRate, ...days };
 }
 
 // ── A driver's 1099 tax profile ──────────────────────────────────────────────────────────────────

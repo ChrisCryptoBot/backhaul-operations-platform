@@ -1,3 +1,4 @@
+import { terminalChoiceError } from "./scope";
 import { toCsv } from "./csv";
 import { validateDriver, validateTruck, type DriverValues, type TruckSpecs, type TruckValues } from "./fleet-forms";
 import { validateTrailer, type TrailerNumbers, type TrailerValues } from "./trailer-forms";
@@ -78,11 +79,16 @@ const TRUCK_COLUMNS: Array<Column<keyof TruckValues>> = [
 type DriverColumnKey = Exclude<keyof DriverValues, "assignedVehicleId"> | "truck" | "payrollId";
 const DRIVER_COLUMNS: Array<Column<DriverColumnKey>> = [
   { key: "name", label: "Name", aliases: ["name", "driver", "drivername", "fullname"], example: "Alex Rivera" },
-  { key: "phone", label: "Phone", aliases: ["phone", "mobile", "cell", "phonenumber"], example: "555-0142" },
+  { key: "phone", label: "Phone", aliases: ["phone", "mobile", "cell", "phonenumber"], example: "(214) 555-0142" },
   { key: "email", label: "Email", aliases: ["email", "emailaddress"], example: "alex@example.com" },
   { key: "cdlClass", label: "CDL class", aliases: ["cdlclass", "cdl", "class"], example: "A" },
   { key: "cdlExpiry", label: "CDL good through", aliases: ["cdlgoodthrough", "cdlexpiry", "cdlexpires", "cdlexpiration", "cdlexp"], example: "2027-03-31" },
   { key: "medicalCardExpiry", label: "Medical card good through", aliases: ["medicalcardgoodthrough", "medicalcardexpiry", "medicalexpiry", "medicalexpires", "medical", "medicalcard", "dotmedical"], example: "2027-06-30" },
+  // Drivers plan 2.1: which papers they need (blank = the fleet default), and 2.3: the qualification dates.
+  { key: "licenseNeed", label: "Papers needed", aliases: ["papersneeded", "licenseneeded", "licenseneed", "papers", "licensetype"], example: "cdl" },
+  { key: "hiredOn", label: "Hired", aliases: ["hired", "hiredon", "hiredate", "dateofhire", "startdate"], example: "2024-02-12" },
+  { key: "mvrReviewedOn", label: "Last MVR review", aliases: ["lastmvrreview", "mvrreviewed", "mvrreviewedon", "mvr", "mvrdate"], example: "2026-02-10" },
+  { key: "clearinghouseQueriedOn", label: "Last Clearinghouse query", aliases: ["lastclearinghousequery", "clearinghousequeried", "clearinghouse", "clearinghousedate"], example: "2026-02-10" },
   { key: "truck", label: "Truck", aliases: ["truck", "assignedtruck", "drives", "unit", "unitnumber"], example: "Unit 104" },
   { key: "payKind", label: "Usual pay", aliases: ["usualpay", "paykind", "paytype", "pay"], example: "cpm" },
   { key: "payRate", label: "Rate", aliases: ["rate", "payrate"], example: "0.55" },
@@ -92,6 +98,16 @@ const DRIVER_COLUMNS: Array<Column<DriverColumnKey>> = [
   // The payroll company's id for them: the billing office's to set, so a row with one is taken only from someone who can pay drivers. Blank in the template.
   { key: "payrollId", label: "Payroll id", aliases: ["payrollid", "payrollemployeeid", "employeeid", "workerid", "payrollnumber"], example: "" }
 ];
+
+/** "CDL", "medical only", "none" and the like, as the form's cdl | medical | none; anything else is kept so the form's rule names it. */
+export function asLicenseNeed(cell: string): string {
+  const k = cell.trim().toLowerCase().replace(/[\s_&+-]+/g, "");
+  if (k === "") return "";
+  if (["cdl", "cdlandmedical", "cdlandmedicalcard", "cdlmedical", "both"].includes(k)) return "cdl";
+  if (["medical", "medicalonly", "medicalcard", "medicalcardonly", "dotmedical"].includes(k)) return "medical";
+  if (["none", "neither", "no", "noncdl", "notneeded", "nocmv"].includes(k)) return "none";
+  return cell.trim();
+}
 
 /** "employee", "W-2", "1099", "owner operator" and the like, as the form's company | contractor; anything else is kept so the form's rule names it. */
 export function asPayArrangement(cell: string): string {
@@ -191,7 +207,7 @@ export type ImportCheck<T> = {
 };
 
 export type TruckImport = { values: TruckValues; mpg: number | null; specs: TruckSpecs };
-export type DriverImport = { values: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null; payrollEmployeeId: string };
+export type DriverImport = { values: DriverValues; cdlExpiry: Date | null; medicalCardExpiry: Date | null; payRate: number | null; hiredOn: Date | null; mvrReviewedOn: Date | null; clearinghouseQueriedOn: Date | null; payrollEmployeeId: string };
 
 const cellAt = (cells: string[], header: HeaderReading, key: string) => {
   const i = header.index[key];
@@ -250,19 +266,35 @@ export function checkTruckRows(table: string[][], existingNames: ReadonlySet<str
 
 /**
  * Drivers. `truckIdByName` maps a truck's name (lower case) to its id, for the Truck column. `existingKeys` are the drivers already there as `driverKey`s: the same
- * name and phone is the same person, so a file loaded twice does not double the roster (two drivers with one name and different phones are two people).
+ * name and phone is the same person, so a file loaded twice does not double the roster (two drivers with one name and different phones are two people). When either side has
+ * no phone, one name is reported too (Drivers plan, also seen): with nothing to tell them apart, the row could be the driver already there.
  */
 export const driverKey = (name: string, phone: string) => `${name.trim().replace(/\s+/g, " ").toLowerCase()}|${digits(phone)}`;
 
 /** `knownTerminals` (lower case), when given, are the terminals on the fleet's list: a driver named at one that is not on it is reported, never silently added (an admin adds terminals in Settings). */
-export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<string, string>, existingKeys: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null, payroll: { existingIds?: ReadonlySet<string>; canSet?: boolean } = {}): ImportCheck<DriverImport & { truckId: string }> {
+/**
+ * `reach` (Drivers plan 3.1): for someone limited to some terminals, `terminals` are theirs (a row must name one of them) and `trucksElsewhere` the names (lower case) of trucks based
+ * outside them, which `truckIdByName` leaves out; null `terminals`: no limit.
+ */
+export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<string, string>, existingKeys: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null, payroll: { existingIds?: ReadonlySet<string>; canSet?: boolean } = {}, reach: { terminals?: readonly string[] | null; trucksElsewhere?: ReadonlySet<string> } = {}): ImportCheck<DriverImport & { truckId: string }> {
   const seen = new Map<string, number>();
   const seenIds = new Map<string, number>();
+  // By name: whether a driver of that name is on file with a phone, and without one.
+  const nameOf = (key: string) => key.slice(0, key.lastIndexOf("|"));
+  const onFile = new Map<string, { phone: boolean; noPhone: boolean }>();
+  for (const k of existingKeys) {
+    const n = nameOf(k);
+    const had = onFile.get(n) ?? { phone: false, noPhone: false };
+    onFile.set(n, k.endsWith("|") ? { ...had, noPhone: true } : { ...had, phone: true });
+  }
+  const seenNames = new Map<string, { line: number; phone: boolean }[]>();
   return walk<DriverImport & { truckId: string }>("drivers", table, (cells, header, line) => {
     const raw: Record<string, string> = {};
     for (const c of DRIVER_COLUMNS) raw[c.key] = cellAt(cells, header, c.key);
     raw.cdlExpiry = asYmd(raw.cdlExpiry!);
     raw.medicalCardExpiry = asYmd(raw.medicalCardExpiry!);
+    raw.licenseNeed = asLicenseNeed(raw.licenseNeed ?? "");
+    for (const k of ["hiredOn", "mvrReviewedOn", "clearinghouseQueriedOn"] as const) raw[k] = asYmd(raw[k] ?? "");
     const truckName = raw.truck!;
     delete raw.truck;
     const payrollId = (raw.payrollId ?? "").trim();
@@ -277,16 +309,26 @@ export function checkDriverRows(table: string[][], truckIdByName: ReadonlyMap<st
       else if (payroll.existingIds?.has(payrollId)) errors.push(`Payroll id: ${payrollId} is already another driver's.`);
       else if (seenIds.has(payrollId)) errors.push(`Payroll id: ${payrollId} is also on line ${seenIds.get(payrollId)} of this file.`);
     }
-    if (truckName && truckId === null) errors.push(`Truck: No truck named ${truckName} is in service. Import the trucks first.`);
-    if (check.ok && knownTerminals && check.value.terminal.trim() && !knownTerminals.has(check.value.terminal.replace(/\s+/g, " ").trim().toLowerCase())) errors.push(`Terminal: ${check.value.terminal.trim()} is not on the terminal list. An admin adds it in Settings, Terminals, then load the file again.`);
+    if (truckName && truckId === null) errors.push(reach.trucksElsewhere?.has(truckName.toLowerCase()) ? `Truck: ${truckName} is based outside the terminals you work.` : `Truck: No truck named ${truckName} is in service. Import the trucks first.`);
+    const unlisted = check.ok && knownTerminals && check.value.terminal.trim() && !knownTerminals.has(check.value.terminal.replace(/\s+/g, " ").trim().toLowerCase());
+    if (unlisted) errors.push(`Terminal: ${check.value.terminal.trim()} is not on the terminal list. An admin adds it in Settings, Terminals, then load the file again.`);
+    const outside = check.ok && !unlisted && reach.terminals != null ? terminalChoiceError(reach.terminals, check.value.terminal.replace(/\s+/g, " ").trim()) : null;
+    if (outside) errors.push(`Terminal: ${outside}`);
     if (!check.ok || errors.length > 0) return { errors };
     const key = driverKey(check.value.name, check.value.phone);
     if (existingKeys.has(key)) return { errors: [`Name: ${check.value.name}${check.value.phone ? ` with that phone` : ""} is already a driver.`] };
+    const name = nameOf(key);
+    const hasPhone = !key.endsWith("|");
+    const same = onFile.get(name);
+    if (same && (hasPhone ? same.noPhone : same.phone)) return { errors: [`Name: a driver named ${check.value.name} is already on file${hasPhone ? " with no phone" : ""}. With no phone on one of them the two cannot be told apart: add the phone to both, or leave this row out.`] };
     const first = seen.get(key);
     if (first !== undefined) return { errors: [`Name: ${check.value.name} is also on line ${first} of this file.`] };
+    const twin = (seenNames.get(name) ?? []).find((o) => !o.phone || !hasPhone);
+    if (twin) return { errors: [`Name: ${check.value.name} is also on line ${twin.line} of this file, and one of the two has no phone to tell them apart.`] };
     seen.set(key, line);
+    seenNames.set(name, [...(seenNames.get(name) ?? []), { line, phone: hasPhone }]);
     if (payrollId) seenIds.set(payrollId, line);
-    return { item: { values: check.value, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, payRate: check.payRate, truckId: truckId ?? "", payrollEmployeeId: payrollId } };
+    return { item: { values: check.value, cdlExpiry: check.cdlExpiry, medicalCardExpiry: check.medicalCardExpiry, payRate: check.payRate, hiredOn: check.hiredOn, mvrReviewedOn: check.mvrReviewedOn, clearinghouseQueriedOn: check.clearinghouseQueriedOn, truckId: truckId ?? "", payrollEmployeeId: payrollId } };
   });
 }
 

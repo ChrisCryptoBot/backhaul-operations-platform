@@ -1,3 +1,5 @@
+import { phoneText } from "./contact";
+
 /**
  * The company on invoices and driver statements: its name, its authority numbers, where it is and where payments go. Everything except the
  * name is optional, and a sheet prints only what is filled in. Checked here and again on the server. Pure.
@@ -51,7 +53,7 @@ export function validateCompany(v: CompanyValues): CompanyCheck {
 
 /** One line of identity for a sheet's header: "MC 123456 · DOT 7890123 · 555-0142 · billing@example.com". */
 export function companyLine(c: Company): string {
-  return [c.mcNumber ? `MC ${c.mcNumber}` : null, c.dotNumber ? `DOT ${c.dotNumber}` : null, c.phone, c.email].filter(Boolean).join(" · ");
+  return [c.mcNumber ? `MC ${c.mcNumber}` : null, c.dotNumber ? `DOT ${c.dotNumber}` : null, phoneText(c.phone), c.email].filter(Boolean).join(" · ");
 }
 
 export function toCompanyValues(c: Company): CompanyValues {

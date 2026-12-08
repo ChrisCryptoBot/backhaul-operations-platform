@@ -4,7 +4,7 @@ import { summarizeDetention } from "@/lib/detention";
 
 const NOW = new Date("2027-03-10T15:00:00Z");
 const h = (n: number) => new Date(NOW.getTime() + n * 3_600_000);
-const driver = { id: "d1", name: "Pat", cdlExpiry: h(24 * 400), medicalCardExpiry: h(24 * 400) };
+const driver = { id: "d1", name: "Pat", licenseNeed: "cdl" as const, cdlExpiry: h(24 * 400), medicalCardExpiry: h(24 * 400) };
 const load = (over: Partial<AlertLoad>): AlertLoad => ({
   id: "L1", loadNumber: "L-1", status: "draft", paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: null, verdict: null, hasTruck: true,
   stops: [{ timeWindowEarliest: h(-10), timeWindowLatest: h(-8), referenceNumbers: ["PU1"] }, { timeWindowEarliest: h(10), timeWindowLatest: h(12), referenceNumbers: ["DL1"] }],

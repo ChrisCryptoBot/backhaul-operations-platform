@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { AUDIT_GROUPS, PAY_TRAIL_ACTIONS, summaryWithoutPay, type AuditAction, type AuditSnapshot } from "@/lib/audit-diff";
+import { AUDIT_GROUPS, DRIVER_MONEY_ACTIONS, PAY_TRAIL_ACTIONS, driverEventWithoutPay, summaryWithoutPay, type AuditAction, type AuditSnapshot } from "@/lib/audit-diff";
 import { auditRange } from "@/lib/audit-range";
 import { DESK_ACTOR, currentActor } from "./identity";
 import { currentWorkspaceId } from "./workspace";
@@ -133,6 +133,31 @@ export async function listCustomerAudit(id: string, name: string, limit = 8, wor
     take: limit
   });
   return rows.map(toRow);
+}
+
+/** A name as a regular expression that matches only itself. */
+const regexEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A driver's history, newest first (Drivers plan 3.3): the events that carry their id, and those written before driver events carried one (entity id empty, no load) whose summary
+ * begins with their exact name followed by ":", "'s" or a space and a lower-case word, so "Alex" never shows "Alex Rivera"'s. `seesPay` false (no billing_details): the money events
+ * are left out in the query, so the limit counts what is shown, and the rest read without pay (lib/audit-diff.ts driverEventWithoutPay).
+ */
+export async function listDriverAudit(driverId: string, name: string, opts: { seesPay: boolean; limit?: number }, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
+  const limit = opts.limit ?? 8;
+  const legacy = `^${regexEscape(name)}(:|'s| [a-z])`;
+  const legacyActions = [...new Set([...AUDIT_GROUPS.find((g) => g.key === "fleet")!.actions, ...DRIVER_MONEY_ACTIONS, "carrier_vetted"])];
+  const hidden = opts.seesPay ? [] : [...DRIVER_MONEY_ACTIONS];
+  const rows = await prisma.$queryRaw<Array<{ id: string; loadId: string | null; loadNumber: string | null; entity: string; action: string; summary: string; reason: string | null; before: Prisma.JsonValue | null; after: Prisma.JsonValue | null; actor: string; createdAt: Date }>>`
+    select e.id, e.load_id as "loadId", e.load_number as "loadNumber", e.entity, e.action, e.summary, e.reason, e.before, e.after, e.actor, e.created_at as "createdAt"
+    from audit_events e
+    where e.workspace_id = ${workspaceId}
+      and (e.entity_id = ${driverId} or (e.entity_id is null and e.load_id is null and e.action = any(${legacyActions}::text[]) and e.summary ~ ${legacy}))
+      and not (e.action = any(${hidden}::text[]))
+    order by e.created_at desc, e.id desc
+    limit ${opts.seesPay ? limit : limit * 2}`;
+  const shown = opts.seesPay ? rows : rows.flatMap((e) => driverEventWithoutPay(e) ?? []);
+  return shown.slice(0, limit).map(toRow);
 }
 
 /** The activity feed on a load. */

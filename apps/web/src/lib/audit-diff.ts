@@ -45,6 +45,32 @@ export function summaryWithoutPay(e: { action: string; summary: string }): strin
     .replace(/<pay>/g, "pay hidden");
 }
 
+/**
+ * Drivers plan 3.3: the driver events that are about their money (deductions, advances, the lease end and its escrow, the tax card, what a percent driver's statement shows). Someone
+ * without billing_details does not see them on the driver's page at all (Chris 2026-12-07: hidden, not cut). The stored trail keeps the figures.
+ */
+export const DRIVER_MONEY_ACTIONS: readonly string[] = ["deduction_added", "deduction_changed", "deduction_started", "deduction_stopped", "advance_given", "advance_paused", "advance_resumed", "lease_end_set", "driver_tax_changed", "freight_figures_set", "percent_covers_set"];
+
+/**
+ * A driver event as someone without billing_details reads it, or null when it is not theirs to see: the money events gone, a deactivation without its lease and escrow, an add or a
+ * change without its before/after (they carry the usual pay) and with "usual pay" taken out of the fields named; a change that was only the usual pay is not shown.
+ */
+export function driverEventWithoutPay<T extends { action: string; summary: string; before: unknown; after: unknown }>(e: T): T | null {
+  if (DRIVER_MONEY_ACTIONS.includes(e.action)) return null;
+  if (e.action === "driver_deactivated") {
+    const cut = e.summary.indexOf(", lease ended");
+    return { ...e, summary: cut >= 0 ? e.summary.slice(0, cut) : e.summary, before: null, after: null };
+  }
+  if (e.action === "driver_added") return { ...e, before: null, after: null };
+  if (e.action === "driver_changed") {
+    const m = /^(.*?): changed (.+)$/.exec(e.summary);
+    if (!m) return { ...e, before: null, after: null };
+    const fields = m[2]!.split(", ").filter((f) => f !== "usual pay");
+    return fields.length === 0 ? null : { ...e, summary: `${m[1]}: changed ${fields.join(", ")}`, before: null, after: null };
+  }
+  return e;
+}
+
 export type AuditAction =
   | "assigned"
   | "reassigned"
@@ -105,6 +131,7 @@ export type AuditAction =
   | "invoice_sent"
   | "invoice_pod_override"
   | "invoice_settings_changed"
+  | "license_need_changed"
   | "credit_memo_issued"
   | "credit_memo_voided"
   | "supplemental_issued"
@@ -305,6 +332,7 @@ export const ACTION_LABEL: Record<string, string> = {
   invoice_sent: "Invoice sent",
   invoice_pod_override: "Invoiced without POD",
   invoice_settings_changed: "Invoicing rules changed",
+  license_need_changed: "Driver papers rule changed",
   credit_memo_issued: "Credit memo",
   credit_memo_voided: "Credit memo taken back",
   supplemental_issued: "Supplemental invoice issued",
@@ -512,6 +540,7 @@ export const ACTION_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted
   load_released: "warn",
   thresholds_changed: "muted",
   invoice_settings_changed: "muted",
+  license_need_changed: "muted",
   company_changed: "muted",
   ifta_id_changed: "muted",
   who_files_1099_set: "muted",
@@ -637,5 +666,5 @@ export const AUDIT_GROUPS: Array<{ key: string; label: string; actions: string[]
   { key: "fleet", label: "Fleet", actions: ["driver_link_code_made", "driver_linked", "driver_unlinked", "driver_added", "driver_changed", "driver_tax_changed", "deduction_added", "deduction_changed", "deduction_started", "deduction_stopped", "advance_given", "advance_paused", "advance_resumed", "driver_deactivated", "driver_reactivated", "schedule_changed", "time_off_added", "time_off_removed", "terminal_added", "terminal_renamed", "terminal_archived", "driver_home_set", "driver_code_changed", "region_added", "region_renamed", "region_archived", "terminal_region_set", "check_call", "check_call_removed", "truck_added", "truck_changed", "truck_archived", "truck_restored", "import_completed", "cost_profile_changed", "trailer_added", "trailer_changed", "trailer_archived", "trailer_restored", "trailer_hooked", "trailer_unhooked", "trailer_assigned", "dwell_adjusted", "dwell_waived", "dwell_reset"] },
   { key: "customers", label: "Customers", actions: ["customer_added", "customer_changed", "customer_authority_checked", "customer_merged", "customer_credit_set", "customer_credit_kept", "customer_credit_refunded", "customer_credit_voided", "credit_limit_override"] },
   { key: "partners", label: "Partners", actions: ["factoring_requested", "factoring_updated", "factoring_terms_saved", "factoring_chargeback", "factoring_batch_sent", "factoring_batch_failed", "factoring_batch_cancelled", "factoring_status_imported", "accounting_accounts_saved", "accounting_synced", "eld_linked", "hos_synced", "eld_fleet_imported", "fuel_imported", "fuel_csv_imported", "fuel_csv_removed", "fuel_flag_cleared", "fuel_flag_reopened", "ifta_rates_imported", "ifta_rates_sample_loaded", "ifta_rates_cleared", "ifta_miles_synced", "ifta_miles_routed", "ifta_miles_imported", "ifta_miles_import_cleared", "ifta_return_filed", "ifta_return_amended", "ifta_return_reopened", "carrier_vetted", "payroll_sent", "payroll_unconfirmed", "payroll_status_resolved", "partner_connected", "money_moving_switched", "api_key_created", "api_key_revoked", "webhook_endpoint_created", "webhook_secret_rotated", "webhook_endpoint_switched", "webhook_test_sent", "partner_event_replayed", "webhook_delivery_retried", "partner_sync_retried", "partner_issue_resolved", "partner_credentials_saved", "partner_event", "driver_link_flag"] },
-  { key: "settings", label: "Settings", actions: ["thresholds_changed", "invoice_settings_changed", "company_changed", "ifta_id_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
+  { key: "settings", label: "Settings", actions: ["thresholds_changed", "invoice_settings_changed", "license_need_changed", "company_changed", "ifta_id_changed", "timezone_changed", "lane_target_set", "kpi_note_saved", "signal_settings_changed", "leak_intake_saved", "who_files_1099_set", "escrow_rate_set"] }
 ];

@@ -83,7 +83,7 @@ describe.skipIf(!run)("plan limits", () => {
     if (!first.ok) throw new Error("setup");
     await seedDrivers(19, "D+");
     expect(await saveDriver({ name: "D 21" }, null)).toMatchObject({ ok: false, error: expect.stringContaining("Starter plan covers 20 drivers (twice its 10 trucks)") });
-    expect(await setDriverActive(first.id, false)).toEqual({ ok: true });
+    expect(await setDriverActive(first.id, false, new Date(), { reason: "Left the fleet" })).toEqual({ ok: true });
     expect(await saveDriver({ name: "D 21" }, null)).toMatchObject({ ok: true });
     expect(await setDriverActive(first.id, true)).toMatchObject({ ok: false, error: expect.stringContaining("20 drivers") });
     expect((await prisma.driver.findUniqueOrThrow({ where: { id: first.id } })).active).toBe(false);

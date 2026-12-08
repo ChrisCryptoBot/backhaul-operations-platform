@@ -1,3 +1,4 @@
+import { phoneText } from "@/lib/contact";
 import Link from "next/link";
 import React from "react";
 import type { Metadata } from "next";
@@ -62,7 +63,7 @@ export default async function SignupRequestsPage() {
                   <td>{r.kind === "enterprise" ? "Large fleet" : "Self-serve"}</td>
                   <td>
                     <a href={`mailto:${r.email}`}>{r.email}</a>
-                    {r.phone ? ` · ${r.phone}` : ""}
+                    {r.phone ? ` · ${phoneText(r.phone)}` : ""}
                     {r.bestTime ? ` · ${r.bestTime}` : ""}
                   </td>
                   <td>{r.status}</td>

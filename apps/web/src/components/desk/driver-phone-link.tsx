@@ -10,7 +10,8 @@ import { useDraft } from "./kit/use-draft";
 export type PhoneLinkView =
   /** `what`: the link's kind in words ("Contractor we dispatch · forced dispatch"). */
   | { kind: "linked"; since: string | null; what?: string }
-  | { kind: "pending"; expiresAt: string }
+  /** `what`: the kind the waiting code was made for; it is not the driver's until the code is used (Drivers plan 3.4). */
+  | { kind: "pending"; expiresAt: string; what?: string }
   | { kind: "expired" }
   | { kind: "none" };
 
@@ -94,7 +95,7 @@ export function DriverPhoneLink({ driverId, driverName, view, suggestedRole, can
           </p>
         </div>
       ) : view.kind === "pending" ? (
-        <p>A code was made and has not been used yet. It works until {when(view.expiresAt)}.</p>
+        <p>A code was made{view.what ? ` for ${view.what.charAt(0).toLowerCase()}${view.what.slice(1)}` : ""} and has not been used yet. It works until {when(view.expiresAt)}.</p>
       ) : view.kind === "expired" ? (
         <p>The last code ran out before it was used.</p>
       ) : (

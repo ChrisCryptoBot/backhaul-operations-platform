@@ -1,3 +1,4 @@
+import { phoneText } from "./contact";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 
 /**
@@ -125,7 +126,7 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
   text(d.issuer.name, M, 16, bold);
   right(docHeading, PAGE_W - M, 18, bold);
   y -= 18;
-  const fromLines = [d.issuer.address, [d.issuer.mc ? `MC ${d.issuer.mc}` : null, d.issuer.dot ? `DOT ${d.issuer.dot}` : null].filter(Boolean).join(" | "), [d.issuer.phone, d.issuer.email].filter(Boolean).join(" | ")].filter((s): s is string => !!s);
+  const fromLines = [d.issuer.address, [d.issuer.mc ? `MC ${d.issuer.mc}` : null, d.issuer.dot ? `DOT ${d.issuer.dot}` : null].filter(Boolean).join(" | "), [phoneText(d.issuer.phone), d.issuer.email].filter(Boolean).join(" | ")].filter((s): s is string => !!s);
   const metaLines: Array<[string, string]> = [
     ["Number", d.number],
     ["Issued", d.issued],
@@ -153,7 +154,7 @@ export async function buildInvoicePdf(d: InvoicePdfData): Promise<Uint8Array> {
   y -= 13;
   text(d.billTo.name ?? "-", M, 11, bold);
   y -= 13;
-  const billMeta = [d.billTo.mc ? `MC ${d.billTo.mc}` : null, d.billTo.email, d.billTo.phone].filter(Boolean).join(" | ");
+  const billMeta = [d.billTo.mc ? `MC ${d.billTo.mc}` : null, d.billTo.email, phoneText(d.billTo.phone)].filter(Boolean).join(" | ");
   if (billMeta) {
     text(billMeta, M, 9, font, DIM);
     y -= 13;

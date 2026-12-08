@@ -1,3 +1,4 @@
+import { phoneText } from "@/lib/contact";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React from "react";
@@ -263,7 +264,7 @@ export default async function InvoicePage({ params, searchParams }: { params: { 
           <b>{inv.billTo.name ?? "—"}</b>
           {inv.billTo.mc ? ` · MC ${inv.billTo.mc}` : ""}
         </p>
-        {inv.billTo.email || inv.billTo.phone ? <p className="rp-meta">{[inv.billTo.email, inv.billTo.phone].filter(Boolean).join(" · ")}</p> : null}
+        {inv.billTo.email || inv.billTo.phone ? <p className="rp-meta">{[inv.billTo.email, phoneText(inv.billTo.phone)].filter(Boolean).join(" · ")}</p> : null}
 
         <table style={{ marginTop: 14 }} aria-label="Invoice details">
           <tbody>

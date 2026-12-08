@@ -81,7 +81,7 @@ import { ASSIGNMENT_STATUS, LOAD_STATUS, dateTime, miles, PAY_KIND_LABEL, payLab
 const fuelForecastNote = (b: { price: number | null; source: "receipts" | "quote" | "truck" } | null | undefined): string =>
   b?.price == null ? "forecast" : `forecast at ${usd(b.price, 2)}/gal, ${b.source === "receipts" ? "from its fuel receipts" : b.source === "quote" ? "the price it was quoted on" : "the truck's own price"}`;
 import { rateConTotal } from "@/lib/pay";
-import { telHref } from "@/lib/contact";
+import { phoneText, telHref } from "@/lib/contact";
 import { LoadCockpit, SplitDocViewer, DriverCabSheet } from "./load-cockpit";
 import { LoadTracker } from "./load-tracker";
 import { LoadDocuments } from "./load-documents";
@@ -482,7 +482,7 @@ export async function LoadView({ id }: { id: string }) {
             {a.driver.phone ? (
               <>
                 <dt>Phone</dt>
-                <dd><a href={telHref(a.driver.phone)}>{a.driver.phone}</a></dd>
+                <dd><a href={telHref(a.driver.phone)}>{phoneText(a.driver.phone)}</a></dd>
               </>
             ) : null}
             {may("billing_details") ? (
@@ -1128,7 +1128,7 @@ export async function LoadView({ id }: { id: string }) {
       {load.brokerMcNumber ? <span className="dim">MC {load.brokerMcNumber}</span> : null}
       {load.brokerPhone ? (
         <a href={telHref(load.brokerPhone)} style={{ color: "var(--db-accent-fg)", textDecoration: "none" }}>
-          {load.brokerPhone}
+          {phoneText(load.brokerPhone)}
         </a>
       ) : null}
     </span>
@@ -1190,7 +1190,7 @@ export async function LoadView({ id }: { id: string }) {
         {load.stops.map((s) => {
           const ref = refList(s.referenceNumbers).join(", ") || null;
           const closes = s.timeWindowLatest && s.timeWindowEarliest && s.timeWindowLatest.getTime() !== s.timeWindowEarliest.getTime() ? s.timeWindowLatest : null;
-          const contact = [s.contactName, s.contactPhone].filter(Boolean).join(" · ");
+          const contact = [s.contactName, phoneText(s.contactPhone)].filter(Boolean).join(" · ");
           const done = s.arrivedAt != null;
           return (
             <li key={s.id} data-done={done ? "true" : undefined}>
@@ -1265,7 +1265,7 @@ export async function LoadView({ id }: { id: string }) {
                     load.hazmatClass ? `Class ${load.hazmatClass}` : null,
                     load.hazmatUnNumber ?? null,
                     load.hazmatPackingGroup ? `PG ${load.hazmatPackingGroup}` : null,
-                    load.hazmatEmergencyPhone ? `24h ${load.hazmatEmergencyPhone}` : null
+                    load.hazmatEmergencyPhone ? `24h ${phoneText(load.hazmatEmergencyPhone)}` : null
                   ]
                     .filter(Boolean)
                     .join(" · ")}

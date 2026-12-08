@@ -7,6 +7,8 @@ import { lockWorkspace, roomFor, unitUse } from "./plan";
 import { currentWorkspaceId } from "./workspace";
 import { allocateDriverCodes } from "./driver-codes";
 import { canonicalTerminals, cleanTerminalName, terminalNames } from "./terminal-list";
+import { allowedFor } from "./scope";
+import { inScope, termList, type Terminals } from "@/lib/scope";
 
 /**
  * Bulk import of trucks and drivers. The file is read and checked here, on the server, every time: the preview a person sees and the import that follows both run
@@ -21,7 +23,7 @@ const UNIT_OF = { trucks: "truck", drivers: "driver", trailers: "trailer" } as c
 type Read = { ok: false; error: string } | { ok: true; table: string[][]; trucks?: ImportCheck<TruckImport>; drivers?: ImportCheck<DriverImport & { truckId: string }>; trailers?: ImportCheck<TrailerImport> };
 
 /** `canSetPayrollId`: whether the person importing may set payroll ids (payout, Payroll plan Phase 2); a row carrying one from anyone else is refused, not silently dropped. */
-export type ImportOpts = { canSetPayrollId?: boolean };
+export type ImportOpts = { canSetPayrollId?: boolean; /** Stands in for the request's terminal limit in tests. */ allowed?: Terminals };
 
 async function read(kind: ImportKind, text: string, workspaceId: string, opts: ImportOpts = {}): Promise<Read> {
   const table = parseCsv(text);
@@ -34,13 +36,17 @@ async function read(kind: ImportKind, text: string, workspaceId: string, opts: I
     const inService = await prisma.trailer.findMany({ where: { workspaceId, archivedAt: null }, select: { number: true } });
     return { ok: true, table, trailers: checkTrailerRows(table, new Set(inService.map((t) => t.number.toLowerCase()))) };
   }
-  const [trucks, drivers, listed] = await Promise.all([
-    prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true } }),
+  const [trucks, drivers, listed, al] = await Promise.all([
+    prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { id: true, name: true, terminal: true } }),
     prisma.driver.findMany({ where: { workspaceId }, select: { name: true, phone: true, payrollEmployeeId: true } }),
-    terminalNames(workspaceId)
+    terminalNames(workspaceId),
+    allowedFor(workspaceId, opts.allowed)
   ]);
-  const byName = new Map(trucks.filter((t) => t.name).map((t) => [t.name!.toLowerCase(), t.id]));
-  return { ok: true, table, drivers: checkDriverRows(table, byName, new Set(drivers.map((d) => driverKey(d.name, d.phone ?? ""))), new Set(listed.map((n) => n.toLowerCase())), { canSet: opts.canSetPayrollId === true, existingIds: new Set(drivers.flatMap((d) => (d.payrollEmployeeId ? [d.payrollEmployeeId] : []))) }) };
+  // Drivers plan 3.1: a truck is named only among those the person may hand out (theirs, or based nowhere); every driver is still read, so a duplicate is caught wherever it is.
+  const inReach = (t: { terminal: string | null }) => !t.terminal || inScope(al, t.terminal);
+  const byName = new Map(trucks.filter((t) => t.name && inReach(t)).map((t) => [t.name!.toLowerCase(), t.id]));
+  const trucksElsewhere = new Set(trucks.filter((t) => t.name && !inReach(t)).map((t) => t.name!.toLowerCase()));
+  return { ok: true, table, drivers: checkDriverRows(table, byName, new Set(drivers.map((d) => driverKey(d.name, d.phone ?? ""))), new Set(listed.map((n) => n.toLowerCase())), { canSet: opts.canSetPayrollId === true, existingIds: new Set(drivers.flatMap((d) => (d.payrollEmployeeId ? [d.payrollEmployeeId] : []))) }, { terminals: termList(al), trucksElsewhere }) };
 }
 
 export type ImportPreview =
@@ -93,8 +99,9 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
       await lockWorkspace(tx, workspaceId);
       const room = await roomFor(UNIT_OF[kind], check.good.length, workspaceId, tx);
       if (!room.ok) return `${room.message} This file has ${check.good.length.toLocaleString("en-US")} to add.`;
-      const named = [...(r.trucks?.good.map(({ item }) => item.values.terminal) ?? []), ...(r.trailers?.good.map(({ item }) => item.values.terminal) ?? []), ...(r.drivers?.good.map(({ item }) => item.values.terminal) ?? [])];
-      const canon = await canonicalTerminals(tx, workspaceId, named);
+      const named = [...(r.trucks?.good.map(({ item }) => item.values.terminal) ?? []), ...(r.trailers?.good.map(({ item }) => item.values.terminal) ?? [])];
+      // Drivers plan 3.2: a driver row names a terminal already on the list (checked above), so its spelling is read from the list; nothing is added for drivers.
+      const canon = r.drivers ? new Map((await terminalNames(workspaceId, tx)).map((n) => [n.toLowerCase(), n] as const)) : await canonicalTerminals(tx, workspaceId, named);
       const termOf = (t: string | null | undefined) => canon.get(cleanTerminalName(t).toLowerCase()) ?? null;
       if (r.trucks) {
         const rows = r.trucks.good.map(({ item: { values: v, mpg, specs } }) => ({
@@ -153,6 +160,10 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
           cdlClass: d.values.cdlClass || null,
           cdlExpiry: d.cdlExpiry,
           medicalCardExpiry: d.medicalCardExpiry,
+          licenseNeed: d.values.licenseNeed || null,
+          hiredOn: d.hiredOn,
+          mvrReviewedOn: d.mvrReviewedOn,
+          clearinghouseQueriedOn: d.clearinghouseQueriedOn,
           assignedVehicleId: d.truckId || null,
           defaultPayKind: d.values.payKind || null,
           defaultPayRate: d.payRate,

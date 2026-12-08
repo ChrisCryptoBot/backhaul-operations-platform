@@ -2,6 +2,7 @@ import { terminalFilter } from "@/lib/scope";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { driverBlocker } from "@/lib/clearance";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { loadWindow } from "@/lib/schedule";
 import { driverClashNotes } from "@/server/tl/dispatch";
 import { checkLoad, dateKeyOf, flagWords } from "@/lib/shifts";
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
   const terminal = q ? await currentAllowed() : await currentTerminal();
   const drivers = await prisma.driver.findMany({
     where: { workspaceId: currentWorkspaceId(), ...(inactive ? {} : { active: true }), ...(terminal != null ? { terminal: terminalFilter(terminal) } : {}), ...(q ? { OR: [{ name: { contains: q, mode: "insensitive" as const } }, { code: { contains: q, mode: "insensitive" as const } }] } : {}) },
-    select: { id: true, name: true, code: true, terminal: true, cdlExpiry: true, medicalCardExpiry: true, coiExpiresAt: true, vetStatus: true, vetAuthorityActive: true, defaultPayKind: true, defaultPayRate: true },
+    select: { id: true, name: true, code: true, terminal: true, licenseNeed: true, cdlExpiry: true, medicalCardExpiry: true, coiExpiresAt: true, vetStatus: true, vetAuthorityActive: true, defaultPayKind: true, defaultPayRate: true },
     orderBy: { name: "asc" },
     take: 12
   });
@@ -44,6 +45,7 @@ export async function GET(request: Request) {
   const busyBy = load ? await driverClashNotes(drivers.map((d) => d.id), load.id, load.stops) : new Map<string, string>();
   // A caution beside the clash note: does a stop of this load fall outside the driver's shift (the carrier's clock). Never a blocker.
   const tz = await workspaceTimezone(currentWorkspaceId());
+  const fleetNeed = await fleetLicenseNeed(currentWorkspaceId());
   const stopTimes = load ? load.stops.map((s) => ({ role: s.stopRole ?? s.stopType, earliest: s.timeWindowEarliest, latest: s.timeWindowLatest })) : [];
   const times = stopTimes.map((s) => (s.earliest ?? s.latest)?.getTime()).filter((t): t is number => t != null);
   const schedules = times.length > 0 ? await loadSchedules(currentWorkspaceId(), drivers.map((d) => d.id), dateKeyOf(Math.min(...times), tz), dateKeyOf(Math.max(...times), tz)) : new Map();
@@ -53,7 +55,7 @@ export async function GET(request: Request) {
   };
   return NextResponse.json(
     {
-      drivers: drivers.map((d) => ({ id: d.id, name: d.name, code: d.code, home: d.terminal, terminal: d.terminal, blocker: driverBlocker(d, new Date(), tripEnd), busy: busyBy.get(d.id) ?? null, shiftNote: shiftNote(d.id), ...(seesPay ? { payKind: d.defaultPayKind, payRate: numOrNull(d.defaultPayRate) } : { payKind: null, payRate: null, noUsualPay: d.defaultPayKind == null || d.defaultPayRate == null }) }))
+      drivers: drivers.map((d) => ({ id: d.id, name: d.name, code: d.code, home: d.terminal, terminal: d.terminal, blocker: driverBlocker(withLicenseNeed(d, fleetNeed), new Date(), tripEnd), busy: busyBy.get(d.id) ?? null, shiftNote: shiftNote(d.id), ...(seesPay ? { payKind: d.defaultPayKind, payRate: numOrNull(d.defaultPayRate) } : { payKind: null, payRate: null, noUsualPay: d.defaultPayKind == null || d.defaultPayRate == null }) }))
     },
     { headers: { "Cache-Control": "private, no-store" } }
   );

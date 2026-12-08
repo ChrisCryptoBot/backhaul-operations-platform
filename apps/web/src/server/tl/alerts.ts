@@ -1,4 +1,6 @@
 import type { Terminals } from "@/lib/scope";
+import { licenseNeedOf } from "@/lib/clearance";
+import { fleetLicenseNeed } from "@/server/tl/license-need";
 import { prisma } from "@/lib/db";
 import { alertsByLoad, countAlerts, deriveAlerts, type AlertLoad } from "@/lib/alerts";
 import { alertThresholds } from "@/lib/thresholds";
@@ -131,6 +133,8 @@ async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, ex
   const closed = await closedLinkFlags(workspaceId, now, linkIds, terminal);
   const seen = new Set<string>();
   const input: AlertLoad[] = [];
+  // Drivers plan 2.1: a driver with a card date their license needs not on file is not cleared, the same as at assign.
+  const fleetNeed = await fleetLicenseNeed(workspaceId);
   for (const l of [...open, ...delivered, ...uninvoiced, ...extra]) {
     if (seen.has(l.id)) continue;
     seen.add(l.id);
@@ -160,7 +164,7 @@ async function buildAlerts(now: Date, workspaceId: string, scope: AlertScope, ex
       scheduledDate: l.scheduledDate,
       linkFlag: linkFlagByLoad.get(l.id) ?? closed.get(l.id)?.flag ?? null,
       relayFrom: relayFromByLoad.get(l.id) ?? null,
-      assignment: a ? { status: a.status, dispatchedAt: a.dispatchedAt, driver: { id: a.driver.id, name: a.driver.name, cdlExpiry: a.driver.cdlExpiry, medicalCardExpiry: a.driver.medicalCardExpiry, coiExpiresAt: a.driver.coiExpiresAt, vetStatus: a.driver.vetStatus, vetAuthorityActive: a.driver.vetAuthorityActive } } : null
+      assignment: a ? { status: a.status, dispatchedAt: a.dispatchedAt, driver: { id: a.driver.id, name: a.driver.name, licenseNeed: licenseNeedOf(a.driver.licenseNeed, fleetNeed), cdlExpiry: a.driver.cdlExpiry, medicalCardExpiry: a.driver.medicalCardExpiry, coiExpiresAt: a.driver.coiExpiresAt, vetStatus: a.driver.vetStatus, vetAuthorityActive: a.driver.vetAuthorityActive } } : null
     });
   }
   for (const [id, c] of closed) {

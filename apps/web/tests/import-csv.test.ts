@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { IMPORT_MAX_PROBLEMS, asYmd, checkDriverRows, checkTruckRows, driverKey, importTemplate, parseCsv, problemsCsv, readHeader } from "@/lib/import-csv";
+import { IMPORT_MAX_PROBLEMS, asLicenseNeed, asYmd, checkDriverRows, checkTruckRows, driverKey, importTemplate, parseCsv, problemsCsv, readHeader } from "@/lib/import-csv";
 
 const none = new Set<string>();
 
@@ -135,12 +135,33 @@ describe("checking driver rows", () => {
     expect(check.problems[0]!.errors).toEqual(expect.arrayContaining([expect.stringMatching(/^Phone: /), expect.stringMatching(/^Rate: /)]));
   });
 
+  test("papers needed and the qualification dates are read loosely, and a word the desk does not know is a problem", () => {
+    const f = (...rows: string[]) => parseCsv(["Name,Papers needed,Hired,Last MVR review,Last Clearinghouse query", ...rows].join("\n"));
+    const check = checkDriverRows(f("Ana Ruiz,Medical only,2/12/2024,2026-02-10,", "Ben Ito,neither,,,", "Cy Dee,hazmat,,,"), trucks, none);
+    expect(check.good.map((g) => g.item.values.licenseNeed)).toEqual(["medical", "none"]);
+    expect(check.good[0]!.item.hiredOn!.toISOString()).toBe("2024-02-12T00:00:00.000Z");
+    expect(check.good[0]!.item.mvrReviewedOn!.toISOString()).toBe("2026-02-10T00:00:00.000Z");
+    expect(check.good[0]!.item.clearinghouseQueriedOn).toBeNull();
+    expect(check.problems[0]!.errors[0]).toMatch(/^Papers needed: /);
+    expect(["CDL and medical", "cdl", "Medical card", "None", "", "both?"].map(asLicenseNeed)).toEqual(["cdl", "cdl", "medical", "none", "", "both?"]);
+  });
+
   test("the same name and phone as a driver already there, or earlier in the file, is left out; the same name with another phone is a different person", () => {
     const existing = new Set([driverKey("Jo Park", "555-0100")]);
     const check = checkDriverRows(file("Jo Park,(555) 0100,A,,,,,,", "Jo Park,555-0199,A,,,,,,", "jo  park,555-0199,A,,,,,,"), trucks, existing);
     expect(check.good.map((g) => g.item.values.phone)).toEqual(["555-0199"]);
     expect(check.problems.map((p) => p.line)).toEqual([2, 4]);
     expect(check.problems[1]!.errors[0]).toMatch(/also on line 3/);
+  });
+
+  test("one name with no phone on either side is reported, on file or in the file: nothing tells the two apart (Drivers plan, also seen)", () => {
+    const existing = new Set([driverKey("Jo Park", "555-0100"), driverKey("Al Ng", "")]);
+    const check = checkDriverRows(file("Jo Park,,A,,,,,,", "Al Ng,555-0123,A,,,,,,", "Bo Li,,A,,,,,,", "Bo Li,555-0177,A,,,,,,", "Cy Oh,555-0101,A,,,,,,", "Cy Oh,555-0102,A,,,,,,"), trucks, existing);
+    expect(check.good.map((g) => g.item.values.name)).toEqual(["Bo Li", "Cy Oh", "Cy Oh"]);
+    expect(check.problems.map((p) => p.line)).toEqual([2, 3, 5]);
+    expect(check.problems[0]!.errors[0]).toMatch(/already on file\. With no phone/);
+    expect(check.problems[1]!.errors[0]).toMatch(/already on file with no phone/);
+    expect(check.problems[2]!.errors[0]).toMatch(/also on line 4 of this file, and one of the two has no phone/);
   });
 });
 

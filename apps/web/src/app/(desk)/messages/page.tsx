@@ -5,7 +5,7 @@ import { Composer, MarkRead } from "@/components/desk/messages/composer";
 import { LiveMessages } from "@/components/desk/messages/live";
 import { Attachments, MessageText } from "@/components/desk/messages/parts";
 import { LiveSearch } from "@/components/desk/kit/search-box";
-import { telHref } from "@/lib/contact";
+import { phoneText, telHref } from "@/lib/contact";
 import { EmptyState } from "@/components/desk/kit/states";
 import { PageHead } from "@/components/desk/ui";
 import { deliveryNote, groupByDay, snippet, stamp, timeLabel } from "@/lib/messages";
@@ -95,7 +95,7 @@ export default async function MessagesPage({ searchParams }: { searchParams?: { 
                 <div>
                   <h2>{convo.driver.name}</h2>
                   <p>
-                    {[convo.driver.truck, convo.driver.terminal, convo.driver.phone].filter(Boolean).join(" · ") || "No truck, terminal or phone on file"}
+                    {[convo.driver.truck, convo.driver.terminal, phoneText(convo.driver.phone)].filter(Boolean).join(" · ") || "No truck, terminal or phone on file"}
                   </p>
                 </div>
                 <Link href={`/drivers/${convo.driver.id}`} className="tl-btn sm">
@@ -141,7 +141,7 @@ export default async function MessagesPage({ searchParams }: { searchParams?: { 
                 <p className="ms-note">{deliveryNote(convo.bridged)}</p>
               ) : (
                 <p className="ms-note t-stale" role="note">
-                  Desk log only{convo.driver.phone ? <>: call or text <a href={telHref(convo.driver.phone)}>{convo.driver.phone}</a></> : null} <span>{deliveryNote(convo.bridged)}</span>
+                  Desk log only{convo.driver.phone ? <>: call or text <a href={telHref(convo.driver.phone)}>{phoneText(convo.driver.phone)}</a></> : null} <span>{deliveryNote(convo.bridged)}</span>
                 </p>
               )}
               <CanGate caps={["dispatch", "bill"]} banner who="A dispatcher or the accounting office" what="these messages">

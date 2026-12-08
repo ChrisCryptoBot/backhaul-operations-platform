@@ -40,7 +40,7 @@ describe.skipIf(!run)("load documents over the bridge", () => {
     process.env.BRIDGE_SUPABASE_SERVICE_KEY = "test-key-not-real";
     savedOrg = (await prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { bridgeOrgId: true } })).bridgeOrgId;
     await prisma.workspace.update({ where: { id: ws }, data: { bridgeOrgId: ORG } });
-    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Documents Test", phoneUserId: PHONE } })).id;
+    driverId = (await prisma.driver.create({ data: { workspaceId: ws, name: "Documents Test", phoneUserId: PHONE, licenseNeed: "none" } })).id;
     const like = await prisma.load.findFirstOrThrow({ where: { workspaceId: ws, loadNumber: "DM-40006" } });
     const { id: _id, createdAt: _c, updatedAt: _u, loadNumber: _n, ...rest } = like;
     void _id; void _c; void _u; void _n;

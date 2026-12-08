@@ -180,7 +180,7 @@ async function main() {
       workspaceId: WORKSPACE_ID,
       name,
       code,
-      phone: `555-01${String(i % 100).padStart(2, "0")}`,
+      phone: `(214) 555-01${String(i % 100).padStart(2, "0")}`,
       cdlClass: "A",
       cdlExpiry: new Date(now + between(30, 900) * DAY),
       medicalCardExpiry: new Date(now + between(20, 700) * DAY),

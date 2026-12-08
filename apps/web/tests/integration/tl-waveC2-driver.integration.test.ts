@@ -78,7 +78,7 @@ describe.skipIf(!run)("a driver's page, on the demo database", () => {
     expect(s.onTime).toEqual({ scored: 4, onTime: 3, rate: 0.75 });
     expect(s.worstLateMinutes).toBe(120); // arrived 11:00 for a window that closed at 09:00
     expect(s.empty).toMatchObject({ miles: 80, total: 600 });
-    expect(s.pay).toBe(250.5);
+    expect(s.pay).toEqual({ total: 250.5, unknown: 0 });
     expect(s.shortPaid).toEqual({ loads: 1, dollars: 60 });
     expect(d.recent.map((l) => l.loadNumber)).toEqual(["WC2D-LATE", "WC2D-ONTIME"]); // newest first
   });

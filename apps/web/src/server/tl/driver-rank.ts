@@ -1,5 +1,6 @@
 import { inScope, terminalFilter, type Terminals } from "@/lib/scope";
 import { prisma } from "@/lib/db";
+import { fleetLicenseNeed, withLicenseNeed } from "@/server/tl/license-need";
 import { driverBlocker, driverClashNotes, tripHoursOf, truckClashesIn } from "./dispatch";
 import { hosCheck, HOS_RANK, type HosState } from "@/lib/hos-check";
 import { truckBodyNote, truckFit } from "@/lib/load-fit";
@@ -68,6 +69,7 @@ export async function rankDrivers(load: RankLoad, workspaceId: string, terminal:
   const busyBy = await driverClashNotes(drivers.map((d) => d.id), load.id, load.stops);
   // Shifts are a caution beside the clash note: one batched read of the schedules, then each driver's own checked against this load's stops on the carrier's clock.
   const tz = await workspaceTimezone(workspaceId);
+  const fleetNeed = await fleetLicenseNeed(workspaceId);
   const stopTimes = load.stops.map((s) => ({ role: s.stopRole ?? s.stopType, earliest: s.timeWindowEarliest, latest: s.timeWindowLatest }));
   const first = stopTimes.map((s) => (s.earliest ?? s.latest)?.getTime()).filter((t): t is number => t != null);
   const schedules = first.length > 0 ? await loadSchedules(workspaceId, null, dateKeyOf(Math.min(...first), tz), dateKeyOf(Math.max(...first), tz)) : new Map();
@@ -96,7 +98,7 @@ export async function rankDrivers(load: RankLoad, workspaceId: string, terminal:
   const fits: Suggestion[] = [];
   const hosRankOf = new Map<string, number>();
   for (const d of drivers) {
-    const blocker = driverBlocker(d, new Date(), tripEnd);
+    const blocker = driverBlocker(withLicenseNeed(d, fleetNeed), new Date(), tripEnd);
     const busy = busyBy.get(d.id) ?? null;
     const payKind = d.defaultPayKind;
     const payRate = numOrNull(d.defaultPayRate);

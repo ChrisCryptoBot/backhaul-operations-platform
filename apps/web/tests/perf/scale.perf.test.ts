@@ -114,6 +114,9 @@ describe.runIf(run)("the desk at the size of a big fleet", () => {
   test("the lists read a page at a time", async () => {
     expect(await best(() => listTrucksPage({}))).toBeLessThan(400);
     expect(await best(() => listDriversPage({}))).toBeLessThan(400);
+    // Drivers plan 2.2: the papers filter and the papers sort are SQL over every driver in reach, then one page of rows.
+    expect(await best(() => listDriversPage({ papers: "soon" }))).toBeLessThan(400);
+    expect(await best(() => listDriversPage({ sort: "papers" }))).toBeLessThan(400);
     expect(await best(() => listTrucksPage({ q: "Unit 12" }))).toBeLessThan(500);
     expect(await best(() => listAudit({}))).toBeLessThan(400);
     expect(await best(() => listSettlements(undefined, { take: 50 }))).toBeLessThan(400);
