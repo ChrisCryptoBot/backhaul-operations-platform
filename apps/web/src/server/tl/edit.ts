@@ -226,6 +226,8 @@ export async function saveLoadDetails(loadId: string, values: LoadEditValues, no
         if (deal && truckChanged) {
           if (!["draft", "accepted"].includes(load.status)) return { ok: false, error: "A load that has started keeps its truck. Its rate and miles can still be corrected." };
           if (deal.vehicleId == null) return { ok: false, error: "Pick the truck that has this load." };
+          // Trucks plan 2.3: the truck's row is share-locked first, so an archive in flight either finishes before this reads (and the truck is not available) or waits and sees this load.
+          await tx.$queryRaw`select id from vehicles where id = ${deal.vehicleId} and workspace_id = ${workspaceId} for share`;
           const found = await tx.vehicle.findFirst({ where: { id: deal.vehicleId, workspaceId, archivedAt: null }, include: { costProfile: true } });
           if (!found) return { ok: false, error: "That truck is not available." };
           const fit = truckFit(specs, truckLimits(found));

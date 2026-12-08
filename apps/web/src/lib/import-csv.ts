@@ -72,7 +72,8 @@ const TRUCK_COLUMNS: Array<Column<keyof TruckValues>> = [
   { key: "tankGallons", label: "Fuel tanks (gal)", aliases: ["fueltanks", "fueltanksgal", "tankcapacity", "tankgallons", "tanksize", "fuelcapacity", "tanks"], example: "240" },
   { key: "hasLiftgate", label: "Liftgate", aliases: ["liftgate", "hasliftgate"], example: "no" },
   { key: "hasRamp", label: "Ramp", aliases: ["ramp", "hasramp"], example: "no" },
-  { key: "hasPalletJack", label: "Pallet jack", aliases: ["palletjack", "haspalletjack"], example: "no" }
+  { key: "hasPalletJack", label: "Pallet jack", aliases: ["palletjack", "haspalletjack"], example: "no" },
+  { key: "vin", label: "VIN", aliases: ["vin", "vinnumber", "serialnumber", "vehicleidentificationnumber"], example: "1FUJGLDR5CLBP8834" }
 ];
 
 /** "Truck" in a driver file is the truck they drive, by name; every other column is a driver form field of the same name. */
@@ -247,19 +248,34 @@ const labelOf = (kind: ImportKind) => (k: string) => COLUMNS[kind].find((c) => c
  * Trucks. `existingNames` are the names of trucks already in service (lower case): a truck with one of them, or with a name an earlier row of the file has,
  * is refused, as the Add truck form refuses it.
  */
-export function checkTruckRows(table: string[][], existingNames: ReadonlySet<string>): ImportCheck<TruckImport> {
+/**
+ * Trucks. `knownTerminals` (lower case), when given, are the terminals on the fleet's list: a truck named at one that is not on it is reported, never silently added (Trucks plan Q1, as for
+ * drivers). `reach.terminals` (Trucks plan 1.2): for someone limited to some terminals, a row must name one of theirs; null: no limit.
+ */
+/** `existingVins` (Trucks plan 4.1): the VINs already on the desk's trucks, archived ones too, upper case: a row with one of them is left out without saying which truck holds it. */
+export function checkTruckRows(table: string[][], existingNames: ReadonlySet<string>, knownTerminals: ReadonlySet<string> | null = null, reach: { terminals?: readonly string[] | null } = {}, existingVins: ReadonlySet<string> = new Set()): ImportCheck<TruckImport> {
   const seen = new Map<string, number>();
+  const seenVins = new Map<string, number>();
   return walk<TruckImport>("trucks", table, (cells, header, line) => {
     const raw: Record<string, string> = {};
     for (const c of TRUCK_COLUMNS) raw[c.key] = cellAt(cells, header, c.key);
     for (const k of ["hasLiftgate", "hasRamp", "hasPalletJack"]) raw[k] = asYes(raw[k]!);
     const check = validateTruck(raw);
     if (!check.ok) return { errors: messages(check.errors, labelOf("trucks")) };
+    const terminal = check.value.terminal.replace(/\s+/g, " ").trim();
+    if (knownTerminals && terminal && !knownTerminals.has(terminal.toLowerCase())) return { errors: [`Terminal: ${terminal} is not on the terminal list. An admin adds it in Settings, Terminals, then load the file again.`] };
+    const outside = reach.terminals != null ? terminalChoiceError(reach.terminals, terminal) : null;
+    if (outside) return { errors: [`Terminal: ${outside}`] };
     const key = check.value.name.toLowerCase();
     if (existingNames.has(key)) return { errors: [`Name: A truck named ${check.value.name} is already in service.`] };
     const first = seen.get(key);
     if (first !== undefined) return { errors: [`Name: ${check.value.name} is also on line ${first} of this file.`] };
+    const vin = check.value.vin;
+    if (vin && existingVins.has(vin)) return { errors: ["VIN: That VIN is already on another truck on this desk."] };
+    const firstVin = vin ? seenVins.get(vin) : undefined;
+    if (firstVin !== undefined) return { errors: [`VIN: ${vin} is also on line ${firstVin} of this file.`] };
     seen.set(key, line);
+    if (vin) seenVins.set(vin, line);
     return { item: { values: check.value, mpg: check.mpg, specs: check.specs } };
   });
 }

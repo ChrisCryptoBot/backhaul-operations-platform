@@ -132,7 +132,7 @@ export function IntegrationsPanel({
       setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !k.startsWith(`${r.provider}:`))));
       setError("");
       const im = got.value.imported;
-      const added = im?.ok ? ` Imported ${im.trucks} ${im.trucks === 1 ? "truck" : "trucks"} and ${im.drivers} ${im.drivers === 1 ? "driver" : "drivers"}; ${im.onMap} on the map.${im.skippedTrucks + im.skippedDrivers > 0 ? ` ${im.skippedTrucks + im.skippedDrivers} left out: the plan is full.` : ""}` : im ? ` The fleet could not be imported: ${im.error}` : "";
+      const added = im?.ok ? ` Imported ${im.trucks} ${im.trucks === 1 ? "truck" : "trucks"} and ${im.drivers} ${im.drivers === 1 ? "driver" : "drivers"}; ${im.onMap} on the map.${im.skippedTrucks + im.skippedDrivers > 0 ? ` ${im.skippedTrucks + im.skippedDrivers} left out: the plan is full.` : ""}${im.duplicates > 0 ? ` ${im.duplicates} listed twice by the ELD, added once.` : ""}` : im ? ` The fleet could not be imported: ${im.error}` : "";
       toast({ text: (got.value.sandbox && got.value.connected ? `${r.name} keys saved. Connected to the simulator.` : `${r.name} keys saved.`) + added, tone: im && !im.ok ? "plain" : "ok" });
       router.refresh();
     });
@@ -292,7 +292,7 @@ export function IntegrationsPanel({
                                       if (!got.ok) return setError(got.message);
                                       if (!got.value.ok) return setError(got.value.error);
                                       setError("");
-                                      toast({ text: `Imported ${got.value.trucks} ${got.value.trucks === 1 ? "truck" : "trucks"} and ${got.value.drivers} ${got.value.drivers === 1 ? "driver" : "drivers"}; ${got.value.onMap} on the map.`, tone: "ok" });
+                                      toast({ text: `Imported ${got.value.trucks} ${got.value.trucks === 1 ? "truck" : "trucks"} and ${got.value.drivers} ${got.value.drivers === 1 ? "driver" : "drivers"}; ${got.value.onMap} on the map.${got.value.duplicates > 0 ? ` ${got.value.duplicates} listed twice by the ELD, added once.` : ""}`, tone: "ok" });
                                       router.refresh();
                                     })
                                   }>

@@ -10,7 +10,7 @@ import { ALL_VEHICLE_CATEGORIES, getCostProfileIndustryHydrationStrings, getVehi
 import { centralInstant, centralParts } from "./zoned";
 import { TERMINAL_MAX_LENGTH } from "./terminal";
 import { isLicenseNeed } from "./clearance";
-import { readDecimal } from "./numbers";
+import { readDecimal, readWhole } from "./numbers";
 import { isTaxClassification, POSTAL_STATES, TIN_STATUSES, TIN_TYPES } from "./form1099";
 
 /**
@@ -238,8 +238,27 @@ export type TruckValues = {
   hasLiftgate: string;
   hasRamp: string;
   hasPalletJack: string;
+  /** Trucks plan 4.1: the vehicle identification number (49 CFR 396.3(b)(1) asks for the serial number). Blank when not known. */
+  vin: string;
 };
-export const BLANK_TRUCK: TruckValues = { name: "", type: "", mpg: "", fuelType: "", homeBaseAddress: "", terminal: "", make: "", model: "", year: "", payloadLbs: "", maxLengthFt: "", maxWidthFt: "", maxHeightIn: "", tankGallons: "", hasLiftgate: "", hasRamp: "", hasPalletJack: "" };
+export const BLANK_TRUCK: TruckValues = { name: "", type: "", mpg: "", fuelType: "", homeBaseAddress: "", terminal: "", make: "", model: "", year: "", payloadLbs: "", maxLengthFt: "", maxWidthFt: "", maxHeightIn: "", tankGallons: "", hasLiftgate: "", hasRamp: "", hasPalletJack: "", vin: "" };
+
+/** A VIN as stored: no spaces or dashes, upper case. */
+export const normalizeVin = (raw: string | null | undefined): string => (raw ?? "").replace(/[\s-]+/g, "").toUpperCase();
+/** 17 letters and digits, never I, O or Q (as the trailer form: lib/trailer-forms.ts). */
+export const VIN_FORMAT = /^[A-HJ-NPR-Z0-9]{17}$/;
+const VIN_VALUE: Record<string, number> = { A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8, J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9, S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9 };
+const VIN_WEIGHT = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+/**
+ * Whether a well-formed VIN's 9th character is its check digit (49 CFR 565.15: each character's value times its position's weight, summed, remainder of 11, 10 written X). A mismatch is
+ * a warning only (Q4): a VIN from outside North America, or older than 1981, need not carry one.
+ */
+export function vinCheckDigitOk(vin: string): boolean {
+  if (!VIN_FORMAT.test(vin)) return false;
+  const sum = [...vin].reduce((t, c, i) => t + (/\d/.test(c) ? Number(c) : (VIN_VALUE[c] ?? 0)) * VIN_WEIGHT[i]!, 0);
+  const r = sum % 11;
+  return vin[8] === (r === 10 ? "X" : String(r));
+}
 
 /** The numbers a truck's specs come to once checked. */
 export type TruckSpecs = { year: number | null; payloadLbs: number | null; maxLengthFt: number | null; maxWidthFt: number | null; maxHeightIn: number | null; tankGallons: number | null };
@@ -284,16 +303,18 @@ export function validateTruck(input: Raw): TruckCheck {
     tankGallons: str(input.tankGallons),
     hasLiftgate: str(input.hasLiftgate) === "yes" ? "yes" : "",
     hasRamp: str(input.hasRamp) === "yes" ? "yes" : "",
-    hasPalletJack: str(input.hasPalletJack) === "yes" ? "yes" : ""
+    hasPalletJack: str(input.hasPalletJack) === "yes" ? "yes" : "",
+    vin: normalizeVin(str(input.vin))
   };
   const errors: Partial<Record<keyof TruckValues, string>> = {};
+  if (v.vin && !VIN_FORMAT.test(v.vin)) errors.vin = "A VIN is 17 letters and digits, never I, O or Q.";
   if (v.name.length < 1) errors.name = "Give the truck a name, for example Unit 104.";
   else if (v.name.length > 40) errors.name = "That name is too long.";
   if (v.type && !TRUCK_TYPES.some((t) => t.key === v.type)) errors.type = "Pick a type from the list.";
   if (v.fuelType && !FUEL_TYPES.some((t) => t.key === v.fuelType)) errors.fuelType = "Pick a fuel from the list.";
   let mpg: number | null = null;
   if (v.mpg) {
-    const n = Number(v.mpg);
+    const n = readDecimal(v.mpg) ?? Number.NaN;
     if (!Number.isFinite(n) || n < 2 || n > 40) errors.mpg = "Miles per gallon between 2 and 40.";
     else mpg = n;
   }
@@ -302,7 +323,8 @@ export function validateTruck(input: Raw): TruckCheck {
   if (v.model.length > 60) errors.model = "That model is too long.";
   const spec = (key: "year" | "payloadLbs" | "maxLengthFt" | "maxWidthFt" | "maxHeightIn" | "tankGallons", min: number, max: number, whole: boolean, message: string): number | null => {
     if (!v[key]) return null;
-    const n = Number(v[key]);
+    // Trucks plan 4.2: read strictly ("0x10", "1e1" are not numbers).
+    const n = (whole ? readWhole(v[key]) : readDecimal(v[key])) ?? Number.NaN;
     if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) {
       errors[key] = message;
       return null;
@@ -474,7 +496,7 @@ export function validateProfile(input: Raw): ProfileCheck {
       numbers[f.key] = null;
       continue;
     }
-    const n = Number(raw);
+    const n = readDecimal(raw) ?? Number.NaN;
     if (!Number.isFinite(n)) errors[f.key] = "A number.";
     else if (f.whole && !Number.isInteger(n)) errors[f.key] = "Whole numbers only.";
     else if (n < f.min || n > f.max) errors[f.key] = `Between ${f.min} and ${f.max}.`;
@@ -601,7 +623,7 @@ export function previewOf(input: Raw, base: Partial<CostProfileMathInput> = {}):
   const numbers = {} as ProfileNumbers;
   for (const f of PROFILE_FIELDS) {
     const raw = str(input[f.key]);
-    const n = Number(raw);
+    const n = readDecimal(raw) ?? Number.NaN;
     numbers[f.key] = raw !== "" && Number.isFinite(n) && n >= 0 && profileFieldApplies(f.key, choices) ? n : null;
   }
   if (choices.insuranceItemised) numbers.monthlyInsurance = INSURANCE_BUCKETS.reduce((s, k) => s + (numbers[k] ?? 0), 0);

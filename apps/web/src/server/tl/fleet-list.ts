@@ -39,11 +39,18 @@ const truckOrder = (key: TruckSort, dir: SortDir): Prisma.VehicleOrderByWithRela
   }
 };
 
-/** `terminal`: only that terminal's trucks (null / omitted = all of them). */
-export type TruckPageQuery = { q?: string; sort?: string; page?: number; pageSize?: number; terminal?: Terminals; /** Only these trucks (the ones inside a radius search). */ onlyIds?: string[] };
+/** The sorts that read a truck's cost profile: what it costs to run is shown only to someone who dispatches or bills (Trucks plan Q2). */
+export const TRUCK_COST_SORTS: readonly TruckSort[] = ["fuel", "planned", "breakEven", "survival", "detention"];
+
+/**
+ * `terminal`: only that terminal's trucks (null / omitted = all of them). `seesCost` (Trucks plan Q2, dispatch or billing_details): false leaves every cost-profile figure out of the rows, on
+ * the server, and a sort by one of them reads as the default sort.
+ */
+export type TruckPageQuery = { q?: string; sort?: string; page?: number; pageSize?: number; terminal?: Terminals; /** Only these trucks (the ones inside a radius search). */ onlyIds?: string[]; seesCost?: boolean };
 
 export async function listTrucksPage(query: TruckPageQuery = {}, workspaceId = currentWorkspaceId()) {
-  const sort = asSort(query.sort, TRUCK_SORTS, { key: "truck", dir: "asc" });
+  const seesCost = query.seesCost !== false;
+  const sort = asSort(query.sort && (seesCost || !TRUCK_COST_SORTS.includes(query.sort as TruckSort)) ? query.sort : undefined, TRUCK_SORTS, { key: "truck", dir: "asc" });
   const pageSize = query.pageSize ?? FLEET_PAGE_SIZE;
   const q = query.q?.trim() ?? "";
   const where: Prisma.VehicleWhereInput = { workspaceId, ...(query.onlyIds ? { id: { in: query.onlyIds } } : {}), ...(query.terminal != null ? { terminal: terminalFilter(query.terminal) } : {}), ...(q ? { AND: terms(q).map((t) => ({ OR: [contains("name", t), contains("type", t), contains("make", t), contains("model", t)] })) } : {}) };
@@ -77,16 +84,16 @@ export async function listTrucksPage(query: TruckPageQuery = {}, workspaceId = c
     model: t.model,
     year: t.year,
     mpg: numOrNull(t.mpg),
-    fuelPrice: numOrNull(t.costProfile?.lastFuelPricePerGallon),
-    breakEvenRpm: numOrNull(t.costProfile?.breakEvenRpm),
-    survivalFloorRpm: numOrNull(t.costProfile?.survivalFloorRpm),
-    monthlyMiles: numOrNull(t.costProfile?.estimatedMonthlyMiles),
+    fuelPrice: seesCost ? numOrNull(t.costProfile?.lastFuelPricePerGallon) : null,
+    breakEvenRpm: seesCost ? numOrNull(t.costProfile?.breakEvenRpm) : null,
+    survivalFloorRpm: seesCost ? numOrNull(t.costProfile?.survivalFloorRpm) : null,
+    monthlyMiles: seesCost ? numOrNull(t.costProfile?.estimatedMonthlyMiles) : null,
     archetype: t.costProfile?.archetype ?? null,
     archived: t.archivedAt != null,
     homeBase: t.homeBaseAddress,
     terminal: t.terminal,
     fuelType: t.fuelType,
-    detentionRate: numOrNull(t.costProfile?.detentionHourlyRate),
+    detentionRate: seesCost ? numOrNull(t.costProfile?.detentionHourlyRate) : null,
     loads: loadsOf.get(t.id)?.all ?? 0,
     open: loadsOf.get(t.id)?.open ?? 0
   }));

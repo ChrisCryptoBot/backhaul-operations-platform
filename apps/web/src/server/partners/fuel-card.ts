@@ -71,7 +71,7 @@ export async function saveFuelCard(vehicleId: string, provider: string, accountI
   if (before.Card === after.Card && before.Account === after.Account) return { ok: true, changed: false };
   await prisma.$transaction(async (tx) => {
     await tx.costProfile.update({ where: { vehicleId }, data: { fuelCardProvider: p || null, fuelCardAccountId: a || null } });
-    await recordAudit({ entity: "fleet", action: "cost_profile_changed", summary: `${truck.name}: fuel card ${p ? `set to ${providerName(p)}` : "cleared"}`, before, after, at: now, workspaceId }, tx);
+    await recordAudit({ entity: "fleet", entityId: vehicleId, action: "cost_profile_changed", summary: `${truck.name}: fuel card ${p ? `set to ${providerName(p)}` : "cleared"}`, before, after, at: now, workspaceId }, tx);
   });
   return { ok: true, changed: true };
 }

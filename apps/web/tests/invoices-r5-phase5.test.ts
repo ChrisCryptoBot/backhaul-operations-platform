@@ -9,7 +9,8 @@ import { termsLabel, TERMS_NOT_ON_FILE } from "../src/lib/invoicing";
 describe("Invoices review Phase 5", () => {
   test("factoring and accounting calls are held to the partner timeout, as payroll's are (finding 13)", () => {
     // Fuel review 3.2: a fuel card read is cut off too, so one hung account cannot hold a run of hundreds.
-    expect([...TIMED_CAPABILITIES].sort()).toEqual(["accounting", "factoring", "fuel_card", "ifta", "payroll"]);
+    // Trucks review m2: and the ELD, so a hung sync cannot hold a Sync click or the fleet import.
+    expect([...TIMED_CAPABILITIES].sort()).toEqual(["accounting", "eld", "factoring", "fuel_card", "ifta", "payroll"]);
   });
 
   test("raceTimeout answers the fallback for a hung or throwing call, and the call's own answer otherwise", async () => {

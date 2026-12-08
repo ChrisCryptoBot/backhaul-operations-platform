@@ -1,9 +1,8 @@
-import { currentAllowed } from "@/server/tl/scope";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import React from "react";
 import { getTruckDetail } from "@/server/tl/fleet";
-import { listAudit } from "@/server/tl/audit";
+import { listTruckAudit } from "@/server/tl/audit";
 import { Card, PageHead, StatusChip } from "@/components/desk/ui";
 import { CostProfileForm, TruckForm, TruckRowActions } from "@/components/desk/fleet-forms";
 import { ACTION_LABEL } from "@/lib/audit-diff";
@@ -21,6 +20,9 @@ import { workspaceTimezone } from "@/server/tl/zone";
 import { getTruckWhere } from "@/server/tl/whereabouts";
 import { currentTerminal } from "@/server/tl/terminal";
 import { currentWorkspaceId } from "@/server/tl/workspace";
+import { requirePage } from "@/server/tl/access";
+import { canAny } from "@/lib/roles";
+import { truckTerminalChoices } from "@/server/tl/fleet";
 
 const TABS = [
   { key: "where", label: "Where it is" },
@@ -35,11 +37,16 @@ const TABS = [
  * open (`?tab=cost`), and only that tab's data is read.
  */
 export default async function TruckPage({ params, searchParams }: { params: { id: string }; searchParams?: { tab?: string; days?: string } }) {
+  const me = await requirePage("read");
+  // Q2 = C (Trucks review): the cost profile and its floors only with dispatch or billing_details; anyone else has no Cost & floor tab.
+  const seesCost = canAny(me.role, me.grants, ["dispatch", "billing_details"]);
   const d = await getTruckDetail(params.id);
   if (!d) notFound();
   const t = d.vehicle;
-  const tab = TABS.find((x) => x.key === searchParams?.tab)?.key ?? "where";
-  const history = tab === "details" ? (await listAudit({ group: "fleet", q: t.name ?? "", pageSize: 8 }, undefined, await currentTerminal(), (await currentAllowed()) == null)).rows : [];
+  const tabs = seesCost ? TABS : TABS.filter((x) => x.key !== "cost");
+  const tab = tabs.find((x) => x.key === searchParams?.tab)?.key ?? "where";
+  // Trucks plan 3.2: its own history by id (a rename keeps it, "Unit 1" never shows "Unit 10"'s), with the money left out for someone who may not see it.
+  const history = tab === "details" ? await listTruckAudit(t.id, t.name ?? "", { seesCost }) : [];
   const here = tab === "where" ? (await getTruckWhere([t.id], currentWorkspaceId(), await currentTerminal())).get(t.id) : undefined;
   const days = historyDays(searchParams?.days);
   const past = tab === "history" ? await getTruckHistory(t.id, days) : null;
@@ -51,14 +58,14 @@ export default async function TruckPage({ params, searchParams }: { params: { id
         <Link href="/fleet" className="tl-btn">All trucks</Link>
       </PageHead>
 
-      <UnitTabs tabs={TABS} active={tab} label="Truck" />
+      <UnitTabs tabs={tabs} active={tab} label="Truck" />
       {t.archivedAt && tab !== "details" ? <p className="tl-note">This truck is archived. <Link href={`/fleet/${t.id}?tab=details`}>Restore it in Details &amp; changes</Link>.</p> : null}
 
       {tab === "where" ? (
         here ? <UnitWherePanel u={here} /> : <p className="tl-note">Could not read where this truck is.</p>
       ) : null}
 
-      {tab === "history" && past ? <UnitHistoryPanel unit={{ kind: "truck", id: t.id, name: t.name ?? "Truck" }} entries={past.entries} days={days} openLoads={past.openLoads} clock={zoneAbbr(await workspaceTimezone(currentWorkspaceId()))} basePath={`/fleet/${t.id}`} /> : null}
+      {tab === "history" && past ? <UnitHistoryPanel unit={{ kind: "truck", id: t.id, name: t.name ?? "Truck" }} entries={past.entries} days={days} openLoads={past.openLoads} clock={zoneAbbr(await workspaceTimezone(currentWorkspaceId()))} basePath={`/fleet/${t.id}`} capped={past.capped} /> : null}
 
       {tab === "cost" ? (
         <div id="panel-cost" role="tabpanel" aria-labelledby="tab-cost">
@@ -90,7 +97,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
         <p className="tl-note" style={{ marginBottom: 14, maxWidth: "72ch" }}>
           What it costs to keep this truck running. The break-even floor is what every load on it is measured against; change a number and the floor on the right moves before you save.
         </p>
-        <CostProfileForm vehicleId={t.id} vehicleType={t.type} mpg={t.mpg == null ? null : num(t.mpg)} numbers={d.numbers} choices={d.choices} base={d.base} stored={d.stored ? { breakEven: d.stored.breakEven, survival: d.stored.survival } : null} openLoads={open} fuelType={t.fuelType} homeBase={t.homeBaseAddress} />
+        <CostProfileForm vehicleId={t.id} vehicleType={t.type} mpg={t.mpg == null ? null : num(t.mpg)} numbers={d.numbers} choices={d.choices} base={d.base} stored={d.stored ? { breakEven: d.stored.breakEven, survival: d.stored.survival } : null} openLoads={open} fuelType={t.fuelType} homeBase={t.homeBaseAddress} fingerprint={d.profileFingerprint} />
       </Card>
       </CanGate>
 
@@ -139,6 +146,7 @@ export default async function TruckPage({ params, searchParams }: { params: { id
         action={<TruckRowActions hideOpen truck={{ id: t.id, name: t.name, archived: t.archivedAt != null, open }} />}>
         <TruckForm
           inline
+          terminals={tab === "details" ? await truckTerminalChoices() : { names: [], limited: false }}
           truck={{
             id: t.id,
             name: t.name,
@@ -157,7 +165,9 @@ export default async function TruckPage({ params, searchParams }: { params: { id
             tankCapacityGallons: t.tankCapacityGallons == null ? null : num(t.tankCapacityGallons),
             hasLiftgate: t.hasLiftgate,
             hasRamp: t.hasRamp,
-            hasPalletJack: t.hasPalletJack
+            hasPalletJack: t.hasPalletJack,
+            vin: t.vin,
+            fingerprint: d.fingerprint
           }}
         />
       </Card>

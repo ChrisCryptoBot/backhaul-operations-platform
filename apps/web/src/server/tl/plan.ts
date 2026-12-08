@@ -68,8 +68,9 @@ export async function planSummary(workspaceId = currentWorkspaceId()) {
 }
 
 /** For an Add button: how many of a kind are in use against the limit, so it can say "2 of 3" and stop at the limit. */
-export async function unitUse(kind: UnitKind, workspaceId = currentWorkspaceId()): Promise<UnitUse> {
-  const [chosen, used] = await Promise.all([workspacePlan(workspaceId), unitsInService(kind, workspaceId)]);
+export async function unitUse(kind: UnitKind, workspaceId = currentWorkspaceId(), db: Db = prisma): Promise<UnitUse> {
+  // `db`: a transaction that holds the workspace lock reads the counts it is about to change (Trucks plan 2.5).
+  const [chosen, used] = await Promise.all([workspacePlan(workspaceId, db), unitsInService(kind, workspaceId, db)]);
   const limit = limitOf(effectivePlan(chosen), kind);
   return { kind, word: UNIT_WORD[kind][1], used, limit, full: limit != null && used >= limit };
 }

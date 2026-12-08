@@ -322,7 +322,9 @@ export async function assignDriver(
       }
     }
     // Only while the load still has no truck: one set by someone else in the meantime is theirs to keep.
-    const truckSet = truck ? (await tx.load.updateMany({ where: { id: load.id, workspaceId, vehicleId: null }, data: { vehicleId: truck.id } })).count === 1 : false;
+    // Trucks plan 2.3: and only while the truck is still in service, read under a share lock on its row, so an archive at the same moment never leaves this load on an archived truck.
+    const truckLive = truck ? (await tx.$queryRaw<Array<{ id: string }>>`select id from vehicles where id = ${truck.id} and workspace_id = ${workspaceId} and archived_at is null for share`).length === 1 : false;
+    const truckSet = truck && truckLive ? (await tx.load.updateMany({ where: { id: load.id, workspaceId, vehicleId: null }, data: { vehicleId: truck.id } })).count === 1 : false;
     const saved = prev
       ? await tx.assignment.update({
           where: { loadId: load.id },

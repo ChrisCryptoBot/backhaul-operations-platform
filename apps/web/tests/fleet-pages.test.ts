@@ -57,3 +57,90 @@ describe("the actions live beside what they change", () => {
     expect(s.match(/title="Changes"/g)).toHaveLength(1);
   });
 });
+
+/** Trucks review Phase 1: a truck's terminal is picked from the person's own list (Q1 = A), and its money is seen with dispatch or billing details (Q2 = C). */
+describe("a truck's terminal and its money", () => {
+  const forms = read("src/components/desk/fleet-forms.tsx");
+  const fields = forms.slice(forms.indexOf("function TruckFields"), forms.indexOf("export type TruckInfo"));
+  it("is a select fed by the server page, never a typed name or the shell's whole list", () => {
+    expect(fields).toContain('<Field label="Terminal"');
+    expect(fields).toMatch(/<select value=\{values\.terminal\}/);
+    expect(fields).toContain("terminals.names");
+    expect(fields).not.toContain("TERMINAL_LIST_ID");
+    expect(fields).not.toContain("useTerminalNames");
+    expect(fields).not.toContain("type a new one");
+    for (const p of ["src/app/(desk)/fleet/page.tsx", "src/app/(desk)/fleet/[id]/page.tsx"]) expect(read(p)).toContain("truckTerminalChoices()");
+  });
+  it("hides the money columns, sorts and the Cost & floor tab without dispatch or billing details", () => {
+    const list = read("src/app/(desk)/fleet/page.tsx");
+    expect(list).toContain('canAny(me.role, me.grants, ["dispatch", "billing_details"])');
+    expect(list).toContain("seesCost });");
+    const unit = read("src/app/(desk)/fleet/[id]/page.tsx");
+    expect(unit).toContain('canAny(me.role, me.grants, ["dispatch", "billing_details"])');
+    expect(unit).toContain('TABS.filter((x) => x.key !== "cost")');
+  });
+  it("lets only someone who may import count the trucks still to place", () => {
+    expect(read("src/app/(desk)/fleet/import/page.tsx")).toContain("mayImport ? await toLocate() : 0");
+  });
+});
+
+/** Trucks review Phase 2: the forms carry what they opened with, "nothing changed" ignores it, "Saved." means a save, and a refused Undo says so. */
+describe("a truck's forms after someone else's save", () => {
+  const forms = read("src/components/desk/fleet-forms.tsx");
+  it("compares values without the fingerprint and shows Saved. only after a save in this visit", () => {
+    expect(forms).toContain("JSON.stringify(withoutPrint(values)) === JSON.stringify(withoutPrint(truckValues(truck)))");
+    expect(forms).toContain("JSON.stringify(withoutPrint(values)) === JSON.stringify(withoutPrint(start0))");
+    expect(forms).toContain('{unchanged && savedNow ? <span className="tl-sub">Saved.</span> : null}');
+    expect(forms).not.toContain("unchanged && stored ?");
+  });
+  it("reads the Undo's answer and shows a refusal", () => {
+    const row = forms.slice(forms.indexOf("export function TruckRowActions"));
+    const undo = row.slice(row.indexOf('label: "Undo"'), row.indexOf('label: "Undo"') + 500);
+    expect(undo).toContain("const back = await setTruckArchivedAction(truck.id, !archived);");
+    expect(undo).toContain('if (!back.ok) toast({ text: back.error, tone: "bad" });');
+  });
+  it("sends the fingerprints from the truck page", () => {
+    const unit = read("src/app/(desk)/fleet/[id]/page.tsx");
+    expect(unit).toContain("fingerprint={d.profileFingerprint}");
+    expect(unit).toContain("fingerprint: d.fingerprint");
+  });
+});
+
+describe("an ELD roster that lists a unit twice", () => {
+  it("keeps each unit once, by its first key that was already seen", async () => {
+    const { uniqueBy } = await import("@/server/partners/eld-import");
+    const v = (id: string, vin: string | null, number: string) => ({ id, vin, number });
+    const keys = [(x: ReturnType<typeof v>) => x.id, (x: ReturnType<typeof v>) => x.vin, (x: ReturnType<typeof v>) => x.number.toLowerCase()];
+    const out = uniqueBy([v("1", "A", "101"), v("1", "B", "102"), v("2", "A", "103"), v("3", null, "101"), v("4", null, "104")], keys);
+    expect(out.kept.map((x) => x.id)).toEqual(["1", "4"]);
+    expect(out.dropped).toBe(3);
+  });
+});
+
+/** Trucks review Phase 4.4 and 4.5: the /fleet polish and the history's caps and days. */
+describe("the Trucks list and a truck's history", () => {
+  const list = read("src/app/(desk)/fleet/page.tsx");
+  it("shows Import only to someone who may import", () => {
+    expect(list).toContain('const mayImport = canAny(me.role, me.grants, ["dispatch"]);');
+    expect(list).toContain('{mayImport ? <Link href="/fleet/import" className="tl-btn">Import from a file</Link> : null}');
+  });
+  it("marks the sort in force, the default too, as Drivers does", () => {
+    expect(list).toContain("const sortParam = { key: pageData.sort.key as string, dir: pageData.sort.dir };");
+    expect(list).not.toContain("searchParams?.sort ? { key: pageData.sort.key");
+  });
+  it("says No truck matches for a search that finds nothing, and No trucks yet only for an empty fleet", () => {
+    expect(list).toContain('title="No truck matches"');
+    expect(list).toContain("pageData.q || nearText ?");
+  });
+  it("writes the Idling time exactly beside its cash", () => {
+    expect(list).toContain("durationText(l.minutes)");
+    expect(list).not.toContain("idleShort(");
+  });
+  it("splits a stay across days on the workspace clock and says when a kind is capped", () => {
+    const panel = read("src/components/desk/unit-history.tsx");
+    expect(panel).not.toContain("toDateString()");
+    expect(panel).toContain("dayYear(new Date(e.until)) === dayYear(new Date(e.at))");
+    expect(panel).toContain("Showing the latest");
+    expect(read("src/server/tl/asset-history.ts")).toContain("take: HISTORY_CAP.calls + 1");
+  });
+});

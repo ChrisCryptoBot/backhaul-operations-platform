@@ -14,6 +14,8 @@ import { fixAge, mphText, whereIs, type Fix, type KnownStop, type UnitWhere } fr
 import { numOrNull } from "./convert";
 import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
+import { allowedFor } from "./scope";
+import { truckInScope } from "@/server/partners/fuel-scope";
 import { workspaceTimezone } from "./zone";
 
 /**
@@ -164,10 +166,19 @@ const STOP_SELECT = {
   select: { stopSequence: true, stopRole: true, stopType: true, facilityName: true, addressString: true, lat: true, lng: true, arrivedAt: true, timeWindowEarliest: true, timeWindowLatest: true }
 };
 
-/** Where each of these trucks is and what it is doing. Trucks with no position are still answered (with `where: null`). */
-export async function getTruckWhere(ids: string[], workspaceId = currentWorkspaceId(), terminal: Terminals = null, now = new Date()): Promise<Map<string, UnitWhere>> {
+/**
+ * Where each of these trucks is and what it is doing. Trucks with no position are still answered (with `where: null`). Trucks plan 1.1: a truck outside the person's terminals is not answered
+ * (an id alone never reads its position, trailers or loads); `allowed` stands in for the request's limit in tests.
+ */
+export async function getTruckWhere(ids: string[], workspaceId = currentWorkspaceId(), terminal: Terminals = null, now = new Date(), allowed?: Terminals): Promise<Map<string, UnitWhere>> {
   const out = new Map<string, UnitWhere>();
   if (ids.length === 0) return out;
+  const al = await allowedFor(workspaceId, allowed);
+  if (al != null) {
+    const mine = await prisma.vehicle.findMany({ where: { workspaceId, id: { in: ids }, ...truckInScope(al) }, select: { id: true } });
+    ids = mine.map((t) => t.id);
+    if (ids.length === 0) return out;
+  }
   const [trucks, trailers, loads, fleetPrice] = await Promise.all([
     prisma.vehicle.findMany({
       where: { workspaceId, id: { in: ids } },
@@ -183,7 +194,8 @@ export async function getTruckWhere(ids: string[], workspaceId = currentWorkspac
       where: { workspaceId, deletedAt: null, vehicleId: { in: ids }, status: { in: OPEN_LOAD } },
       select: { id: true, loadNumber: true, status: true, vehicleId: true, originAddress: true, destinationAddress: true, loadedMiles: true, stops: STOP_SELECT }
     }),
-    fleetFuelPrice(workspaceId, terminal)
+    // The header's view, else the person's own terminals: a limited person's idle lines are priced from their trucks, never the whole fleet's.
+    fleetFuelPrice(workspaceId, terminal ?? al)
   ]);
   const fixes = trucks.map((t) => fixOf(t)).filter((f): f is Fix => f != null);
   const [stops, tz] = await Promise.all([knownStopsNear(fixes, workspaceId, now), workspaceTimezone(workspaceId)]);

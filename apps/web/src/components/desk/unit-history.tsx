@@ -17,10 +17,12 @@ const timeOf = (ms: number): string => new Date(ms).toLocaleTimeString("en-US", 
 
 function when(e: HistoryEntry): string {
   if (e.until == null || (e.kind !== "stay" && e.kind !== "dropped")) return timeOf(e.at);
-  return e.ongoing ? `${timeOf(e.at)} → now` : `${timeOf(e.at)} → ${new Date(e.until).toDateString() === new Date(e.at).toDateString() ? timeOf(e.until) : `${dayYear(new Date(e.until))} ${timeOf(e.until)}`}`;
+  return e.ongoing ? `${timeOf(e.at)} → now` : `${timeOf(e.at)} → ${dayYear(new Date(e.until)) === dayYear(new Date(e.at)) ? timeOf(e.until) : `${dayYear(new Date(e.until))} ${timeOf(e.until)}`}`;
 }
 
-export function UnitHistoryPanel({ unit, entries, days, openLoads, clock, basePath }: { unit: { kind: "truck" | "trailer"; id: string; name: string }; entries: HistoryEntry[]; days: number; openLoads: Array<{ id: string; number: string }>; clock: string; basePath: string }) {
+const CAPPED_WORD: Record<string, string> = { stays: "stops", calls: "check calls", moves: "hooks and drops", loads: "loads" };
+
+export function UnitHistoryPanel({ unit, entries, days, openLoads, clock, basePath, capped }: { unit: { kind: "truck" | "trailer"; id: string; name: string }; entries: HistoryEntry[]; days: number; openLoads: Array<{ id: string; number: string }>; clock: string; basePath: string; /** Trucks plan 4.5: kinds with more in the range than are shown. */ capped?: Partial<Record<string, number>> }) {
   const groups = byDay(entries, (ms) => dayYear(new Date(ms)));
   return (
     <div id="panel-history" role="tabpanel" aria-labelledby="tab-history">
@@ -40,6 +42,15 @@ export function UnitHistoryPanel({ unit, entries, days, openLoads, clock, basePa
         <span className="tl-sub" style={{ marginLeft: 8 }}>{entries.length} {entries.length === 1 ? "entry" : "entries"} · times on the {zoneAbbr(activeTz())} clock</span>
       </div>
 
+      {capped && Object.keys(capped).length > 0 ? (
+        <p className="tl-note u-mb10">
+          Showing the latest{" "}
+          {Object.entries(capped)
+            .map(([k, n]) => `${(n ?? 0).toLocaleString("en-US")} ${CAPPED_WORD[k] ?? k}`)
+            .join(", ")}
+          ; older ones in this range are not listed.
+        </p>
+      ) : null}
       {groups.length === 0 ? (
         <Card>
           <p className="tl-note">Nothing recorded for the last {days} days. {unit.kind === "truck" ? "A tractor's stops are kept from the first ELD read after this was switched on, and its stops for loads as they are reached." : "A trailer's hooks and drops are kept from the day this was switched on."} Check calls appear as soon as one is logged.</p>

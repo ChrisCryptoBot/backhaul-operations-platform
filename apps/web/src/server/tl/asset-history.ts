@@ -9,17 +9,26 @@ import { whereIs, type KnownStop } from "@/lib/whereabouts";
 import { numOrNull } from "./convert";
 import { knownStopsNear } from "./whereabouts";
 import { currentWorkspaceId } from "./workspace";
+import { allowedFor } from "./scope";
+import { truckInScope } from "@/server/partners/fuel-scope";
+import type { Terminals } from "@/lib/scope";
 
 /**
  * The history of one truck or trailer, assembled for its History tab: where it stood and for how long (a tractor's stays), the check calls made about it, the stops it reached for its loads and who
  * drove them, and for a trailer which tractor pulled it and where it was left. Everything is read for this one unit and the window asked for, and the places are named from the stops of the fleet's own
  * loads and the offline gazetteer (no map provider). History starts when each source started being kept: stays and hooks from the day this shipped, calls from the first one logged.
  */
+export type CappedKind = "stays" | "calls" | "moves" | "loads";
+/** How many of each kind a truck's history shows: one more is read, so exactly this many is not called capped. */
+export const HISTORY_CAP: Record<CappedKind, number> = { stays: 300, calls: 300, moves: 200, loads: 100 };
+
 export type AssetHistory = {
   entries: HistoryEntry[];
   days: number;
   /** The unit's open loads, for the check-call form to tie a call to one. */
   openLoads: Array<{ id: string; number: string }>;
+  /** Trucks plan 4.5: the kinds that had more in the range than are shown, with how many are shown (the latest). Absent: everything is shown. */
+  capped?: Partial<Record<CappedKind, number>>;
 };
 
 const DAY = 86_400_000;
@@ -73,15 +82,26 @@ const loadSelect = {
   assignment: { select: { driver: { select: { name: true } } } }
 };
 
-export async function getTruckHistory(vehicleId: string, days: number, workspaceId = currentWorkspaceId(), now = new Date()): Promise<AssetHistory> {
+/** Trucks plan 1.1: a truck outside the person's terminals has no history to read (null); `allowed` stands in for the request's limit in tests. */
+export async function getTruckHistory(vehicleId: string, days: number, workspaceId = currentWorkspaceId(), now = new Date(), allowed?: Terminals): Promise<AssetHistory | null> {
+  const mine = await prisma.vehicle.findFirst({ where: { id: vehicleId, workspaceId, ...truckInScope(await allowedFor(workspaceId, allowed)) }, select: { id: true } });
+  if (!mine) return null;
   const since = new Date(now.getTime() - days * DAY);
-  const [stays, calls, moves, loads, open] = await Promise.all([
-    prisma.unitStay.findMany({ where: { workspaceId, vehicleId, OR: [{ arrivedAt: { gte: since } }, { leftAt: null }, { leftAt: { gte: since } }] }, orderBy: { arrivedAt: "desc" }, take: 300 }),
-    prisma.checkCall.findMany({ where: { workspaceId, vehicleId, at: { gte: since } }, orderBy: { at: "desc" }, take: 300, include: { load: { select: { loadNumber: true } } } }),
-    prisma.trailerMove.findMany({ where: { workspaceId, vehicleId, at: { gte: since } }, orderBy: { at: "desc" }, take: 200, include: { trailer: { select: { number: true } } } }),
-    prisma.load.findMany({ where: { workspaceId, vehicleId, deletedAt: null, ...notQuote, OR: [{ scheduledDate: { gte: since, lte: now } }, { stops: { some: { arrivedAt: { gte: since } } } }] }, orderBy: { scheduledDate: "desc" }, take: 100, select: loadSelect }),
+  const [allStays, allCalls, allMoves, allLoads, open] = await Promise.all([
+    prisma.unitStay.findMany({ where: { workspaceId, vehicleId, OR: [{ arrivedAt: { gte: since } }, { leftAt: null }, { leftAt: { gte: since } }] }, orderBy: { arrivedAt: "desc" }, take: HISTORY_CAP.stays + 1 }),
+    prisma.checkCall.findMany({ where: { workspaceId, vehicleId, at: { gte: since } }, orderBy: { at: "desc" }, take: HISTORY_CAP.calls + 1, include: { load: { select: { loadNumber: true } } } }),
+    prisma.trailerMove.findMany({ where: { workspaceId, vehicleId, at: { gte: since } }, orderBy: { at: "desc" }, take: HISTORY_CAP.moves + 1, include: { trailer: { select: { number: true } } } }),
+    prisma.load.findMany({ where: { workspaceId, vehicleId, deletedAt: null, ...notQuote, OR: [{ scheduledDate: { gte: since, lte: now } }, { stops: { some: { arrivedAt: { gte: since } } } }] }, orderBy: { scheduledDate: "desc" }, take: HISTORY_CAP.loads + 1, select: loadSelect }),
     prisma.load.findMany({ where: { workspaceId, vehicleId, deletedAt: null, status: { in: ["accepted", "in_progress"] } }, select: { id: true, loadNumber: true }, take: 20 })
   ]);
+  // Trucks plan 4.5: one more than is shown is read, so a kind with more in the range says so instead of ending quietly.
+  const capped: Partial<Record<CappedKind, number>> = {};
+  const cap = <T,>(rows: T[], kind: CappedKind): T[] => {
+    if (rows.length <= HISTORY_CAP[kind]) return rows;
+    capped[kind] = HISTORY_CAP[kind];
+    return rows.slice(0, HISTORY_CAP[kind]);
+  };
+  const [stays, calls, moves, loads] = [cap(allStays, "stays"), cap(allCalls, "calls"), cap(allMoves, "moves"), cap(allLoads, "loads")] as const;
   const keptStays = stays.filter((s) => s.leftAt != null || longEnough(s.arrivedAt.getTime(), s.lastSeenAt.getTime()));
   const points: Point[] = [...keptStays.map((s) => ({ lat: numOrNull(s.lat)!, lng: numOrNull(s.lng)! })), ...moves.flatMap((m) => (m.lat != null && m.lng != null ? [{ lat: numOrNull(m.lat)!, lng: numOrNull(m.lng)! }] : []))];
   const name = await namePlaces(points, workspaceId, now);
@@ -91,7 +111,7 @@ export async function getTruckHistory(vehicleId: string, days: number, workspace
     ...moves.map((m) => moveEntry({ id: m.id, kind: m.kind === "dropped" ? "dropped" : "hooked", at: m.at.getTime(), tractor: null, trailer: m.trailer.number, place: name(m.lat != null && m.lng != null ? { lat: numOrNull(m.lat)!, lng: numOrNull(m.lng)! } : null), by: m.byName }, null)),
     ...loadEntries(loads, since.getTime(), now.getTime())
   ];
-  return { entries: sortHistory(entries), days, openLoads: open.map((l) => ({ id: l.id, number: l.loadNumber ?? "A load" })) };
+  return { entries: sortHistory(entries), days, openLoads: open.map((l) => ({ id: l.id, number: l.loadNumber ?? "A load" })), ...(Object.keys(capped).length > 0 ? { capped } : {}) };
 }
 
 export async function getTrailerHistory(trailerId: string, days: number, workspaceId = currentWorkspaceId(), now = new Date()): Promise<AssetHistory> {

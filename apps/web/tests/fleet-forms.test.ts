@@ -262,3 +262,30 @@ describe("cost profile form", () => {
     expect(keys).toContain("laborBurdenPct");
   });
 });
+
+/** Trucks review Phase 4: the VIN (49 CFR 565.15 check digit, a warning only) and numbers read strictly. */
+describe("a truck's VIN and its numbers", () => {
+  test("a VIN is tidied (spaces, dashes, case) and must be 17 letters and digits with no I, O or Q", async () => {
+    const { normalizeVin } = await import("../src/lib/fleet-forms");
+    expect(normalizeVin(" 1m8gdm9a-xkp 042788 ")).toBe("1M8GDM9AXKP042788");
+    expect(validateTruck({ name: "Unit 1", vin: "1m8gdm9axkp042788" })).toMatchObject({ ok: true, value: { vin: "1M8GDM9AXKP042788" } });
+    expect(validateTruck({ name: "Unit 1", vin: "" })).toMatchObject({ ok: true, value: { vin: "" } });
+    for (const bad of ["1HGBH41JXMN10918O", "1HGBH41JXMN1091", "1HGBH41JXMN109186Z", "IHGBH41JXMN109186"]) expect(validateTruck({ name: "Unit 1", vin: bad })).toMatchObject({ ok: false, errors: { vin: "A VIN is 17 letters and digits, never I, O or Q." } });
+  });
+  test("the check digit is the 9th character, X for 10; a mismatch is only a warning", async () => {
+    const { vinCheckDigitOk } = await import("../src/lib/fleet-forms");
+    expect(vinCheckDigitOk("1M8GDM9AXKP042788")).toBe(true);
+    expect(vinCheckDigitOk("1M8GDM9A1KP042788")).toBe(false);
+    expect(vinCheckDigitOk("11111111111111111")).toBe(true);
+    expect(validateTruck({ name: "Unit 1", vin: "1M8GDM9A1KP042788" })).toMatchObject({ ok: true });
+  });
+  test("numbers are read strictly: hex, exponents and Infinity are not miles per gallon, specs or costs", () => {
+    for (const mpg of ["0x10", "1e1", "Infinity"]) expect(validateTruck({ name: "Unit 1", mpg })).toMatchObject({ ok: false, errors: { mpg: expect.any(String) } });
+    expect(validateTruck({ name: "Unit 1", mpg: " 6.8 " })).toMatchObject({ ok: true, mpg: 6.8 });
+    expect(validateTruck({ name: "Unit 1", year: "2e3" })).toMatchObject({ ok: false, errors: { year: expect.any(String) } });
+    expect(validateTruck({ name: "Unit 1", payloadLbs: "44,000" })).toMatchObject({ ok: true, specs: { payloadLbs: 44000 } });
+    expect(validateProfile({ archetype: "solo_owner", estimatedMonthlyMiles: "7e3" })).toMatchObject({ ok: false, errors: { estimatedMonthlyMiles: "A number." } });
+    expect(previewOf({ archetype: "solo_owner", estimatedMonthlyMiles: "0x1B58" })).toBeNull();
+    expect(previewOf({ archetype: "solo_owner", estimatedMonthlyMiles: "7,000" })?.numbers.estimatedMonthlyMiles).toBe(7000);
+  });
+});

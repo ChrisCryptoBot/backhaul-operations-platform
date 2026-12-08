@@ -62,7 +62,7 @@ describe.skipIf(!run)("asset history", () => {
   });
 
   test("the truck's history names the stays from the stops of its own loads, with the arrival and the load", async () => {
-    const h = await getTruckHistory(ids.truck, 30, W, NOW);
+    const h = (await getTruckHistory(ids.truck, 30, W, NOW))!;
     const titles = h.entries.map((e) => e.title);
     expect(titles).toContain("Arrived · Acme Foods dock");
     expect(h.entries.find((e) => e.kind === "stay" && !e.ongoing)).toMatchObject({ title: expect.stringMatching(/^Stopped · Acme Foods dock/), detail: "1h 30m" });
@@ -89,11 +89,11 @@ describe.skipIf(!run)("asset history", () => {
     expect(Math.abs(row.at.getTime() - (NOW.getTime() - 2 * 3_600_000))).toBeLessThan(60_000); // the typed minute, on the carrier's clock
     expect(await prisma.auditEvent.count({ where: { workspaceId: W, action: "check_call", entityId: ids.truck } })).toBe(1);
 
-    const h = await getTruckHistory(ids.truck, 30, W, NOW);
+    const h = (await getTruckHistory(ids.truck, 30, W, NOW))!;
     const call = h.entries.find((e) => e.key === `call:${made.id}`);
     expect(call).toMatchObject({ title: "Check call · Running late", meta: expect.stringContaining("Load AH-1") });
     expect(call!.detail).toContain("Said: I-40 past Amarillo");
-    expect((await getTruckHistory(ids.truck, 30, OTHER, NOW)).entries).toEqual([]); // another fleet reads nothing of it
+    expect(await getTruckHistory(ids.truck, 30, OTHER, NOW)).toBeNull(); // another fleet reads nothing of it (the truck is not found)
 
     expect(await removeCheckCall(made.id, OTHER)).toMatchObject({ ok: false });
     expect(await removeCheckCall(made.id, W)).toEqual({ ok: true });
@@ -115,7 +115,7 @@ describe.skipIf(!run)("asset history", () => {
     // The tractor's stay during the hook is where the trailer stood too.
     expect(t.entries.some((e) => e.kind === "stay" && e.title.includes("(with AH Truck)"))).toBe(true);
 
-    const truck = await getTruckHistory(ids.truck, 30, W, NOW);
+    const truck = (await getTruckHistory(ids.truck, 30, W, NOW))!;
     expect(truck.entries.map((e) => e.title)).toEqual(expect.arrayContaining(["Hooked AH-TR1", "Dropped AH-TR1"]));
   });
 

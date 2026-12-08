@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { normalizeVin } from "@/lib/fleet-forms";
 import { recordAudit } from "@/server/tl/audit";
 import { numOrNull } from "@/server/tl/convert";
 import { applyStays } from "@/server/tl/stays";
@@ -64,8 +65,11 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
   let synced = 0;
   let located = 0;
   let clocks = 0;
+  let vinClashes = 0;
   await prisma.$transaction(
     async (tx) => {
+      // Trucks plan 4.1: a VIN is one vehicle. The ELD's is stored as the desk stores one, and only on a truck with none when no other truck on the desk (archived ones too) holds it.
+      const held = new Map((await tx.vehicle.findMany({ where: { workspaceId, vin: { not: null } }, select: { id: true, vin: true } })).map((h) => [normalizeVin(h.vin), h.id] as const));
       const pings: Array<{ workspaceId: string; vehicleId: string; lat: number; lng: number; speedMph: number | null; headingDeg: number | null; engine: string | null; at: Date }> = [];
       for (const v of result.data.vehicles) {
         const t = known.get(v.id);
@@ -74,6 +78,10 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
         const at = v.location ? new Date(v.location.at) : null;
         const fresh = at != null && Number.isFinite(at.getTime());
         const idleSince = fresh && v.engine === "idle" && v.idleMinutes != null ? new Date(at.getTime() - v.idleMinutes * 60_000) : null;
+        const vin = t.vin ? "" : normalizeVin(v.vin);
+        const vinFree = vin !== "" && (held.get(vin) ?? t.id) === t.id;
+        if (vin && !vinFree) vinClashes += 1;
+        if (vinFree) held.set(vin, t.id);
         await tx.vehicle.update({
           where: { id: v.id },
           data: {
@@ -81,7 +89,7 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
             eldVehicleId: v.eldVehicleId,
             hosAvailableHours: v.hosAvailableHours,
             hosSyncedAt: now,
-            ...(v.vin && !t.vin ? { vin: v.vin } : {}),
+            ...(vinFree ? { vin } : {}),
             ...(fresh
               ? {
                   lastLat: v.location!.lat,
@@ -114,7 +122,7 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
       }
       const name = providerName(provider);
       if (linked > 0) await recordAudit({ entity: "fleet", action: "eld_linked", summary: `${linked} ${linked === 1 ? "tractor" : "tractors"} linked to ${name}`, before: null, after: { Linked: String(linked) }, at: now, workspaceId }, tx);
-      await recordAudit({ entity: "fleet", action: "hos_synced", summary: `Hours of service read for ${synced} ${synced === 1 ? "tractor" : "tractors"}${clocks > 0 ? ` and ${clocks} ${clocks === 1 ? "driver" : "drivers"}` : ""} from ${name}`, before: null, after: { Tractors: String(synced), Drivers: String(clocks), Located: String(located) }, at: now, workspaceId }, tx);
+      await recordAudit({ entity: "fleet", action: "hos_synced", summary: `Hours of service read for ${synced} ${synced === 1 ? "tractor" : "tractors"}${clocks > 0 ? ` and ${clocks} ${clocks === 1 ? "driver" : "drivers"}` : ""} from ${name}`, before: null, after: { Tractors: String(synced), Drivers: String(clocks), Located: String(located), ...(vinClashes > 0 ? { "VIN left off (already on another truck)": String(vinClashes) } : {}) }, at: now, workspaceId }, tx);
     },
     { timeout: 60_000 }
   );

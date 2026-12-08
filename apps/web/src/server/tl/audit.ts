@@ -183,6 +183,35 @@ export async function listDriverAudit(driverId: string, name: string, opts: { se
   return shown.slice(0, limit).map(toRow);
 }
 
+/** What a truck's own history is made of (Trucks plan 3.2). */
+const TRUCK_ACTIONS = ["truck_added", "truck_changed", "truck_archived", "truck_restored", "cost_profile_changed"];
+
+/**
+ * A truck's history, newest first (Trucks plan 3.2): the events that carry its id, the ELD import that made it (one summary row that lists the ids it added, Q7), and those written before
+ * truck events carried an id (entity id empty, no load) whose summary begins with its exact name followed by ":" or a space and a lower-case word, so "Unit 1" never shows "Unit 10"'s.
+ * `seesCost` false (Q2 = C: neither dispatch nor billing_details): a cost-profile event is shown as one, with no figures and no before and after.
+ */
+export async function listTruckAudit(vehicleId: string, name: string, opts: { seesCost: boolean; limit?: number }, workspaceId = currentWorkspaceId()): Promise<AuditRow[]> {
+  const limit = opts.limit ?? 8;
+  const legacy = `^${regexEscape(name)}(:| [a-z])`;
+  const madeBy = `%(${vehicleId})%`;
+  const rows = await prisma.$queryRaw<Array<{ id: string; loadId: string | null; loadNumber: string | null; entity: string; action: string; summary: string; reason: string | null; before: Prisma.JsonValue | null; after: Prisma.JsonValue | null; actor: string; createdAt: Date }>>`
+    select e.id, e.load_id as "loadId", e.load_number as "loadNumber", e.entity, e.action, e.summary, e.reason, e.before, e.after, e.actor, e.created_at as "createdAt"
+    from audit_events e
+    where e.workspace_id = ${workspaceId}
+      and (
+        e.entity_id = ${vehicleId}
+        or (e.entity_id is null and e.load_id is null and e.action = any(${TRUCK_ACTIONS}::text[]) and e.summary ~ ${legacy})
+        or (e.entity_id is null and e.action = 'eld_fleet_imported' and e.after::text like ${madeBy})
+      )
+    order by e.created_at desc, e.id desc
+    limit ${limit}`;
+  return rows.map((e) => (opts.seesCost || e.action !== "cost_profile_changed" ? toRow(e) : { ...toRow(e), summary: costEventWithoutFigures(e.summary, name), before: null, after: null }));
+}
+
+/** A cost-profile event read by someone who may not see a truck's money: what happened, not the figures. */
+export const costEventWithoutFigures = (summary: string, name: string): string => (/: fuel card /.test(summary) ? summary : `${name}: cost profile changed`);
+
 /** The activity feed on a load. */
 /** `seesPay` false: the pay is taken out of the events that name it, and their before/after are left off (lib/audit-diff.ts summaryWithoutPay). */
 export async function listLoadAudit(loadId: string, limit = 25, workspaceId = currentWorkspaceId(), opts: { seesPay?: boolean } = {}): Promise<AuditRow[]> {

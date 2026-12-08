@@ -28,7 +28,11 @@ const drop = async (id: string) => {
 
 describe.skipIf(!run)("importing trucks and drivers from a file", () => {
   const W = "e1-import";
-  beforeAll(() => workspace(W));
+  // A truck's terminal must already be on the list (Trucks review Q1 = A): the files name Dallas, Houston and T0 to T6.
+  beforeAll(async () => {
+    await workspace(W);
+    for (const name of ["Dallas", "Houston", "T0", "T1", "T2", "T3", "T4", "T5", "T6"]) await prisma.terminal.create({ data: { workspaceId: W, name } });
+  });
   afterAll(() => drop(W));
 
   const trucksFile = ["Name,Type,MPG,Home base,Terminal", "E1 Imp 1,heavy_duty,6.8,\"Dallas, TX\",Dallas", "E1 Imp 2,box_truck,9,\"Houston, TX\",Houston", "E1 Imp 3,box_truck,999,,", "e1 imp 1,heavy_duty,6.8,,"].join("\n");

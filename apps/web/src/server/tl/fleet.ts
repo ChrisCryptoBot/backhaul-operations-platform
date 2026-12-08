@@ -15,7 +15,7 @@ import { num, numOrNull } from "./convert";
 import { profileMathInput } from "./evaluate";
 import { currentWorkspace, currentWorkspaceId } from "./workspace";
 import { allocateDriverCode } from "./driver-codes";
-import { canonicalTerminals, cleanTerminalName } from "./terminal-list";
+import { cleanTerminalName, terminalNames } from "./terminal-list";
 import { allowedFor } from "./scope";
 import { ledgerBalances } from "./deductions";
 import { resolvedWorkerType } from "./worker-type";
@@ -24,6 +24,7 @@ import { checkLeaseEnd, ESCROW_RETURN_DAYS, escrowDueBy } from "@/lib/lease-end"
 import { toCentralLocal } from "@/lib/zoned";
 import { isLicenseNeed, LICENSE_NEED_LABEL } from "@/lib/clearance";
 import { inScope, terminalChoiceError, terminalFilter, type Terminals } from "@/lib/scope";
+import { truckInScope } from "@/server/partners/fuel-scope";
 
 /** A driver held to the person's terminal limit (null: not limited): a driver outside it reads as not there, so it cannot be changed by id alone. */
 const driverInScope = (al: Terminals): Prisma.DriverWhereInput => (al == null ? {} : { terminal: terminalFilter(al) });
@@ -344,7 +345,8 @@ function truckSnapshot(v: TruckValues): AuditSnapshot {
     Ramp: v.hasRamp === "yes" ? "Yes" : null,
     "Pallet jack": v.hasPalletJack === "yes" ? "Yes" : null,
     "Home base": v.homeBaseAddress || null,
-    Terminal: v.terminal || null
+    Terminal: v.terminal || null,
+    VIN: v.vin || null
   };
 }
 
@@ -354,14 +356,91 @@ const canonicalTruck = (v: TruckValues, mpg: number | null, s: { year: number | 
   return { ...v, mpg: text(mpg), year: text(s.year), payloadLbs: text(s.payloadLbs), maxLengthFt: text(s.maxLengthFt), maxWidthFt: text(s.maxWidthFt), maxHeightIn: text(s.maxHeightIn), tankGallons: text(s.tankGallons) };
 };
 
-export async function saveTruck(raw: Record<string, unknown>, id: string | null, now = new Date()): Promise<SaveResult<keyof TruckValues>> {
+/**
+ * Trucks plan 1.1 and Q1: a truck outside the person's terminals reads as not there (so it cannot be changed by id alone), a person limited to some terminals adds and moves trucks only
+ * inside them, and the terminal is one on the list, never a new name made here (a truck already at a terminal since retired may stay there). `allowed` stands in for the request's limit in tests.
+ */
+const NAME_TAKEN = "A truck with that name already exists.";
+export const TRUCK_CHANGED_SINCE_OPENED = "This truck changed since you opened it. Your typing is kept: reopen to see the new values.";
+export const COST_PROFILE_CHANGED_SINCE_OPENED = "This cost profile changed since you opened it. Your typing is kept: reopen to see the new values.";
+
+/** Trucks plan 4.1 (Chris's note): who holds a VIN is said only to someone who may see that truck. */
+export function vinClashText(other: { name: string | null; terminal: string | null; archivedAt: Date | null }, al: Terminals): string {
+  if (!inScope(al, other.terminal)) return "That VIN is already on another truck on this desk.";
+  return `That VIN is already on ${other.name ?? "another truck"}${other.archivedAt ? ", which is archived. Restore it instead of adding it again" : ""}.`;
+}
+
+/** The one lock order (Trucks plan): lockWorkspace first, then the truck's row. */
+async function lockTruck(tx: Prisma.TransactionClient, workspaceId: string, id: string): Promise<void> {
+  await tx.$queryRaw`select id from vehicles where id = ${id} and workspace_id = ${workspaceId} for update`;
+}
+
+/** Another in-service truck of this name (ignoring case). Read inside the transaction, after lockWorkspace (Trucks plan 2.4). */
+async function truckNameTaken(tx: Prisma.TransactionClient, workspaceId: string, name: string, exceptId: string | null): Promise<boolean> {
+  return (await tx.vehicle.count({ where: { workspaceId, archivedAt: null, name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) } })) > 0;
+}
+
+/** A stored truck as the form's values, every number written the way it is stored. */
+export function truckFormOf(t: Prisma.VehicleGetPayload<object>): TruckValues {
+  const stored = (d: Prisma.Decimal | null) => (d == null ? "" : String(num(d)));
+  return {
+    name: t.name ?? "",
+    type: t.type ?? "",
+    mpg: stored(t.mpg),
+    fuelType: t.fuelType ?? "",
+    homeBaseAddress: t.homeBaseAddress ?? "",
+    terminal: t.terminal ?? "",
+    make: t.make ?? "",
+    model: t.model ?? "",
+    year: t.year == null ? "" : String(t.year),
+    payloadLbs: t.payloadLbs == null ? "" : String(t.payloadLbs),
+    maxLengthFt: stored(t.maxLengthFt),
+    maxWidthFt: stored(t.maxWidthFt),
+    maxHeightIn: stored(t.maxHeightIn),
+    tankGallons: stored(t.tankCapacityGallons),
+    hasLiftgate: t.hasLiftgate ? "yes" : "",
+    hasRamp: t.hasRamp ? "yes" : "",
+    hasPalletJack: t.hasPalletJack ? "yes" : "",
+    vin: t.vin ?? ""
+  };
+}
+
+/**
+ * Trucks plan 2.1: what the truck form opened with, over the form's own fields only. An ELD sync writes position, hours and idle, none of which is here, so it never makes a false
+ * conflict. The page sends it with the form; the save compares it with the row it has locked.
+ */
+export function truckFormFingerprint(t: Prisma.VehicleGetPayload<object>): string {
+  return fingerprintOf({ ...truckFormOf(t) });
+}
+
+/**
+ * Trucks plan 1.5: the terminals a truck may be put in by this person: the active list, held to their limit. `limited` says the form offers no "None" (a truck with no terminal is outside
+ * every limit, so they would lose it).
+ */
+export async function truckTerminalChoices(workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<{ names: string[]; limited: boolean }> {
+  const al = await allowedFor(workspaceId, allowed);
+  const names = await terminalNames(workspaceId);
+  return { names: names.filter((n) => inScope(al, n)), limited: al != null };
+}
+
+export async function saveTruck(raw: Record<string, unknown>, id: string | null, now = new Date(), opts: { allowed?: Terminals } = {}): Promise<SaveResult<keyof TruckValues>> {
   const check = validateTruck(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
+  const openedAs = typeof raw.fingerprint === "string" && raw.fingerprint ? raw.fingerprint : null;
   const ws = await currentWorkspace();
   const v = check.value;
-  v.terminal = (await canonicalTerminals(prisma, ws.id, [v.terminal])).get(cleanTerminalName(v.terminal).toLowerCase()) ?? "";
-  const clash = await prisma.vehicle.findFirst({ where: { workspaceId: ws.id, archivedAt: null, name: { equals: v.name, mode: "insensitive" }, ...(id ? { id: { not: id } } : {}) } });
-  if (clash) return { ok: false, errors: { name: "A truck with that name already exists." } };
+  const al = await allowedFor(ws.id, opts.allowed);
+  const prevTruck = id == null ? null : await prisma.vehicle.findFirst({ where: { id, workspaceId: ws.id, ...truckInScope(al) }, select: { terminal: true } });
+  if (id != null && !prevTruck) return { ok: false, error: "That truck does not exist." };
+  const typedTerminal = cleanTerminalName(v.terminal);
+  if (typedTerminal) {
+    const listed = await prisma.terminal.findFirst({ where: { workspaceId: ws.id, archivedAt: null, name: { equals: typedTerminal, mode: "insensitive" } }, select: { name: true } });
+    if (listed) v.terminal = listed.name;
+    else if (prevTruck?.terminal && prevTruck.terminal.toLowerCase() === typedTerminal.toLowerCase()) v.terminal = prevTruck.terminal;
+    else return { ok: false, errors: { terminal: "That terminal is not on the list. An admin adds terminals in Settings." } };
+  } else v.terminal = "";
+  const outside = terminalChoiceError(al, v.terminal);
+  if (outside) return { ok: false, errors: { terminal: outside } };
   const data = {
     name: v.name,
     type: v.type || null,
@@ -379,91 +458,102 @@ export async function saveTruck(raw: Record<string, unknown>, id: string | null,
     tankCapacityGallons: check.specs.tankGallons,
     hasLiftgate: v.hasLiftgate === "yes",
     hasRamp: v.hasRamp === "yes",
-    hasPalletJack: v.hasPalletJack === "yes"
+    hasPalletJack: v.hasPalletJack === "yes",
+    vin: v.vin || null
   };
   const after = truckSnapshot(canonicalTruck(v, check.mpg, check.specs));
+  /** Trucks plan 4.1: a VIN is one vehicle, so no other truck on the desk (archived ones too) may hold it. The other truck is named only when it is inside the person's terminals. */
+  const vinClash = async (tx: Prisma.TransactionClient, exceptId: string | null): Promise<string | null> => {
+    if (!v.vin) return null;
+    const other = await tx.vehicle.findFirst({ where: { workspaceId: ws.id, vin: { equals: v.vin, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true, terminal: true, archivedAt: true } });
+    return other ? vinClashText(other, al) : null;
+  };
 
   if (id == null) {
     const created = await prisma.$transaction(async (tx) => {
-      // A workspace holds only its plan's number of trucks; the count is taken with the workspace locked so two adds at the edge cannot both pass.
+      // A workspace holds only its plan's number of trucks; the count is taken with the workspace locked so two adds at the edge cannot both pass. The name is checked under the
+      // same lock (Trucks plan 2.4, Q3 = A), so two adds of one name cannot both pass either.
       await lockWorkspace(tx, ws.id);
+      if (await truckNameTaken(tx, ws.id, v.name, null)) return { nameTaken: true as const };
+      const vinTaken = await vinClash(tx, null);
+      if (vinTaken) return { vinTaken };
       const room = await roomFor("truck", 1, ws.id, tx);
       if (!room.ok) return room;
       const t = await tx.vehicle.create({ data: { workspaceId: ws.id, ...data } });
-      await recordAudit({ entity: "fleet", action: "truck_added", summary: `${v.name} added as a truck`, before: null, after, at: now, workspaceId: ws.id }, tx);
+      await recordAudit({ entity: "fleet", entityId: t.id, action: "truck_added", summary: `${v.name} added as a truck`, before: null, after, at: now, workspaceId: ws.id }, tx);
       return t;
     });
+    if ("nameTaken" in created) return { ok: false, errors: { name: NAME_TAKEN } };
+    if ("vinTaken" in created) return { ok: false, errors: { vin: created.vinTaken } };
     if ("ok" in created) return { ok: false, error: created.message };
     // The home base is found after the save has committed, and never fails it.
     await saveTruckHomeCoordinates(created.id);
     return { ok: true, id: created.id, changed: true };
   }
-  const prev = await prisma.vehicle.findFirst({ where: { id, workspaceId: ws.id } });
-  if (!prev) return { ok: false, error: "That truck does not exist." };
-  const stored = (d: typeof prev.mpg) => (d == null ? "" : String(num(d)));
-  const before = truckSnapshot({
-    name: prev.name ?? "",
-    type: prev.type ?? "",
-    mpg: stored(prev.mpg),
-    fuelType: prev.fuelType ?? "",
-    homeBaseAddress: prev.homeBaseAddress ?? "",
-    terminal: prev.terminal ?? "",
-    make: prev.make ?? "",
-    model: prev.model ?? "",
-    year: prev.year == null ? "" : String(prev.year),
-    payloadLbs: prev.payloadLbs == null ? "" : String(prev.payloadLbs),
-    maxLengthFt: stored(prev.maxLengthFt),
-    maxWidthFt: stored(prev.maxWidthFt),
-    maxHeightIn: stored(prev.maxHeightIn),
-    tankGallons: stored(prev.tankCapacityGallons),
-    hasLiftgate: prev.hasLiftgate ? "yes" : "",
-    hasRamp: prev.hasRamp ? "yes" : "",
-    hasPalletJack: prev.hasPalletJack ? "yes" : ""
-  });
-  const moved = Object.keys(after).filter((k) => String(before[k] ?? "") !== String(after[k] ?? ""));
-  if (moved.length === 0) return { ok: true, id, changed: false };
-  // A moved home base has no point until it is found again; the old one must not outlive the address it was found for.
-  const addressMoved = (prev.homeBaseAddress ?? "") !== (v.homeBaseAddress ?? "");
-  await prisma.$transaction(async (tx) => {
+  // Trucks plan 2.1: the workspace, then the truck's row, are locked (the one lock order every truck write takes), and everything this save decides on is read from the locked row: the
+  // fingerprint of what the form opened with, the name clash, what changed. Two saves from one opening cannot both pass.
+  const out = await prisma.$transaction(async (tx): Promise<SaveResult<keyof TruckValues> & { addressMoved?: boolean }> => {
+    await lockWorkspace(tx, ws.id);
+    await lockTruck(tx, ws.id, id);
+    const prev = await tx.vehicle.findFirst({ where: { id, workspaceId: ws.id, ...truckInScope(al) } });
+    if (!prev) return { ok: false, error: "That truck does not exist." };
+    if (openedAs && openedAs !== truckFormFingerprint(prev)) return { ok: false, error: TRUCK_CHANGED_SINCE_OPENED };
+    if (await truckNameTaken(tx, ws.id, v.name, id)) return { ok: false, errors: { name: NAME_TAKEN } };
+    const vinTaken = await vinClash(tx, id);
+    if (vinTaken) return { ok: false, errors: { vin: vinTaken } };
+    const before = truckSnapshot(truckFormOf(prev));
+    const moved = Object.keys(after).filter((k) => String(before[k] ?? "") !== String(after[k] ?? ""));
+    if (moved.length === 0) return { ok: true, id, changed: false };
+    // A moved home base has no point until it is found again; the old one must not outlive the address it was found for.
+    const addressMoved = (prev.homeBaseAddress ?? "") !== (v.homeBaseAddress ?? "");
     await tx.vehicle.update({ where: { id }, data: { ...data, ...(addressMoved ? { homeBaseLat: null, homeBaseLng: null } : {}) } });
-    await recordAudit({ entity: "fleet", action: "truck_changed", summary: `${v.name}: changed ${moved.join(", ").toLowerCase()}`, before, after, at: now, workspaceId: ws.id }, tx);
+    await recordAudit({ entity: "fleet", entityId: id, action: "truck_changed", summary: `${v.name}: changed ${moved.join(", ").toLowerCase()}`, before, after, at: now, workspaceId: ws.id }, tx);
+    return { ok: true, id, changed: true, addressMoved };
   });
-  if (addressMoved) await saveTruckHomeCoordinates(id);
-  return { ok: true, id, changed: true };
+  if (!out.ok) return out;
+  if (out.addressMoved) await saveTruckHomeCoordinates(id);
+  return { ok: true, id, changed: out.changed };
 }
 
 /** Archive a truck (hide it from new work, keep its history), or restore it. A truck with an open load cannot be archived. */
-export async function setTruckArchived(id: string, archived: boolean, now = new Date()): Promise<ActResult> {
-  const t = await prisma.vehicle.findFirst({ where: { id, workspaceId: currentWorkspaceId() }, include: { loads: { where: { deletedAt: null, status: { in: OPEN_LOAD } } }, drivers: { where: { active: true } } } });
-  if (!t) return { ok: false, error: "That truck does not exist." };
-  const isArchived = t.archivedAt != null;
-  if (isArchived === archived) return { ok: true };
-  if (archived && t.loads.length > 0) {
-    return { ok: false, error: `${t.name} is on ${list(t.loads.map((l) => l.loadNumber ?? "a load"))}. Finish or move ${t.loads.length === 1 ? "that load" : "those loads"} first.` };
-  }
-  const refused = await prisma.$transaction(async (tx) => {
-    // Restoring a truck is adding one to the plan's count: archive, add another and restore must not get past the limit.
+export async function setTruckArchived(id: string, archived: boolean, now = new Date(), opts: { allowed?: Terminals } = {}): Promise<ActResult> {
+  const workspaceId = currentWorkspaceId();
+  const al = await allowedFor(workspaceId, opts.allowed);
+  // Trucks plan 2.3: under the workspace lock and the truck's own row lock, its open loads, its drivers and (for a restore) the name are read again, so an assignment or another restore
+  // in the meantime is seen before anything is written.
+  return prisma.$transaction(async (tx): Promise<ActResult> => {
+    await lockWorkspace(tx, workspaceId);
+    await lockTruck(tx, workspaceId, id);
+    const t = await tx.vehicle.findFirst({ where: { id, workspaceId, ...truckInScope(al) }, include: { loads: { where: { deletedAt: null, status: { in: OPEN_LOAD } } }, drivers: { where: { active: true } } } });
+    if (!t) return { ok: false, error: "That truck does not exist." };
+    const isArchived = t.archivedAt != null;
+    if (isArchived === archived) return { ok: true };
+    if (archived && t.loads.length > 0) {
+      return { ok: false, error: `${t.name} is on ${list(t.loads.map((l) => l.loadNumber ?? "a load"))}. Finish or move ${t.loads.length === 1 ? "that load" : "those loads"} first.` };
+    }
     if (!archived) {
-      await lockWorkspace(tx, t.workspaceId);
-      const room = await roomFor("truck", 1, t.workspaceId, tx);
-      if (!room.ok) return room.message;
+      // Restoring a truck is adding one to the plan's count: archive, add another and restore must not get past the limit. Nor may it bring back a second truck of one name.
+      if (await truckNameTaken(tx, workspaceId, t.name ?? "", id)) return { ok: false, error: `Another truck in service is named ${t.name}. Rename one of them first.` };
+      const room = await roomFor("truck", 1, workspaceId, tx);
+      if (!room.ok) return { ok: false, error: room.message };
     }
     await tx.vehicle.update({ where: { id }, data: archived ? { archivedAt: now, active: false } : { archivedAt: null, active: true } });
     if (archived && t.drivers.length > 0) await tx.driver.updateMany({ where: { assignedVehicleId: id }, data: { assignedVehicleId: null } });
     await recordAudit(
       {
         entity: "fleet",
+        entityId: id,
         action: archived ? "truck_archived" : "truck_restored",
         summary: `${t.name} ${archived ? `archived${t.drivers.length > 0 ? `; ${list(t.drivers.map((d) => d.name))} no longer assigned to it` : ""}` : "restored"}`,
         before: { Status: isArchived ? "Archived" : "In service" },
         after: { Status: archived ? "Archived" : "In service" },
-        at: now
+        at: now,
+        workspaceId
       },
       tx
     );
-    return null;
+    return { ok: true };
   });
-  return refused ? { ok: false, error: refused } : { ok: true };
 }
 
 // ── Cost profile ───────────────────────────────────────────────────────────────────────────────
@@ -563,48 +653,67 @@ function profileFlat(numbers: ProfileNumbers, choices: ProfileChoices): Record<s
   return out;
 }
 
-export async function saveCostProfile(vehicleId: string, raw: Record<string, unknown>, now = new Date()): Promise<SaveResult<ProfileErrorKey> & { floors?: { breakEven: number; survival: number } }> {
+export async function saveCostProfile(vehicleId: string, raw: Record<string, unknown>, now = new Date(), opts: { allowed?: Terminals } = {}): Promise<SaveResult<ProfileErrorKey> & { floors?: { breakEven: number; survival: number } }> {
   const check = validateProfile(raw);
   if (!check.ok) return { ok: false, errors: check.errors };
-  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, workspaceId: currentWorkspaceId() }, include: { costProfile: true } });
-  if (!vehicle) return { ok: false, error: "That truck does not exist." };
+  const workspaceId = currentWorkspaceId();
+  const al = await allowedFor(workspaceId, opts.allowed);
+  const openedAs = typeof raw.fingerprint === "string" && raw.fingerprint ? raw.fingerprint : null;
+  // Trucks plan 2.2: the profile is read again inside the transaction, under the workspace lock and the truck's row lock, and create or update is decided from that read. Two first saves
+  // on a new truck cannot both create (no P2002), and a save from a form opened before someone else's save is refused instead of silently moving the floor every open load is judged by.
+  return prisma.$transaction(async (tx): Promise<SaveResult<ProfileErrorKey> & { floors?: { breakEven: number; survival: number } }> => {
+    await lockWorkspace(tx, workspaceId);
+    await lockTruck(tx, workspaceId, vehicleId);
+    const vehicle = await tx.vehicle.findFirst({ where: { id: vehicleId, workspaceId, ...truckInScope(al) }, include: { costProfile: true } });
+    if (!vehicle) return { ok: false, error: "That truck does not exist." };
+    const prev = vehicle.costProfile;
+    if (openedAs && openedAs !== costProfileFingerprint(prev as never)) return { ok: false, error: COST_PROFILE_CHANGED_SINCE_OPENED };
 
-  const prev = vehicle.costProfile;
-  const base = prev ? profileMathInput(prev as never) : {};
-  const floors = profileFloors(check.numbers, check.choices, base);
-  const breakEven = new Prisma.Decimal(floors.breakEvenRpm).toDecimalPlaces(4);
-  const survival = new Prisma.Decimal(floors.survivalFloorRpm).toDecimalPlaces(4);
-  const result = { floors: { breakEven: breakEven.toNumber(), survival: survival.toNumber() } };
+    const base = prev ? profileMathInput(prev as never) : {};
+    const floors = profileFloors(check.numbers, check.choices, base);
+    const breakEven = new Prisma.Decimal(floors.breakEvenRpm).toDecimalPlaces(4);
+    const survival = new Prisma.Decimal(floors.survivalFloorRpm).toDecimalPlaces(4);
+    const result = { floors: { breakEven: breakEven.toNumber(), survival: survival.toNumber() } };
 
-  const before = prev ? profileFlat(profileNumbersOf(prev as never), profileChoicesOf(prev as never)) : {};
-  const after = profileFlat(check.numbers, check.choices);
-  const moved = Object.keys(after).filter((k) => (prev ? before[k] : undefined) !== after[k] && !(prev && before[k] === undefined && after[k] === null));
-  const floorMoved = prev != null && (num(prev.breakEvenRpm) !== breakEven.toNumber() || numOrNull(prev.survivalFloorRpm) !== survival.toNumber());
-  if (prev && moved.length === 0 && !floorMoved) return { ok: true, id: vehicleId, changed: false, ...result };
+    const before = prev ? profileFlat(profileNumbersOf(prev as never), profileChoicesOf(prev as never)) : {};
+    const after = profileFlat(check.numbers, check.choices);
+    const moved = Object.keys(after).filter((k) => (prev ? before[k] : undefined) !== after[k] && !(prev && before[k] === undefined && after[k] === null));
+    const floorMoved = prev != null && (num(prev.breakEvenRpm) !== breakEven.toNumber() || numOrNull(prev.survivalFloorRpm) !== survival.toNumber());
+    if (prev && moved.length === 0 && !floorMoved) return { ok: true, id: vehicleId, changed: false, ...result };
 
-  await prisma.$transaction(async (tx) => {
     const common = { ...profileRecord(check.numbers, check.choices, now), breakEvenRpm: breakEven, survivalFloorRpm: survival };
     if (prev) await tx.costProfile.update({ where: { vehicleId }, data: common as Prisma.CostProfileUncheckedUpdateInput });
     else await tx.costProfile.create({ data: { ...(common as Omit<Prisma.CostProfileUncheckedCreateInput, "vehicleId">), vehicleId } });
     await recordAudit(
       {
         entity: "fleet",
+        entityId: vehicleId,
         action: "cost_profile_changed",
         summary: prev && !floorMoved ? `${vehicle.name}: cost profile changed, the break-even floor stays ${dollars(breakEven.toNumber())}` : `${vehicle.name}: break-even floor ${prev ? `${dollars(num(prev.breakEvenRpm))} to ` : ""}${dollars(breakEven.toNumber())}`,
         before: { "Break-even floor": prev ? dollars(num(prev.breakEvenRpm)) : null, "Survival floor": prev ? dollars(num(prev.survivalFloorRpm)) : null, ...Object.fromEntries(moved.map((k) => [k, before[k] ?? null])) },
         after: { "Break-even floor": dollars(breakEven.toNumber()), "Survival floor": dollars(survival.toNumber()), ...Object.fromEntries(moved.map((k) => [k, after[k] ?? null])) },
-        at: now
+        at: now,
+        workspaceId
       },
       tx
     );
+    return { ok: true, id: vehicleId, changed: true, ...result };
   });
-  return { ok: true, id: vehicleId, changed: true, ...result };
+}
+
+/** Trucks plan 2.2: what the cost-profile form opened with, over its numbers and answers; "none" when the truck has no profile yet, so two first saves from one opening cannot both pass. */
+export function costProfileFingerprint(p: Record<string, unknown> | null): string {
+  if (!p) return "none";
+  const n = profileNumbersOf(p);
+  const c = profileChoicesOf(p);
+  return fingerprintOf({ ...Object.fromEntries(Object.entries(n).map(([k, v]) => [k, v == null ? "" : String(v)])), ...Object.fromEntries(Object.entries(c).map(([k, v]) => [`choice.${k}`, v == null ? "" : String(v)])) });
 }
 
 /** One truck with its cost profile as form numbers and answers, the part of the profile the form does not edit, and what is on it now. */
-export async function getTruckDetail(id: string, workspaceId = currentWorkspaceId()) {
+export async function getTruckDetail(id: string, workspaceId = currentWorkspaceId(), allowed?: Terminals) {
+  // Trucks plan 1.1: a truck outside the person's terminals is not found.
   const t = await prisma.vehicle.findFirst({
-    where: { id, workspaceId },
+    where: { id, workspaceId, ...truckInScope(await allowedFor(workspaceId, allowed)) },
     include: { costProfile: true, drivers: { where: { active: true }, orderBy: { name: "asc" } }, loads: { where: { deletedAt: null, status: { in: OPEN_LOAD } }, orderBy: { scheduledDate: "asc" } } }
   });
   if (!t) return null;
@@ -615,6 +724,9 @@ export async function getTruckDetail(id: string, workspaceId = currentWorkspaceI
     choices: profileChoicesOf(p as never),
     /** What the form does not edit (the self-employment reserve), so the preview uses the same inputs the stored floor did. */
     base: p ? profileMathInput(p as never) : {},
-    stored: p ? { breakEven: num(p.breakEvenRpm), survival: numOrNull(p.survivalFloorRpm) } : null
+    stored: p ? { breakEven: num(p.breakEvenRpm), survival: numOrNull(p.survivalFloorRpm) } : null,
+    /** Trucks plan 2.1 and 2.2: what the two forms opened with, compared with the locked row on save. */
+    fingerprint: truckFormFingerprint(t),
+    profileFingerprint: costProfileFingerprint(p as never)
   };
 }

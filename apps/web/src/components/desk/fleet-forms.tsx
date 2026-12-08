@@ -7,7 +7,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React from "react";
 import { saveCostProfileAction, saveDriverAction, saveDriverTaxAction, saveTruckAction, setDriverActiveAction, setFreightFiguresAction, setTruckArchivedAction } from "@/app/(desk)/actions";
-import { CDL_CLASSES, DEFAULT_BURDEN_PERCENT, DEFAULT_CARRIER_CUT_PERCENT, FUEL_TYPES, PAY_KINDS, PROFILE_FIELDS, TRUCK_TYPES, canonicalTruckType, industryValues, previewOf, profileField, profileSummary, profileWarnings, readChoices, truckMpg, typicalBands, validateDriver, validateDriverTax, validateProfile, validateTruck, type DriverTaxValues, type DriverValues, type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type ProfileValues, type TruckValues } from "@/lib/fleet-forms";
+import { readDecimal } from "@/lib/numbers";
+import { CDL_CLASSES, DEFAULT_BURDEN_PERCENT, DEFAULT_CARRIER_CUT_PERCENT, FUEL_TYPES, PAY_KINDS, PROFILE_FIELDS, TRUCK_TYPES, canonicalTruckType, industryValues, normalizeVin, VIN_FORMAT, vinCheckDigitOk, previewOf, profileField, profileSummary, profileWarnings, readChoices, truckMpg, typicalBands, validateDriver, validateDriverTax, validateProfile, validateTruck, type DriverTaxValues, type DriverValues, type ProfileChoices, type ProfileErrorKey, type ProfileKey, type ProfileNumbers, type ProfileValues, type TruckValues } from "@/lib/fleet-forms";
 import { pickMake, pickModel, specFill, truckMakes, truckModels, truckYears, withCurrent } from "@/lib/truck-specs";
 import { RATE_CON_BASIS } from "@/lib/pay";
 import { isPayArrangement, PAY_ARRANGEMENTS, PAY_ARRANGEMENT_LABEL, payKindsForArrangement, type PayArrangement } from "@/lib/pay-arrangement";
@@ -25,7 +26,6 @@ import { DraftNote, useDraft, type DraftControls } from "./kit/use-draft";
 import { DateInput } from "./date-input";
 import { activeTz } from "@/lib/tz";
 import { useTerminalNames } from "./terminal-names";
-import { TERMINAL_LIST_ID, TERMINAL_MAX_LENGTH } from "@/lib/terminal";
 import { POSTAL_STATES, TAX_CLASSIFICATIONS, TIN_STATUSES, TIN_TYPES } from "@/lib/form1099";
 import { LICENSE_NEED_LABEL, LICENSE_NEEDS, type LicenseNeed } from "@/lib/clearance";
 
@@ -577,7 +577,19 @@ export function DriverRowActions({ driver, list = false, defaultArrangement = "c
 
 type TruckErrors = Partial<Record<keyof TruckValues, string>>;
 
-function TruckFields({ values, set, errors, onMake, onModel }: { values: Record<keyof TruckValues, string>; set: (k: keyof TruckValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void; errors: TruckErrors; onMake: (make: string) => void; onModel: (model: string) => void }) {
+/** Trucks plan 1.5: the terminals this person may put a truck in (the active list, held to their limit), from the server page. Limited: no "None". */
+export type TruckTerminals = { names: readonly string[]; limited: boolean };
+
+/** Trucks plan 4.1 (Q4): a well-formed VIN whose 9th character is not its check digit is saved, with a word to check it. */
+function vinHint(raw: string): string | undefined {
+  const vin = normalizeVin(raw);
+  // A malformed one has its error at the field; the hint would only say it again.
+  if (!vin) return "17 letters and digits, from the title or the door frame.";
+  if (!VIN_FORMAT.test(vin)) return undefined;
+  return vinCheckDigitOk(vin) ? undefined : "The 9th character is not the check digit this VIN should carry. It saves; check it against the title.";
+}
+
+function TruckFields({ values, set, errors, onMake, onModel, terminals }: { values: Record<keyof TruckValues, string>; set: (k: keyof TruckValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void; errors: TruckErrors; onMake: (make: string) => void; onModel: (model: string) => void; terminals: TruckTerminals }) {
   // A truck that is not in the phone's list is typed in. A stored make or model that is not in the list opens as typing, so editing it shows what is there.
   const [typeMake, setTypeMake] = React.useState(values.make !== "" && !truckMakes().includes(values.make));
   const [typeModel, setTypeModel] = React.useState(values.model !== "" && !truckModels(values.make).includes(values.model));
@@ -617,9 +629,14 @@ function TruckFields({ values, set, errors, onMake, onModel }: { values: Record<
   const NOT_LISTED = "__not_listed__";
   return (
     <>
-      <Field label="Name" error={errors.name}>
-        <input data-autofocus value={values.name} onChange={set("name")} placeholder="Unit 104" autoComplete="off" />
-      </Field>
+      <div className="dlg-two">
+        <Field label="Name" error={errors.name}>
+          <input data-autofocus value={values.name} onChange={set("name")} placeholder="Unit 104" autoComplete="off" />
+        </Field>
+        <Field label="VIN" error={errors.vin} hint={vinHint(values.vin)}>
+          <input value={values.vin} onChange={set("vin")} maxLength={24} autoComplete="off" spellCheck={false} />
+        </Field>
+      </div>
       <div className="dlg-two">
         <Field label="Make" error={errors.make} hint={makeHint}>
           {typeMake ? (
@@ -745,8 +762,15 @@ function TruckFields({ values, set, errors, onMake, onModel }: { values: Record<
       <Field label="Home base" error={errors.homeBaseAddress}>
         <AddressInput label="Home base" value={values.homeBaseAddress} placeholder="Dallas, TX" onChange={(text) => set("homeBaseAddress")({ target: { value: text } } as React.ChangeEvent<HTMLInputElement>)} />
       </Field>
-      <Field label="Terminal" error={errors.terminal} hint="The yard or branch that runs this truck. Pick one already in use or type a new one.">
-        <input value={values.terminal} onChange={set("terminal")} list={TERMINAL_LIST_ID} maxLength={TERMINAL_MAX_LENGTH} autoComplete="off" />
+      <Field label="Terminal" error={errors.terminal} hint="The yard or branch that runs this truck. An admin adds terminals in Settings.">
+        <select value={values.terminal} onChange={set("terminal")}>
+          {!terminals.limited || !values.terminal ? <option value="">{terminals.limited ? "Pick a terminal" : "None"}</option> : null}
+          {(terminals.names.includes(values.terminal) || !values.terminal ? terminals.names : [...terminals.names, values.terminal]).map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
       </Field>
     </>
   );
@@ -771,10 +795,22 @@ export type TruckInfo = {
   hasLiftgate?: boolean;
   hasRamp?: boolean;
   hasPalletJack?: boolean;
+  vin?: string | null;
+  /** Trucks plan 2.1: what the form opens with, from the server (server/tl/fleet.ts truckFormFingerprint). */
+  fingerprint?: string;
 };
 
+/** A form's values without the fingerprint it carries: what "nothing changed" compares (Trucks plan 2.6). */
+function withoutPrint<T extends { fingerprint?: string }>(v: T): Omit<T, "fingerprint"> {
+  const { fingerprint, ...rest } = v;
+  void fingerprint;
+  return rest;
+}
+
 const text = (n: number | null | undefined) => (n == null ? "" : String(n));
-const truckValues = (t?: TruckInfo): Record<keyof TruckValues, string> => ({
+const BLANK_TRUCK: TruckInfo = { id: "", name: null, type: null, mpg: null, fuelType: null, homeBase: null };
+const truckValues = (t?: TruckInfo): Record<keyof TruckValues, string> & { fingerprint?: string } => ({
+  fingerprint: t?.fingerprint ?? "",
   name: t?.name ?? "",
   type: t?.type ?? "",
   mpg: text(t?.mpg),
@@ -791,15 +827,18 @@ const truckValues = (t?: TruckInfo): Record<keyof TruckValues, string> => ({
   tankGallons: text(t?.tankCapacityGallons),
   hasLiftgate: t?.hasLiftgate ? "yes" : "",
   hasRamp: t?.hasRamp ? "yes" : "",
-  hasPalletJack: t?.hasPalletJack ? "yes" : ""
+  hasPalletJack: t?.hasPalletJack ? "yes" : "",
+  vin: t?.vin ?? ""
 });
 
 /** Add a truck (a dialog), or edit one's details (inline on its own page). */
-export function TruckForm({ truck, onDone, inline }: { truck?: TruckInfo; onDone?: () => void; inline?: boolean }) {
+export function TruckForm({ truck, onDone, inline, terminals }: { truck?: TruckInfo; onDone?: () => void; inline?: boolean; terminals: TruckTerminals }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
-  const [values, setValues, draft] = useDraft(`truck:${truck?.id ?? "new"}`, truckValues(truck));
+  // Someone held to one terminal adds a truck there without picking it (Trucks plan 1.5).
+  const start0 = truck ?? (terminals.limited && terminals.names.length === 1 ? { ...BLANK_TRUCK, terminal: terminals.names[0] } : undefined);
+  const [values, setValues, draft] = useDraft(`truck:${truck?.id ?? "new"}`, truckValues(start0));
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<keyof TruckValues, string>>>({});
   const [message, setMessage] = React.useState("");
   const shown = useShownErrors<keyof TruckValues>();
@@ -817,7 +856,7 @@ export function TruckForm({ truck, onDone, inline }: { truck?: TruckInfo; onDone
     shown.touch("model");
     setValues((v) => pickModel(v, model));
   };
-  const unchanged = truck != null && JSON.stringify(values) === JSON.stringify(truckValues(truck));
+  const unchanged = truck != null && JSON.stringify(withoutPrint(values)) === JSON.stringify(withoutPrint(truckValues(truck)));
   return (
     <>
     <DraftNote draft={draft} what="this truck" />
@@ -841,7 +880,7 @@ export function TruckForm({ truck, onDone, inline }: { truck?: TruckInfo; onDone
           }
         });
       }}>
-      <TruckFields values={values} set={set} errors={errors} onMake={onMake} onModel={onModel} />
+      <TruckFields values={values} set={set} errors={errors} onMake={onMake} onModel={onModel} terminals={terminals} />
       {message ? (
         <p className="tl-note warn" role="alert">
           {message}
@@ -862,7 +901,7 @@ export function TruckForm({ truck, onDone, inline }: { truck?: TruckInfo; onDone
   );
 }
 
-export function AddTruck({ use }: { use?: UnitUse }) {
+export function AddTruck({ use, terminals }: { use?: UnitUse; terminals: TruckTerminals }) {
   const [open, setOpen] = React.useState(false);
   if (use?.full) return <AtLimit use={use} label="Add a truck" />;
   return (
@@ -872,7 +911,7 @@ export function AddTruck({ use }: { use?: UnitUse }) {
       </button>
       <Modal open={open} onClose={() => setOpen(false)} eyebrow="New truck" title="Add a truck">
         <p className="tl-note u-mb10">You set its costs next, on its own page. Until it has a cost profile, loads on it show no verdict.</p>
-        <TruckForm onDone={() => setOpen(false)} />
+        <TruckForm onDone={() => setOpen(false)} terminals={terminals} />
       </Modal>
     </>
   );
@@ -899,7 +938,9 @@ export function TruckRowActions({ truck, hideOpen, list = false }: { list?: bool
         action: {
           label: "Undo",
           run: async () => {
-            await setTruckArchivedAction(truck.id, !archived);
+            // Trucks plan 2.3: an Undo can be refused too (a load went on the truck, the name was taken, the plan is full); say so instead of refreshing as if it worked.
+            const back = await setTruckArchivedAction(truck.id, !archived);
+            if (!back.ok) toast({ text: back.error, tone: "bad" });
             router.refresh();
           }
         }
@@ -949,7 +990,8 @@ export function CostProfileForm({
   stored,
   openLoads,
   fuelType,
-  homeBase
+  homeBase,
+  fingerprint
 }: {
   vehicleId: string;
   vehicleType: string | null;
@@ -962,19 +1004,23 @@ export function CostProfileForm({
   /** The truck's fuel and where it is based, so today's price is the right one for it. */
   fuelType?: string | null;
   homeBase?: string | null;
+  /** Trucks plan 2.2: what the profile was when this page was read (server/tl/fleet.ts costProfileFingerprint). */
+  fingerprint?: string;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = React.useTransition();
+  const [savedNow, setSavedNow] = React.useState(false);
   const isNew = stored == null;
   const text = (n: number | null) => (n == null ? "" : String(n));
   const start0 = React.useMemo(() => {
     const v = Object.fromEntries(PROFILE_FIELDS.map((f) => [f.key, text(numbers[f.key])])) as Record<string, string>;
     // A truck with no profile yet starts from the industry numbers for its type, as the phone's wizard does.
     if (isNew) Object.assign(v, industryValues(vehicleType));
-    return { ...v, archetype: choices.archetype, payKind: choices.payKind, fscCut: choices.fscCut ?? "", insuranceItemised: choices.insuranceItemised ? "1" : "", routeMinimumOn: choices.routeMinimumOn ? "1" : "" } as ProfileValues;
-  }, [numbers, choices, isNew, vehicleType]);
-  const [values, setValues, draft] = useDraft<ProfileValues>(`cost-profile:${vehicleId}`, start0);
+    return { ...v, archetype: choices.archetype, payKind: choices.payKind, fscCut: choices.fscCut ?? "", insuranceItemised: choices.insuranceItemised ? "1" : "", routeMinimumOn: choices.routeMinimumOn ? "1" : "", fingerprint: fingerprint ?? "" } as ProfileValues & { fingerprint?: string };
+  }, [numbers, choices, isNew, vehicleType, fingerprint]);
+  // The fingerprint rides in the draft with the typing (Trucks plan 2.2): a draft kept from before someone else's save is refused, not saved over it.
+  const [values, setValues, draft] = useDraft<ProfileValues & { fingerprint?: string }>(`cost-profile:${vehicleId}`, start0);
   const [serverErrors, setServerErrors] = React.useState<Partial<Record<ProfileErrorKey, string>>>({});
   const [warnings, setWarnings] = React.useState<string[] | null>(null);
   const shown = useShownErrors<ProfileErrorKey>();
@@ -983,7 +1029,7 @@ export function CostProfileForm({
   const errors = { ...serverErrors, ...shown.filter(check.ok ? {} : check.errors) };
   const preview = previewOf(values, base);
   const live = readChoices(values).choices;
-  const unchanged = JSON.stringify(values) === JSON.stringify(start0);
+  const unchanged = JSON.stringify(withoutPrint(values)) === JSON.stringify(withoutPrint(start0));
   const typical = typicalBands(vehicleType);
   const truckMpgInfo = truckMpg(vehicleType, mpg);
   const summary = preview ? profileSummary(preview.floors, preview.numbers, truckMpgInfo.mpg, truckMpgInfo.typical) : null;
@@ -1007,6 +1053,7 @@ export function CostProfileForm({
       const out = await saveCostProfileAction(vehicleId, values);
       if (out.ok) {
         draft.saved();
+        setSavedNow(true);
         toast({ text: out.changed ? `Cost profile saved. The floor is ${perMile(out.floors?.breakEven)}.` : "Nothing changed.", tone: "ok" });
         router.refresh();
       } else {
@@ -1063,7 +1110,7 @@ export function CostProfileForm({
   function itemise(on: boolean) {
     shown.touch("monthlyInsurance");
     setValues((s) => {
-      const sum = ["insuranceLiabilityMonthly", "insurancePhysicalDamageMonthly", "insuranceCargoMonthly", "insuranceGeneralLiabilityMonthly", "insuranceOtherMonthly"].reduce((t, k) => t + (Number((s as Record<string, string>)[k]) || 0), 0);
+      const sum = ["insuranceLiabilityMonthly", "insurancePhysicalDamageMonthly", "insuranceCargoMonthly", "insuranceGeneralLiabilityMonthly", "insuranceOtherMonthly"].reduce((t, k) => t + (readDecimal((s as Record<string, string>)[k]) || 0), 0);
       if (on) return { ...s, insuranceItemised: "1", insuranceLiabilityMonthly: sum > 0 ? s.insuranceLiabilityMonthly : s.monthlyInsurance };
       // Back to one total: it becomes the sum of what was itemised, so the floor does not move.
       return { ...s, insuranceItemised: "", monthlyInsurance: sum > 0 ? String(sum) : s.monthlyInsurance, insuranceLiabilityMonthly: "", insurancePhysicalDamageMonthly: "", insuranceCargoMonthly: "", insuranceGeneralLiabilityMonthly: "", insuranceOtherMonthly: "" };
@@ -1198,7 +1245,7 @@ export function CostProfileForm({
           <button type="submit" className="tl-btn primary" disabled={pending || (!isNew && unchanged)} aria-busy={pending || undefined}>
             {pending ? "Saving…" : stored ? "Save cost profile" : "Create cost profile"}
           </button>
-          {unchanged && stored ? <span className="tl-sub">Saved.</span> : null}
+          {unchanged && savedNow ? <span className="tl-sub">Saved.</span> : null}
           {shown.active && !check.ok ? <span className="tl-sub">Some fields need attention.</span> : null}
         </div>
       </div>

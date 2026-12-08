@@ -191,3 +191,16 @@ describe("dates", () => {
     expect(asYmd("next spring")).toBe("next spring");
   });
 });
+
+/** Trucks review Phase 4.1: a truck file can carry VINs; one twice in the file, or already on the desk, is left out without naming the truck that holds it. */
+describe("truck VINs in a file", () => {
+  const csv = (...rows: string[]) => parseCsv(["Name,VIN", ...rows].join("\n"));
+  test("is read, tidied, checked, and kept once", () => {
+    const check = checkTruckRows(csv("Unit 1,1m8gdm9axkp042788", "Unit 2,1M8GDM9AXKP042788", "Unit 3,1HGBH41JXMN10918O", "Unit 4,11111111111111111", "Unit 5,"), new Set(), null, {}, new Set(["11111111111111111"]));
+    expect(check.good.map((g) => [g.item.values.name, g.item.values.vin])).toEqual([["Unit 1", "1M8GDM9AXKP042788"], ["Unit 5", ""]]);
+    const text = JSON.stringify(check.problems);
+    expect(text).toContain("is also on line 2 of this file");
+    expect(text).toContain("never I, O or Q");
+    expect(text).toContain("That VIN is already on another truck on this desk.");
+  });
+});

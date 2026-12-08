@@ -58,7 +58,12 @@ Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/integration/tl-waveB2.integration.test.ts
   - tests/integration/tl-waveB2-home.integration.test.ts
   - tests/integration/plan-limits.integration.test.ts
+  - tests/integration/trucks-scope.integration.test.ts
+  - tests/integration/trucks-conflict.integration.test.ts
+  - tests/integration/trucks-audit.integration.test.ts
+  - tests/integration/trucks-vin.integration.test.ts
   - tests/perf/whereabouts.perf.test.ts
+  - tests/perf/fleet.perf.test.ts
 Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/forms-keep-fields.test.ts
   - tests/customer-wording.test.ts
@@ -77,6 +82,8 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
   - constants/vehicleData.ts
   - supabase/functions/eld-sync/index.ts
 Memory notes for this module (leads, re-check every claim): telematics-radar-status.md, desk-whereabouts-history-status.md, math-audit-status.md, cost-profile-layout-only.md
+Earlier review / plan files (re-check each item: fixed, open, or wrong):
+  - C:\Users\14698\.claude\plans\elegant-toasting-rose-of-1109eedd-edb2-4fb6-b33d-9ae0d285505e.md
 Desk docs (dispatch-desk/docs): ASSET_HISTORY.md, TELEMATICS_RADAR.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

@@ -1,5 +1,7 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { UnitKind } from "@/lib/plans";
+import { normalizeVin } from "@/lib/fleet-forms";
 import { IMPORT_MAX_ROWS, checkDriverRows, checkTrailerRows, checkTruckRows, driverKey, parseCsv, type ImportCheck, type ImportKind, type ProblemRow, type TrailerImport, type TruckImport, type DriverImport } from "@/lib/import-csv";
 import { saveTruckHomeCoordinates } from "@/server/geo/persist";
 import { recordAudit } from "./audit";
@@ -8,6 +10,7 @@ import { currentWorkspaceId } from "./workspace";
 import { allocateDriverCodes } from "./driver-codes";
 import { canonicalTerminals, cleanTerminalName, terminalNames } from "./terminal-list";
 import { allowedFor } from "./scope";
+import { truckInScope } from "@/server/partners/fuel-scope";
 import { inScope, termList, type Terminals } from "@/lib/scope";
 
 /**
@@ -29,8 +32,14 @@ async function read(kind: ImportKind, text: string, workspaceId: string, opts: I
   const table = parseCsv(text);
   if (table.length === 0 || (table[0] ?? []).every((c) => c.trim() === "")) return { ok: false, error: "That file is empty. It needs a header row and one row per line." };
   if (kind === "trucks") {
-    const inService = await prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { name: true } });
-    return { ok: true, table, trucks: checkTruckRows(table, new Set(inService.map((v) => (v.name ?? "").toLowerCase()))) };
+    const [inService, listed, al, vins] = await Promise.all([
+      prisma.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { name: true } }),
+      terminalNames(workspaceId),
+      allowedFor(workspaceId, opts.allowed),
+      prisma.vehicle.findMany({ where: { workspaceId, vin: { not: null } }, select: { vin: true } })
+    ]);
+    // Trucks plan Q1 and 1.2: a row names a terminal on the list, and one of the person's own when they are limited.
+    return { ok: true, table, trucks: checkTruckRows(table, new Set(inService.map((v) => (v.name ?? "").replace(/\s+/g, " ").trim().toLowerCase())), new Set(listed.map((n) => n.toLowerCase())), { terminals: termList(al) }, new Set(vins.map((v) => normalizeVin(v.vin)))) };
   }
   if (kind === "trailers") {
     const inService = await prisma.trailer.findMany({ where: { workspaceId, archivedAt: null }, select: { number: true } });
@@ -83,6 +92,20 @@ export async function previewImport(kind: ImportKind, text: string, workspaceId 
 
 export type ImportResult = { ok: true; created: number; skipped: number; kind: ImportKind } | { ok: false; error: string };
 
+/**
+ * Trucks plan 2.4 (Q3 = A) and 4.1: a file's truck names (in service) and VINs (on any truck, archived ones too), read again inside the writing transaction after lockWorkspace, so a truck
+ * added (or another file loaded) since the preview cannot give two trucks one name or one VIN. The refusal, or null.
+ */
+async function truckRowsTaken(tx: Prisma.TransactionClient, workspaceId: string, rows: ReadonlyArray<{ name: string; vin: string }>): Promise<string | null> {
+  const key = (n: string | null) => (n ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = new Map(rows.map((v) => [key(v.name), v.name] as const));
+  const taken = (await tx.vehicle.findMany({ where: { workspaceId, archivedAt: null }, select: { name: true } })).flatMap((v) => wanted.get(key(v.name)) ?? []);
+  if (taken.length > 0) return `${taken.slice(0, 3).join(", ")}${taken.length > 3 ? ` and ${taken.length - 3} more` : ""} ${taken.length === 1 ? "was" : "were"} added while this file was loading. Load it again to see which rows are left out.`;
+  const vins = rows.flatMap((v) => (v.vin ? [v.vin] : []));
+  if (vins.length > 0 && (await tx.vehicle.count({ where: { workspaceId, vin: { in: vins, mode: "insensitive" } } })) > 0) return "A VIN in this file was put on another truck while it was loading. Load it again to see which rows are left out.";
+  return null;
+}
+
 export async function commitImport(kind: ImportKind, text: string, fileName: string, now = new Date(), workspaceId = currentWorkspaceId(), opts: ImportOpts = {}): Promise<ImportResult> {
   const r = await read(kind, text, workspaceId, opts);
   if (!r.ok) return r;
@@ -99,9 +122,12 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
       await lockWorkspace(tx, workspaceId);
       const room = await roomFor(UNIT_OF[kind], check.good.length, workspaceId, tx);
       if (!room.ok) return `${room.message} This file has ${check.good.length.toLocaleString("en-US")} to add.`;
-      const named = [...(r.trucks?.good.map(({ item }) => item.values.terminal) ?? []), ...(r.trailers?.good.map(({ item }) => item.values.terminal) ?? [])];
-      // Drivers plan 3.2: a driver row names a terminal already on the list (checked above), so its spelling is read from the list; nothing is added for drivers.
-      const canon = r.drivers ? new Map((await terminalNames(workspaceId, tx)).map((n) => [n.toLowerCase(), n] as const)) : await canonicalTerminals(tx, workspaceId, named);
+      // Trucks plan 2.4 and 4.1: the names and VINs are checked again under the lock.
+      const raced = r.trucks ? await truckRowsTaken(tx, workspaceId, r.trucks.good.map(({ item }) => item.values)) : null;
+      if (raced) return raced;
+      const named = r.trailers?.good.map(({ item }) => item.values.terminal) ?? [];
+      // Drivers plan 3.2 and Trucks plan Q1: a driver or truck row names a terminal already on the list (checked above), so its spelling is read from the list; nothing is added for them.
+      const canon = r.trailers ? await canonicalTerminals(tx, workspaceId, named) : new Map((await terminalNames(workspaceId, tx)).map((n) => [n.toLowerCase(), n] as const));
       const termOf = (t: string | null | undefined) => canon.get(cleanTerminalName(t).toLowerCase()) ?? null;
       if (r.trucks) {
         const rows = r.trucks.good.map(({ item: { values: v, mpg, specs } }) => ({
@@ -122,7 +148,8 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
           tankCapacityGallons: specs.tankGallons,
           hasLiftgate: v.hasLiftgate === "yes",
           hasRamp: v.hasRamp === "yes",
-          hasPalletJack: v.hasPalletJack === "yes"
+          hasPalletJack: v.hasPalletJack === "yes",
+          vin: v.vin || null
         }));
         for (let i = 0; i < rows.length; i += IMPORT_CHUNK) await tx.vehicle.createMany({ data: rows.slice(i, i + IMPORT_CHUNK) });
       } else if (r.trailers) {
@@ -197,8 +224,9 @@ export async function commitImport(kind: ImportKind, text: string, fileName: str
 
 // ── Locating home bases, afterwards and a few at a time ───────────────────────────────────────
 
-/** Trucks in service with a home base address and no point on the map yet. */
-export const toLocate = (workspaceId = currentWorkspaceId()) => prisma.vehicle.count({ where: { workspaceId, archivedAt: null, homeBaseAddress: { not: null }, homeBaseLat: null } });
+/** Trucks in service with a home base address and no point on the map yet, inside the person's terminals (Trucks plan 1.3; `allowed` stands in for the request's limit in tests). */
+export const toLocate = async (workspaceId = currentWorkspaceId(), allowed?: Terminals) =>
+  prisma.vehicle.count({ where: { workspaceId, archivedAt: null, homeBaseAddress: { not: null }, homeBaseLat: null, ...truckInScope(await allowedFor(workspaceId, allowed)) } });
 
 export const LOCATE_BATCH = 25;
 const LOCATE_PARALLEL = 5;
@@ -209,9 +237,11 @@ export type LocateResult = { tried: number; located: number; remaining: number; 
  * Find the next few trucks' home bases (the permanent geocoder, at most five at a time, a batch of 25) and keep them. `after` is the id the last batch ended on, so
  * a base the map cannot find is tried once and the loop moves on instead of asking for it again forever. Each call is short; a screen calls it until `next` is null.
  */
-export async function locateHomeBases(after: string | null, workspaceId = currentWorkspaceId()): Promise<LocateResult> {
+export async function locateHomeBases(after: string | null, workspaceId = currentWorkspaceId(), allowed?: Terminals): Promise<LocateResult> {
+  // Trucks plan 1.3: only the person's own trucks are looked up (and paid for); one outside their terminals is not theirs to locate.
+  const al = await allowedFor(workspaceId, allowed);
   const batch = await prisma.vehicle.findMany({
-    where: { workspaceId, archivedAt: null, homeBaseAddress: { not: null }, homeBaseLat: null, ...(after ? { id: { gt: after } } : {}) },
+    where: { workspaceId, archivedAt: null, homeBaseAddress: { not: null }, homeBaseLat: null, ...truckInScope(al), ...(after ? { id: { gt: after } } : {}) },
     select: { id: true },
     orderBy: { id: "asc" },
     take: LOCATE_BATCH
@@ -221,5 +251,5 @@ export async function locateHomeBases(after: string | null, workspaceId = curren
     const found = await Promise.all(batch.slice(i, i + LOCATE_PARALLEL).map((t) => saveTruckHomeCoordinates(t.id, workspaceId)));
     located += found.filter(Boolean).length;
   }
-  return { tried: batch.length, located, remaining: await toLocate(workspaceId), next: batch.length === LOCATE_BATCH ? batch[batch.length - 1]!.id : null };
+  return { tried: batch.length, located, remaining: await toLocate(workspaceId, al), next: batch.length === LOCATE_BATCH ? batch[batch.length - 1]!.id : null };
 }

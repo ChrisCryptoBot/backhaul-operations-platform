@@ -25,10 +25,15 @@ import { currentWorkspaceId } from "@/server/tl/workspace";
 import { getTruckWhere } from "@/server/tl/whereabouts";
 import { Tip } from "@/components/desk/kit/tooltip";
 import { fixAge, unitTip } from "@/lib/whereabouts";
-import { idleShort } from "@/lib/radar";
-import { ageWords } from "@/lib/telematics";
+import { ageWords, durationText } from "@/lib/telematics";
+import { requirePage } from "@/server/tl/access";
+import { canAny } from "@/lib/roles";
+import { truckTerminalChoices } from "@/server/tl/fleet";
 
 export const metadata = { title: "Trucks · TrueLane" };
+
+/** Q2 = C (Trucks review): the cost profile and the floors it sets are seen with dispatch or billing_details, as on Quote. */
+const MONEY_COLUMNS = new Set(["fuel", "planned", "breakEven", "survival", "detention"]);
 
 const COLUMNS: Column[] = [
   { key: "truck", sortable: true, label: "Truck", sticky: true, width: 120 },
@@ -50,19 +55,25 @@ const COLUMNS: Column[] = [
 const makeOf = (t: { make?: string | null; model?: string | null; year?: number | string | null }) => [t.make, t.model, t.year].filter(Boolean).join(" ") || null;
 const archetypeOf = (t: { archetype?: string | null }) => t.archetype?.replace("_", " ") ?? "no cost profile";
 
+/** The Idling cell beside a cash figure: the exact time (Trucks review m7), not the rounded age the radar strip uses. */
+const idleText = (l: NonNullable<RadarTractor["idle"]>) => (l.cashLost != null ? `${durationText(l.minutes)} · ${usd(-l.cashLost, 2)}` : durationText(l.minutes));
+
 /** What standing with the engine on has cost. From an old fix it is what was read then, not an alarm for now: no tone, and the title says how old. */
 function idleCell(u: RadarTractor | undefined) {
   if (!u?.idle) return <span className="dim">—</span>;
   const age = fixAge(u.locatedAt, Date.now());
   return (
     <span className="t-st say" data-tone={age?.old ? undefined : "warn"} title={age?.old ? `From a position ${ageWords(age.minutes)} old. ${u.idle.sentence}` : u.idle.sentence}>
-      {idleShort(u.idle)}
+      {idleText(u.idle)}
     </span>
   );
 }
 
 export default async function FleetPage({ searchParams }: { searchParams?: { q?: string; sort?: string; page?: string; near?: string; r?: string } }) {
   // Read a page at a time: the database searches, sorts and counts, so a fleet of thousands opens as fast as a fleet of three.
+  const me = await requirePage("read");
+  const seesCost = canAny(me.role, me.grants, ["dispatch", "billing_details"]);
+  const mayImport = canAny(me.role, me.grants, ["dispatch"]);
   const terminal = await currentTerminal();
   const eld = await partnerState("eld");
   // A search by place ("75201", "Dallas, TX", "TX") narrows the table and the map to the trucks within a radius of it.
@@ -70,17 +81,19 @@ export default async function FleetPage({ searchParams }: { searchParams?: { q?:
   const rGiven = searchParams?.r ? clampRadius(searchParams.r) : null;
   const near = nearText ? await unitsNear("trucks", nearText, rGiven, currentWorkspaceId(), terminal) : null;
   const nearOk = near && !("error" in near) ? near : null;
-  const pageData = await listTrucksPage({ q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal, onlyIds: nearOk ? [...nearOk.miles.keys()] : undefined });
+  const pageData = await listTrucksPage({ q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal, onlyIds: nearOk ? [...nearOk.miles.keys()] : undefined, seesCost });
   // Where every tractor is and what standing with the engine on is costing: one read for the strip and the Idling cell.
   const radar = await getRadarData(currentWorkspaceId(), terminal);
   const radarOf = new Map(radar.tractors.map((u) => [u.id, u]));
   const mapParams = readRadarParams((k) => (k === "kind" ? "tractor" : searchParams?.[k as "near" | "r"]));
   const points = await radarPoints(radar, mapParams);
-  const columns: Column[] = nearOk ? [...COLUMNS.slice(0, 3), { key: "away", label: "Away", group: "Truck", align: "num" }, ...COLUMNS.slice(3)] : COLUMNS;
+  const shown = seesCost ? COLUMNS : COLUMNS.filter((c) => !MONEY_COLUMNS.has(c.key));
+  const columns: Column[] = nearOk ? [...shown.slice(0, 3), { key: "away", label: "Away", group: "Truck", align: "num" }, ...shown.slice(3)] : shown;
   const trucks = pageData.rows;
   // Where each truck on this page is, for the hover: read for these rows only.
   const whereOf = await getTruckWhere(trucks.map((t) => t.id), currentWorkspaceId(), terminal);
-  const sortParam = searchParams?.sort ? { key: pageData.sort.key as string, dir: pageData.sort.dir } : null;
+  // Trucks review m4: the sort in force, the default included, so the header says which way it runs and the first click turns it, as on Drivers.
+  const sortParam = { key: pageData.sort.key as string, dir: pageData.sort.dir };
   const href = (p: { sort?: string | null; page?: number }) => {
     const q = new URLSearchParams();
     if (pageData.q) q.set("q", pageData.q);
@@ -132,30 +145,32 @@ export default async function FleetPage({ searchParams }: { searchParams?: { q?:
   }));
 
   const use = await unitUse("truck");
+  const terminals = await truckTerminalChoices();
   const table = (
     <>
       <DataTableTools tableId="trucks-table" total={pageData.total} placeholder="Search trucks…" server={{ path: "/fleet", q: pageData.q, keep: { ...(searchParams?.sort ? { sort: searchParams.sort } : {}), ...(nearText ? { near: nearText } : {}), ...(nearText && searchParams?.r ? { r: searchParams.r } : {}) } }} />
-      <DataTable id="trucks-table" label="Trucks" columns={columns} rows={rows} sortHref={sortHref} empty={<EmptyState icon="trucks" title="No trucks yet">A truck and its cost profile set the floor every load is measured against.</EmptyState>} />
+      <DataTable id="trucks-table" label="Trucks" columns={columns} rows={rows} sortHref={sortHref} empty={pageData.q || nearText ? <EmptyState icon="trucks" title="No truck matches">Nothing on this desk matches {pageData.q ? `“${pageData.q}”` : "that place"}{nearText && pageData.q ? " near there" : ""}. Clear the search to see every truck.</EmptyState> : <EmptyState icon="trucks" title="No trucks yet">A truck and its cost profile set the floor every load is measured against.</EmptyState>} />
       <Pager page={pageData.page} pageSize={pageData.pageSize} total={pageData.total} hrefFor={(n) => href({ sort: searchParams?.sort, page: n })} newer="Previous" older="Next" />
     </>
   );
   const showMap = radar.tractors.length > 0 || radar.connected;
   return (
     <>
-      <PageHead title="Trucks" sub={`${scopeWords(terminal) ? `${scopeWords(terminal)}. ` : ""}Each truck's break-even floor, from its own cost profile. Every verdict on the Loads screen is measured against it. Open a truck to change its costs and see the floor move.`}>
+      <PageHead title="Trucks" sub={`${scopeWords(terminal) ? `${scopeWords(terminal)}. ` : ""}${seesCost ? "Each truck's break-even floor, from its own cost profile. Every verdict on the Loads screen is measured against it. Open a truck to change its costs and see the floor move." : "Each truck, where it is and what it is on."}`}>
         <CanGate caps={["dispatch"]}>
           <SyncEldButton reason={eld.reason} hideReason />
         </CanGate>
-        <Link href="/fleet/import" className="tl-btn">Import from a file</Link>
+        {/* Trucks review m6: a link is not switched off by CanGate's fieldset, so it is left out for someone who may not import. */}
+        {mayImport ? <Link href="/fleet/import" className="tl-btn">Import from a file</Link> : null}
         <CanGate caps={["dispatch"]}>
-          <AddTruck use={use} />
+          <AddTruck use={use} terminals={terminals} />
         </CanGate>
       </PageHead>
       {eld.reason ? <p className="tl-note t-lede">{eld.reason}</p> : null}
       {showMap ? <FleetMapPanel initial={points} params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=tractor${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
-      <p className="tl-note t-lede">
+      {seesCost ? <p className="tl-note t-lede">
         The break-even floor is cost per mile before fuel (fixed costs spread over planned miles, plus maintenance and tires). The verdict adds fuel for the load&apos;s own miles.
-      </p>
+      </p> : null}
     </>
   );
 }
