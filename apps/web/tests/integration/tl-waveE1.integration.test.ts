@@ -139,7 +139,13 @@ describe.skipIf(!run)("a terminal scope narrows the lists, the fits, the planner
     return r;
   };
 
+  // A truck's terminal must already be on the list (Trucks review Q1 = A): the ones this test uses are listed first, and the ones it listed are taken off afterwards.
+  const listed: string[] = [];
   beforeAll(async () => {
+    for (const name of [T.north, T.south, "E1 West"]) {
+      if (await prisma.terminal.findFirst({ where: { workspaceId: WS, name } })) continue;
+      listed.push((await prisma.terminal.create({ data: { workspaceId: WS, name } })).id);
+    }
     for (const [k, terminal] of Object.entries(T)) {
       const t = await saveTruck({ name: `E1 Truck ${k}`, type: "box_truck", mpg: "10", fuelType: "diesel", terminal }, null);
       if (!t.ok) throw new Error(`truck ${JSON.stringify(t)}`);
@@ -157,6 +163,7 @@ describe.skipIf(!run)("a terminal scope narrows the lists, the fits, the planner
     await prisma.driver.deleteMany({ where: { workspaceId: WS, name: { startsWith: "E1 " } } });
     await prisma.vehicle.deleteMany({ where: { workspaceId: WS, name: { startsWith: "E1 " } } });
     await prisma.auditEvent.deleteMany({ where: { workspaceId: WS, createdAt: { gte: startedAt }, entity: "fleet" } });
+    await prisma.terminal.deleteMany({ where: { id: { in: listed } } });
   });
 
   test("a terminal is saved on the truck and the driver, audited, and offered by listTerminals", async () => {
