@@ -184,7 +184,8 @@ describe("IFTA rate file: IFTA, Inc.'s chart as it downloads (IFTA review B1)", 
   // Real rows of https://www.iftach.org/taxmatrix/charts/1Q2026.csv, trimmed: title, the two-row header (and a repeat of it), U.S./Can pairs, SurChg rows, "$-", Oregon.
   const text = readFileSync(path.join(__dirname, "fixtures", "iftach-1Q2026-trimmed.csv"), "utf8");
   const chart = (edit: (lines: string[]) => void = () => {}) => {
-    const lines = text.split("\r\n");
+    // The fixture is stored with LF in git (a Windows checkout turns it to CRLF, CI keeps LF): read either, write the chart back as it downloads (CRLF).
+    const lines = text.split(/\r?\n/);
     edit(lines);
     const table = parseCsv(lines.join("\r\n"));
     return { table, layout: iftaRateLayout(table), map: guessIftaRateMap(table) };
