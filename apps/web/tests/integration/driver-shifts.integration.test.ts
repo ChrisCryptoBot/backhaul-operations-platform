@@ -128,10 +128,10 @@ describe.skipIf(!run)("driver shifts, codes and terminals", () => {
     row = (await terminalRows(W)).find((t) => t.name === "Houston North")!;
     expect(row).toMatchObject({ drivers: 2, trucks: 1, trailers: 1 });
     // Move everyone off, then it can be retired, and it drops out of the picker list.
-    expect(await setDriversHome([ids.mia, ids.ben], "Dallas", new Date(), W)).toEqual({ ok: true });
+    expect(await setDriversHome([ids.mia, ids.ben], "Dallas", new Date(), W)).toMatchObject({ ok: true });
     await prisma.vehicle.updateMany({ where: { workspaceId: W }, data: { terminal: "Dallas" } });
     await prisma.trailer.updateMany({ where: { workspaceId: W }, data: { terminal: "Dallas" } });
-    expect(await archiveTerminal(houston.id!, new Date(), W)).toEqual({ ok: true });
+    expect(await archiveTerminal(houston.id!, new Date(), W)).toMatchObject({ ok: true });
     expect(await listTerminals(W)).not.toContain("Houston North");
     // Only a terminal on the list may be picked as a home; another workspace's drivers are not on this desk.
     expect(await setDriversHome([ids.mia], "Atlantis", new Date(), W)).toMatchObject({ ok: false, error: expect.stringMatching(/not on the list/) });
@@ -140,7 +140,7 @@ describe.skipIf(!run)("driver shifts, codes and terminals", () => {
     // Put the two back at "Houston" for the picker test below.
     const back = await addTerminal({ name: "Houston" }, new Date(), W);
     expect(back).toMatchObject({ ok: true });
-    expect(await setDriversHome([ids.mia, ids.ben], "Houston", new Date(), W)).toEqual({ ok: true });
+    expect(await setDriversHome([ids.mia, ids.ben], "Houston", new Date(), W)).toMatchObject({ ok: true });
   });
 
   test("a driver CSV that names a terminal not on the list is reported, and nothing creates it", async () => {
@@ -157,7 +157,7 @@ describe.skipIf(!run)("driver shifts, codes and terminals", () => {
     // Mia already holds DS-40011, a delivery at 8 PM Friday: a first schedule of 06:00-18:00 is held and the load named, and she can be given it anyway.
     expect(await saveSchedule(ids.mia, MONFRI, {}, W)).toMatchObject({ ok: false, conflicts: [{ driverName: "Mia Night", loads: [{ loadNumber: "DS-40011" }] }] });
     expect(await prisma.driverSchedule.count({ where: { driverId: ids.mia } })).toBe(0);
-    expect(await saveSchedule(ids.mia, MONFRI, { force: true }, W)).toEqual({ ok: true });
+    expect(await saveSchedule(ids.mia, MONFRI, { force: true }, W)).toMatchObject({ ok: true });
     expect(await saveSchedule(ids.mia, [null], {}, W)).toMatchObject({ ok: false, error: expect.stringMatching(/seven days/) });
     expect(await saveSchedule(ids.mia, MONFRI.map((s, i) => (i === 2 ? { start: 480, end: 480 } : s)), {}, W)).toMatchObject({ ok: false, error: expect.stringMatching(/seven days/) });
     expect(await saveSchedule(ids.otherDriver, MONFRI, {}, W)).toEqual({ ok: false, error: "One of those drivers is not on this desk." });
@@ -173,28 +173,28 @@ describe.skipIf(!run)("driver shifts, codes and terminals", () => {
 
   test("cutting a schedule under booked freight is held and listed; saving anyway goes ahead and the audit entry names the load", async () => {
     // Casey works Mon-Fri 06:00-18:00 and DS-40009 (8 AM to 3 PM Friday) fits it, so a first schedule breaks nothing.
-    expect(await saveSchedule(ids.casey, MONFRI, {}, W)).toEqual({ ok: true });
+    expect(await saveSchedule(ids.casey, MONFRI, {}, W)).toMatchObject({ ok: true });
     // Fridays off would put the load on a day off: a new conflict.
     const fridayOff = MONFRI.map((s, i) => (i === 5 ? null : s));
     const held = await saveSchedule(ids.casey, fridayOff, {}, W);
     expect(held).toMatchObject({ ok: false });
     if (!("conflicts" in held)) throw new Error("expected conflicts");
     expect(held.conflicts).toHaveLength(1);
-    expect(held.conflicts[0]!.loads).toEqual([{ loadId: ids.loadFri, loadNumber: "DS-40009" }]);
+    expect(held.conflicts[0]!.loads).toEqual([{ loadId: ids.loadFri, loadNumber: "DS-40009", status: "draft", live: false }]);
     expect(held.conflicts[0]!.text).toBe("Casey Brooks has 1 load assigned on Friday (DS-40009). Setting to Off Duty will create a shift conflict for dispatch.");
     expect((await prisma.driverSchedule.findUniqueOrThrow({ where: { driverId: ids.casey } })).week).toEqual(MONFRI);
-    expect(await saveSchedule(ids.casey, fridayOff, { force: true }, W)).toEqual({ ok: true });
+    expect(await saveSchedule(ids.casey, fridayOff, { force: true }, W)).toMatchObject({ ok: true });
     const entry = (await listEntityAudit(ids.casey, 5, W)).find((a) => a.action === "schedule_changed")!;
     expect(entry.summary).toContain("saved with a conflict (DS-40009)");
     expect(entry.after).toMatchObject({ "Conflicting loads": "DS-40009", Fri: "Off" });
     // Time off on the one date, held the same way, then removed.
-    expect(await saveSchedule(ids.casey, MONFRI, { force: true }, W)).toEqual({ ok: true });
+    expect(await saveSchedule(ids.casey, MONFRI, { force: true }, W)).toMatchObject({ ok: true });
     const off = await saveTimeOff(ids.casey, { dateKey: "2027-04-16", kind: "off", note: "Home time" }, {}, W);
     expect(off).toMatchObject({ ok: false, conflicts: [{ driverName: "Casey Brooks" }] });
-    expect(await saveTimeOff(ids.casey, { dateKey: "2027-04-16", kind: "off", note: "Home time" }, { force: true }, W)).toEqual({ ok: true });
+    expect(await saveTimeOff(ids.casey, { dateKey: "2027-04-16", kind: "off", note: "Home time" }, { force: true }, W)).toMatchObject({ ok: true });
     expect((await listEntityAudit(ids.casey, 5, W)).find((a) => a.action === "time_off_added")!.after).toMatchObject({ "Conflicting loads": "DS-40009", Note: "Home time" });
     // Taking the day off back restores the weekly shift: nothing new is broken, so no hold.
-    expect(await removeTimeOff(ids.casey, "2027-04-16", {}, W)).toEqual({ ok: true });
+    expect(await removeTimeOff(ids.casey, "2027-04-16", {}, W)).toMatchObject({ ok: true });
     expect(await prisma.driverShiftException.count({ where: { driverId: ids.casey } })).toBe(0);
     // Time off needs a schedule to be a change to; a driver with none is told so.
     expect(await saveTimeOff(ids.ben, { dateKey: "2027-04-16", kind: "off" }, {}, W)).toMatchObject({ ok: false, error: expect.stringMatching(/weekly shifts first/) });
@@ -269,12 +269,12 @@ describe.skipIf(!run)("driver shifts, codes and terminals", () => {
   });
 
   test("applying one schedule to several drivers is one change per driver, each audited, and a clear takes the schedule away", async () => {
-    expect(await applySchedule([ids.mia, ids.ben], MONFRI, {}, W)).toEqual({ ok: true });
+    expect(await applySchedule([ids.mia, ids.ben], MONFRI, {}, W)).toMatchObject({ ok: true });
     expect(await prisma.driverSchedule.count({ where: { workspaceId: W } })).toBeGreaterThanOrEqual(2);
     expect(await applySchedule([ids.mia, ids.otherDriver], MONFRI, {}, W)).toEqual({ ok: false, error: "One of those drivers is not on this desk." });
     expect(await applySchedule([], MONFRI, {}, W)).toEqual({ ok: false, error: "Pick at least one driver." });
     expect((await listEntityAudit(ids.ben, 5, W)).some((a) => a.action === "schedule_changed")).toBe(true);
-    expect(await clearSchedule(ids.ben, {}, W)).toEqual({ ok: true });
+    expect(await clearSchedule(ids.ben, {}, W)).toMatchObject({ ok: true });
     expect(await prisma.driverSchedule.count({ where: { driverId: ids.ben } })).toBe(0);
     expect((await listEntityAudit(ids.ben, 5, W))[0]).toMatchObject({ summary: "Ben Noschedule: shift schedule cleared" });
   });

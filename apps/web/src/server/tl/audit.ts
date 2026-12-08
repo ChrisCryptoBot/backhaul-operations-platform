@@ -51,6 +51,29 @@ export async function recordAudit(i: AuditInput, db: AuditDb = prisma) {
   });
 }
 
+/** Many entries in one statement, each the same as `recordAudit` would write: for a change to hundreds of records at once (Schedules plan 2.3, one week for 500 drivers). */
+export async function recordAudits(list: AuditInput[], db: AuditDb = prisma): Promise<number> {
+  if (list.length === 0) return 0;
+  const actor = currentActor();
+  const out = await db.auditEvent.createMany({
+    data: list.map((i) => ({
+      workspaceId: i.workspaceId ?? currentWorkspaceId(),
+      loadId: i.loadId ?? null,
+      loadNumber: i.loadNumber ?? null,
+      entity: i.entity,
+      entityId: i.entityId ?? null,
+      action: i.action,
+      summary: i.summary,
+      reason: i.reason?.trim() ? i.reason.trim() : null,
+      before: i.before ? (i.before as Prisma.InputJsonObject) : undefined,
+      after: i.after ? (i.after as Prisma.InputJsonObject) : undefined,
+      actor: i.actor ?? actor,
+      createdAt: i.at
+    }))
+  });
+  return out.count;
+}
+
 export type AuditRow = {
   id: string;
   loadId: string | null;

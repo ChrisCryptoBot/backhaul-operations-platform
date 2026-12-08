@@ -52,7 +52,7 @@ import { customersWithCredit, markCreditRefunded, saveCustomerCreditTerms, type 
 import { CUSTOMER_KINDS, type CustomerKind, type CustomerValues } from "@/lib/customer";
 import type { CompanyValues } from "@/lib/company";
 import { saveKpiNote, setLaneTarget, type InputResult } from "@/server/tl/kpi-inputs";
-import { applySchedule, clearSchedule, removeTimeOff, saveSchedule, saveTimeOff, type ShiftResult, type TimeOffInput } from "@/server/tl/shifts";
+import { applyScheduleTo, clearSchedule, previewSchedule, removeTimeOff, restoreSchedules, rosterMatchIds, saveSchedule, saveTimeOff, type RestoreResult, type RosterTarget, type SchedulePreview, type ScheduleUndo, type ShiftResult, type TimeOffInput, type TimeOffRemoval } from "@/server/tl/shifts";
 import { addTerminal, archiveTerminal, renameTerminal, setDriverCode, setDriversHome, type TerminalResult } from "@/server/tl/terminal-list";
 import { recordAdvance, saveDeduction, setAdvanceActive, setDeductionActive, type AdvanceSave, type DeductionSave } from "@/server/tl/deductions";
 import { saveCostProfile, saveDriver, saveDriverTax, saveTruck, setDriverActive, setFreightFigures, setPercentCovers, setLeaseEnd, setTruckArchived, type ActResult, type SaveResult } from "@/server/tl/fleet";
@@ -134,7 +134,7 @@ import { unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { saveFactoringTerms, type SaveTermsResult } from "@/server/partners/factoring-terms";
 import { setMoneyMoving, type SwitchResult } from "@/server/partners/gates";
 import { createApiKey, revokeApiKey, type CreatedKey, type RevokeResult } from "@/server/api/keys";
-import { authOn as signInOn } from "@/server/tl/identity";
+import { authOn as signInOn, currentActor } from "@/server/tl/identity";
 import { resetShowcase, runShowcaseStep, type ShowcaseResult } from "@/server/partners/showcase";
 import { isShowcaseStep } from "@/lib/showcase";
 import { replayInbound, resolveIssue, retryDelivery, retrySync, type ReplayResult, type RetryResult as DeliveryRetryResult } from "@/server/partners/issues";
@@ -694,44 +694,80 @@ export async function saveKpiNoteAction(weekKey: string, body: string): Promise<
 
 // ── Shifts, time off, driver codes and terminals (docs/DRIVER_SHIFTS.md). Shifts and homes are the roster's (a driver manager or an admin); the terminal list itself is an admin's. ──
 
-export async function saveScheduleAction(driverId: string, week: unknown, force = false): Promise<ShiftResult> {
+// Schedules plan 1.2/1.9: each write carries the version the person opened (a schedule's updated time, or "none") and is recorded under their name. The terminal limit is read from the request.
+const versionArg = (v: unknown): string | null => (typeof v === "string" && v.length <= 40 ? v : null);
+const versionsArg = (v: unknown): Record<string, string> | undefined =>
+  v && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].length <= 40)) : undefined;
+
+/** Why a shift change is saved over booked freight (Schedules plan Phase 3): text, trimmed and capped; the server requires it only when a conflicting load is live. */
+const reasonArg = (r: unknown): string | null => (typeof r === "string" && r.trim() ? r.trim().slice(0, 300) : null);
+
+export async function saveScheduleAction(driverId: string, week: unknown, force = false, version?: unknown, reason?: unknown): Promise<ShiftResult> {
   await requireCan("roster");
-  const out = await saveSchedule(driverId, week, { force });
+  const out = await saveSchedule(driverId, week, { force: force === true, version: versionArg(version), by: currentActor(), reason: reasonArg(reason) });
   if (out.ok) refreshFleet();
   return out;
 }
 
-export async function applyScheduleAction(driverIds: string[], week: unknown, force = false): Promise<ShiftResult> {
+/**
+ * Schedules plan 2.3: who a roster change is for, as the browser asks for it: the ticked ids, or `{ all: { q } }` for every driver that matches the screen. A match is resolved on the server with
+ * the request's own terminal scope (never one the browser names) and inside the person's limit.
+ */
+type RosterAsk = string[] | { all: { q?: unknown } };
+async function rosterTargetOf(ask: RosterAsk): Promise<RosterTarget> {
+  if (Array.isArray(ask)) return { ids: ask.filter((x): x is string => typeof x === "string") };
+  const q = typeof ask?.all?.q === "string" ? ask.all.q.slice(0, 80) : "";
+  return { match: { q, terminal: await currentTerminal() } };
+}
+
+export async function previewScheduleAction(ask: RosterAsk, week: unknown): Promise<SchedulePreview> {
   await requireCan("roster");
-  const out = await applySchedule(driverIds, week, { force });
+  return previewSchedule(await rosterTargetOf(ask), week);
+}
+
+export async function applyScheduleAction(ask: RosterAsk, week: unknown, force = false, versions?: unknown, token?: unknown, reason?: unknown): Promise<ShiftResult> {
+  await requireCan("roster");
+  const target = await rosterTargetOf(ask);
+  const out = await applyScheduleTo(target, week, { force: force === true, versions: versionsArg(versions), token: typeof token === "string" ? token.slice(0, 64) : null, by: currentActor(), reason: reasonArg(reason) });
   if (out.ok) refreshFleet();
   return out;
 }
 
-export async function clearScheduleAction(driverId: string): Promise<ShiftResult> {
+/** Undo of a roster change: what it answered (`undo`, `versions`) goes back as it was, only where nothing changed since. */
+export async function restoreSchedulesAction(items: ScheduleUndo, versions: unknown): Promise<RestoreResult> {
   await requireCan("roster");
-  const out = await clearSchedule(driverId);
+  const out = await restoreSchedules(Array.isArray(items) ? items : [], versionsArg(versions) ?? {}, { by: currentActor() });
+  if (out.ok && out.restored > 0) refreshFleet();
+  return out;
+}
+
+export async function clearScheduleAction(driverId: string, version?: unknown): Promise<ShiftResult> {
+  await requireCan("roster");
+  const out = await clearSchedule(driverId, { version: versionArg(version), by: currentActor() });
   if (out.ok) refreshFleet();
   return out;
 }
 
-export async function saveTimeOffAction(driverId: string, input: TimeOffInput, force = false): Promise<ShiftResult> {
+export async function saveTimeOffAction(driverId: string, input: TimeOffInput, force = false, version?: unknown, reason?: unknown): Promise<ShiftResult> {
   await requireCan("roster");
-  const out = await saveTimeOff(driverId, input, { force });
+  const out = await saveTimeOff(driverId, input, { force: force === true, version: versionArg(version), by: currentActor(), reason: reasonArg(reason) });
   if (out.ok) refreshFleet();
   return out;
 }
 
-export async function removeTimeOffAction(driverId: string, dateKey: string, force = false): Promise<ShiftResult> {
+export async function removeTimeOffAction(driverId: string, which: TimeOffRemoval, force = false, version?: unknown, reason?: unknown): Promise<ShiftResult> {
   await requireCan("roster");
-  const out = await removeTimeOff(driverId, dateKey, { force });
+  const out = await removeTimeOff(driverId, which, { force: force === true, version: versionArg(version), by: currentActor(), reason: reasonArg(reason) });
   if (out.ok) refreshFleet();
   return out;
 }
 
-export async function setDriversHomeAction(driverIds: string[], terminal: string | null): Promise<TerminalResult> {
+export async function setDriversHomeAction(driverIds: RosterAsk, terminal: string | null): Promise<TerminalResult> {
   await requireCan("roster");
-  const out = await setDriversHome(driverIds, terminal);
+  // The same target as a week (Schedules plan 2.3): "every driver that matches" is resolved here; setDriversHome holds each id to the person's terminals again.
+  const target = await rosterTargetOf(driverIds);
+  const ids = "ids" in target ? target.ids : await rosterMatchIds(target.match);
+  const out = await setDriversHome(ids, typeof terminal === "string" ? terminal : null);
   if (out.ok) refreshFleet();
   return out;
 }

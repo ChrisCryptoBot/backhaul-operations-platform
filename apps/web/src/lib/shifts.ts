@@ -51,10 +51,33 @@ export function addDaysKey(key: string, n: number): string {
   return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
 }
 
+/** A YYYY-MM-DD that is a real calendar day (2026-02-31 is not): what every date a person sends has to be before it is kept. */
+export function realDateKey(key: unknown): key is string {
+  return typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key) && addDaysKey(key, 0) === key;
+}
+
 /** 0 Sunday to 6 Saturday. */
 export function weekdayOf(key: string): number {
   const p = parts(key)!;
   return new Date(Date.UTC(p.y, p.m0, p.d)).getUTCDay();
+}
+
+/**
+ * The instant the clock in `tz` reads that date and minute of the day. A time the clock skips (02:00 to 02:59 on the spring-forward night) is the first minute after the gap, 03:00, so a shift
+ * that starts or ends inside it starts or ends at 03:00 instead of an hour early (Schedules plan 4.4). A time the clock reads twice (fall back) is the first of the two, as before.
+ */
+export function wallInstant(y: number, m0: number, d: number, minute: number, tz: string = activeTz()): number {
+  const t = centralInstant(y, m0, d, 0, minute, tz);
+  const want = Date.UTC(y, m0, d, 0, minute);
+  const wallOf = (ms: number) => {
+    const p = centralParts(ms, tz);
+    return Date.UTC(p.y, p.m0, p.d, p.h % 24, p.min);
+  };
+  if (wallOf(t) === want) return t;
+  // In the gap: the clock reads earlier than asked at `t`; the first minute it reads at or after the asked time is where the gap ends. A gap is an hour (two at most), so this is a short walk.
+  let at = t;
+  for (let i = 0; i < 180 && wallOf(at) < want; i++) at += 60_000;
+  return at;
 }
 
 /** A shift as instants, starting on `key`. */
@@ -62,7 +85,7 @@ export function blockOf(key: string, shift: Shift, tz: string = activeTz(), note
   const { startMs, endMs } = keep(blocks, `${tz}|${key}|${shift.start}|${shift.end}`, () => {
     const p = parts(key)!;
     const overnight = shift.end <= shift.start;
-    return { startMs: centralInstant(p.y, p.m0, p.d, 0, shift.start, tz), endMs: centralInstant(p.y, p.m0, p.d + (overnight ? 1 : 0), 0, shift.end, tz) };
+    return { startMs: wallInstant(p.y, p.m0, p.d, shift.start, tz), endMs: wallInstant(p.y, p.m0, p.d + (overnight ? 1 : 0), shift.end, tz) };
   });
   return { startMs, endMs, anchor: key, tail: false, note };
 }
@@ -140,7 +163,9 @@ export function shiftText(s: Shift): string {
 
 /** "06:00" or "6:00" as minutes, or null. "24:00" is allowed (midnight, for an end). */
 export function parseMinutes(text: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(text.trim());
+  // "06:00" and "6:00", and the same typed without the colon ("0600", "600") or as an hour alone ("6", "18"): every form a person types reads as one time.
+  const t = text.trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t) ?? /^(\d{1,2})(\d{2})$/.exec(t) ?? (/^\d{1,2}$/.test(t) ? [t, t, "00"] : null);
   if (!m) return null;
   const h = Number(m[1]);
   const min = Number(m[2]);
@@ -268,8 +293,57 @@ export function quoteShift(schedule: DriverSchedule | null, stops: Array<{ role:
 
 // ── Changing a schedule under booked freight ────────────────────────────────────────────────────
 
-export type BookedLoad = { loadId: string; loadNumber: string | null; stops: LoadStop[] };
-export type ShiftConflict = { loadId: string; loadNumber: string | null; flag: LoadFlag };
+// ── Rest between shifts ─────────────────────────────────────────────────────────────────────────
+
+/** A driver may not drive without first taking 10 consecutive hours off duty (49 CFR 395.3(a)(1)). */
+export const REST_MINUTES = 10 * 60;
+const LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const lengthOf = (s: Shift) => (s.end > s.start ? s.end - s.start : s.end + 1440 - s.start);
+const hoursText = (m: number) => `${Math.round(m / 30) / 2} h`;
+
+/** Each pair of shifts in time order, compared: one that starts before the last ends, or with less than 10 hours between them, is a caution in words. Never a rule. */
+function gapCautions(list: Array<{ start: number; end: number; label: string }>, wrap: number | null): string[] {
+  const sorted = [...list].sort((a, b) => a.start - b.start);
+  const out: string[] = [];
+  const pairs = sorted.length < 2 ? 0 : wrap != null ? sorted.length : sorted.length - 1;
+  for (let i = 0; i < pairs; i++) {
+    const cur = sorted[i]!;
+    const nextRaw = sorted[(i + 1) % sorted.length]!;
+    const nextStart = i + 1 < sorted.length ? nextRaw.start : nextRaw.start + (wrap ?? 0);
+    const gap = nextStart - cur.end;
+    if (gap < 0) out.push(`${nextRaw.label}'s shift starts before ${cur.label}'s ends.`);
+    else if (gap < REST_MINUTES) out.push(`${nextRaw.label} starts ${hoursText(gap)} after ${cur.label} ends; a driver needs 10 hours off before driving (49 CFR 395.3(a)(1)).`);
+  }
+  return out;
+}
+
+/** The weekly template's rest between shifts, across days off and from Saturday into the next Sunday (Schedules plan 4.3). On the wall clock: a clock change is an hour either way. */
+export function restCautions(week: Week): string[] {
+  const list = week.flatMap((s, d) => (s ? [{ start: d * 1440 + s.start, end: d * 1440 + s.start + lengthOf(s), label: LONG_DAYS[d]! }] : []));
+  return gapCautions(list, 7 * 1440);
+}
+
+/** "Mon Apr 19" for a date key. */
+export function shortDay(key: string): string {
+  const p = parts(key)!;
+  return `${LONG_DAYS[weekdayOf(key)]!.slice(0, 3)} ${SHORT_MONTHS[p.m0]} ${p.d}`;
+}
+
+/** The rest around some dated days as they would be (one-day changes, time off), against the day before and after: for a different shift typed in the time-off form. */
+export function restAroundDays(week: Week, exceptions: TimeOff[], from: string, to: string): string[] {
+  const keysOf: string[] = [];
+  for (let k = addDaysKey(from, -1); k <= addDaysKey(to, 1) && keysOf.length < 40; k = addDaysKey(k, 1)) keysOf.push(k);
+  const list = keysOf.flatMap((k, i) => {
+    const ex = exceptions.find((e) => e.dateKey === k);
+    const s = ex ? (ex.kind === "shift" && ex.start != null && ex.end != null ? { start: ex.start, end: ex.end } : null) : week[weekdayOf(k)] ?? null;
+    return s ? [{ start: i * 1440 + s.start, end: i * 1440 + s.start + lengthOf(s), label: shortDay(k) }] : [];
+  });
+  return gapCautions(list, null);
+}
+
+export type BookedLoad = { loadId: string; loadNumber: string | null; stops: LoadStop[]; /** The driver's assignment status on it (draft, dispatched, accepted, in_progress). */ status?: string };
+export type ShiftConflict = { loadId: string; loadNumber: string | null; flag: LoadFlag; status?: string };
 
 /** The booked loads a new schedule would put outside the driver's shifts that the old one did not: what to tell a driver manager before they cut a shift or mark a day off. */
 export function conflictsIfChanged(oldSchedule: DriverSchedule | null, newSchedule: DriverSchedule | null, loads: BookedLoad[], tz: string = activeTz()): ShiftConflict[] {
@@ -278,7 +352,7 @@ export function conflictsIfChanged(oldSchedule: DriverSchedule | null, newSchedu
     const now = checkLoad(newSchedule, l.stops, tz);
     if (!now) continue;
     if (checkLoad(oldSchedule, l.stops, tz)) continue; // it was already outside the old one: nothing new is being broken
-    out.push({ loadId: l.loadId, loadNumber: l.loadNumber, flag: now });
+    out.push({ loadId: l.loadId, loadNumber: l.loadNumber, flag: now, status: l.status });
   }
   return out;
 }

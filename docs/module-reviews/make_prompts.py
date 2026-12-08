@@ -1616,6 +1616,8 @@ mod(
     actions=[
         "saveScheduleAction",
         "applyScheduleAction",
+        "previewScheduleAction",
+        "restoreSchedulesAction",
         "clearScheduleAction",
         "saveTimeOffAction",
         "removeTimeOffAction",
@@ -1629,6 +1631,9 @@ mod(
         "tests/integration/driver-shifts.integration.test.ts",
     ],
     memory=["driver-shifts-status.md"],
+    plans=[
+        "prancy-coalescing-bubble-of-8918aa3d-cc52-4fca-b205-08c7f3320d22.md",
+    ],
     docs=["DRIVER_SHIFTS.md", "DESIGN_BRIEF.md"],
     handoff=["Fleet.dc.html"],
     workflows="set weekly shifts per driver; apply a recurring template (`applyScheduleAction`); record time off or one-day shift exceptions; check who is available and has HOS hours for tomorrow at 6 a.m.",
@@ -2711,6 +2716,7 @@ mod(
         "saveCompanyAction",
         "saveTimezoneAction",
         "savePaySettingsAction",
+        "saveLicenseNeedAction",
         "setAppearanceAction",
         "setMoneyMovingAction",
         "saveThresholdsAction",

@@ -27,6 +27,7 @@ import { LiveForm } from "@/components/desk/live-form";
 import { filterParams, isFiltered, passes, readQueueFilter } from "@/lib/dispatch-filter";
 import { workspaceTimezone } from "@/server/tl/zone";
 import { dateKeyOf } from "@/lib/shifts";
+import { shiftFlagsFor } from "@/server/tl/shifts";
 
 export const metadata = { title: "Dispatch queue · TrueLane" };
 
@@ -69,7 +70,7 @@ function What({ r }: { r: BoardRow }) {
 }
 
 /** One load in a column: which and for how much, where and when, what it is, the one thing to know, and the next step. The load number opens it; the buttons act without opening it. */
-function Row({ r, col, alerts, may, seesPay, recall, now }: { r: BoardRow; col: QueueColumn; alerts: Alert[] | undefined; may: boolean; seesPay: boolean; recall?: RecalledLoad; now: number }) {
+function Row({ r, col, alerts, may, seesPay, recall, now, offDuty }: { r: BoardRow; col: QueueColumn; alerts: Alert[] | undefined; may: boolean; seesPay: boolean; recall?: RecalledLoad; now: number; /** The driver is off duty on a coming stop (Schedules). */ offDuty?: { words: string } }) {
   const label = r.loadNumber ?? "This load";
   const onRoad = r.status === "in_progress";
   return (
@@ -91,6 +92,11 @@ function Row({ r, col, alerts, may, seesPay, recall, now }: { r: BoardRow; col: 
         {r.driverName && col !== "declined" && col !== "ready_to_send" ? <span>{r.driverName}</span> : null}
       </div>
       <What r={r} />
+      {offDuty && r.driverName ? (
+        <div className="tl-sub">
+          <span className="dq-sig warn" title={`${r.driverName}: ${offDuty.words} See Schedules.`}>Off duty that day</span>
+        </div>
+      ) : null}
       {recall ? (
         <div className="tl-sub">
           <span className="dq-sig warn">Recalled{recall.code ? ` · ${RECALL_LABELS[recall.code]}` : ""}{recall.driverName ? ` · was ${recall.driverName}` : ""}</span>
@@ -188,7 +194,8 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   const terminal = await currentTerminal();
   // The open loads are read once for the board and the alerts both (DQ review M6: at 2,000 open loads each read was about a second).
   const open = readBoardLoads(ws, "open", terminal);
-  const [rows, { alerts, byLoad }, dispatchAccess, quoteAccess, waiting, stall] = await Promise.all([listBoardRows(ws, "open", terminal, open), getAlerts(new Date(), ws, "shell", undefined, terminal, open), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws)]);
+  // Schedules plan Phase 3 (Q5 = A): the loads whose driver is off duty on a coming stop, read from the same open loads (only their drivers' schedules are added).
+  const [rows, { alerts, byLoad }, dispatchAccess, quoteAccess, waiting, stall, offDuty] = await Promise.all([listBoardRows(ws, "open", terminal, open), getAlerts(new Date(), ws, "shell", undefined, terminal, open), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws), open.then((l) => shiftFlagsFor(l, Date.now(), ws))]);
   const now = Date.now();
   // The filters live in the address, so they survive a refresh and a trip elsewhere and back. The day is the carrier's.
   const filter = readQueueFilter(searchParams);
@@ -314,7 +321,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {needs.slice(0, limits.needs).map((p) => (
-                <Row key={p.r.id} r={p.r} col={p.col!} alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} recall={recalls.get(p.r.id)} now={now} />
+                <Row key={p.r.id} r={p.r} col={p.col!} alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} recall={recalls.get(p.r.id)} now={now} offDuty={offDuty.get(p.r.id)} />
               ))}
             </ul>
           )}
@@ -326,7 +333,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {sent.slice(0, limits.sent).map((p) => (
-                <Row key={p.r.id} r={p.r} col="sent" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} />
+                <Row key={p.r.id} r={p.r} col="sent" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} offDuty={offDuty.get(p.r.id)} />
               ))}
             </ul>
           )}
@@ -338,7 +345,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           ) : (
             <ul className="dq">
               {road.slice(0, limits.road).map((p) => (
-                <Row key={p.r.id} r={p.r} col="moving" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} />
+                <Row key={p.r.id} r={p.r} col="moving" alerts={byLoad.get(p.r.id)} may={mayAssign} seesPay={seesPay} now={now} offDuty={offDuty.get(p.r.id)} />
               ))}
             </ul>
           )}

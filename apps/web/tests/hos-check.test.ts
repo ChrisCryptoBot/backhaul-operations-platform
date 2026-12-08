@@ -21,6 +21,12 @@ describe("whether a driver has the hours for a trip", () => {
     expect(hosCheck(clocks(600, 600, 3000, new Date("2027-02-28T20:00:00Z")), 7, now)).toEqual({ state: "stale", note: "Hours last reported 16 h ago" });
   });
 
+  it("reads a partial reading with only the shift clock (Schedules plan 4.5): short when it does not cover the trip, clear when it does, none only when all three are empty", () => {
+    expect(hosCheck(clocks(null, 30, null), 5, now)).toEqual({ state: "short", note: "0.5 h left in the shift · trip needs ~5.0 h" });
+    expect(hosCheck(clocks(null, 600, null), 5, now)).toEqual({ state: "clear", note: null });
+    expect(hosCheck(clocks(null, null, null), 5, now)).toEqual({ state: "none", note: null });
+  });
+
   it("is clear with the hours to spare", () => {
     expect(hosCheck(clocks(600, 700, 3000), 7, now)).toEqual({ state: "clear", note: "10.0 h drive left" });
   });

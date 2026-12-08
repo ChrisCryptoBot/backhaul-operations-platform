@@ -34,6 +34,7 @@ type Mods = {
   receiveOptions: typeof import("@/server/tl/relay").receiveOptions;
   linkStall: typeof import("@/server/bridge/health").linkStall;
   recalledLoads: typeof import("@/server/tl/assignment-events").recalledLoads;
+  shiftFlagsFor: typeof import("@/server/tl/shifts").shiftFlagsFor;
 };
 let m: Mods;
 
@@ -42,13 +43,14 @@ const removeSeed = () => client.load.deleteMany({ where: { loadNumber: { startsW
 describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 handoffs", () => {
   beforeAll(async () => {
     if ((await client.vehicle.count()) < 1000) throw new Error("RUN_SCALE needs the scale database (demo_scale).");
-    const [queriesMod, alertsMod, relayMod, healthMod, eventsMod, wsMod] = await Promise.all([
+    const [queriesMod, alertsMod, relayMod, healthMod, eventsMod, wsMod, shiftsMod] = await Promise.all([
       import("@/server/tl/queries"),
       import("@/server/tl/alerts"),
       import("@/server/tl/relay"),
       import("@/server/bridge/health"),
       import("@/server/tl/assignment-events"),
-      import("@/server/tl/workspace")
+      import("@/server/tl/workspace"),
+      import("@/server/tl/shifts")
     ]);
     m = {
       ws: wsMod.currentWorkspaceId(),
@@ -59,7 +61,8 @@ describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 h
       openHandoffs: relayMod.openHandoffs,
       receiveOptions: relayMod.receiveOptions,
       linkStall: healthMod.linkStall,
-      recalledLoads: eventsMod.recalledLoads
+      recalledLoads: eventsMod.recalledLoads,
+      shiftFlagsFor: shiftsMod.shiftFlagsFor
     };
     await removeSeed();
     const trucks = await client.vehicle.findMany({ where: { workspaceId: m.ws, archivedAt: null }, select: { id: true }, take: TRUCKS, orderBy: { name: "asc" } });
@@ -115,7 +118,8 @@ describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 h
    */
   const page = async (before: boolean) => {
     const open = before ? undefined : m.readBoardLoads(m.ws, "open", null);
-    const [rows, , waiting] = await Promise.all([m.listBoardRows(m.ws, "open", null, open), m.getAlerts(new Date(), m.ws, "shell", undefined, null, open), m.openHandoffs(m.ws, null), m.linkStall(m.ws)]);
+    // The drivers off duty on a coming stop (Schedules Phase 3) are read from the same open loads, beside the rest.
+    const [rows, , waiting] = await Promise.all([m.listBoardRows(m.ws, "open", null, open), m.getAlerts(new Date(), m.ws, "shell", undefined, null, open), m.openHandoffs(m.ws, null), m.linkStall(m.ws), open ? open.then((l) => m.shiftFlagsFor(l, Date.now(), m.ws)) : null]);
     await m.recalledLoads(
       rows.map((r) => r.id),
       m.ws

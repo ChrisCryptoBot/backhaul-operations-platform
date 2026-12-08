@@ -5,7 +5,7 @@
  * - clear: the clocks cover the first day's driving (up to the 11-hour limit) and the whole trip within the cycle.
  * - short: they do not. Assigning anyway needs a reason (src/lib/assign-reasons.ts hos_short): it is the evidence a dispatcher made that call knowingly (49 CFR 390.6).
  * - stale: the ELD is linked but has not reported for STALE_HOURS. Ranked below clear drivers; assigning needs a reason, as the clocks may have run out since.
- * - none: no ELD clocks for this driver at all (most fleets without a telematics link). Nothing is said and nothing is asked.
+ * - none: no ELD clocks for this driver at all (most fleets without a telematics link; drive, shift and cycle all empty). Nothing is said and nothing is asked.
  */
 export type HosState = "clear" | "short" | "stale" | "none";
 export type HosClocks = { hosDriveMinutes: number | null; hosShiftMinutes: number | null; hosCycleMinutes: number | null; hosSyncedAt: Date | null };
@@ -18,7 +18,8 @@ export const STALE_HOURS = 12;
 const h1 = (minutes: number) => `${(Math.round((minutes / 60) * 10) / 10).toFixed(1)} h`;
 
 export function hosCheck(d: HosClocks, tripHours: number, now = new Date()): { state: HosState; note: string | null } {
-  if (d.hosSyncedAt == null || (d.hosDriveMinutes == null && d.hosCycleMinutes == null)) return { state: "none", note: null };
+  // A reading with only the shift clock still says something (Schedules plan 4.5): nothing is known only when all three clocks are empty.
+  if (d.hosSyncedAt == null || (d.hosDriveMinutes == null && d.hosShiftMinutes == null && d.hosCycleMinutes == null)) return { state: "none", note: null };
   const ageHours = (now.getTime() - d.hosSyncedAt.getTime()) / 3_600_000;
   if (ageHours > STALE_HOURS) return { state: "stale", note: `Hours last reported ${Math.floor(ageHours)} h ago` };
   const firstDay = Math.min(tripHours, DRIVE_LIMIT_HOURS) * 60;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quoteShift, blocksOnDay, checkLoad, checkShift, checkStop, conflictsIfChanged, dayBalance, flagShort, flagWords, h12, hhmm, parseMinutes, parseWeek, shiftStarting, shiftText, type DriverSchedule, type Week } from "@/lib/shifts";
+import { blockOf, restAroundDays, restCautions, quoteShift, blocksOnDay, checkLoad, checkShift, checkStop, conflictsIfChanged, dayBalance, flagShort, flagWords, h12, hhmm, parseMinutes, parseWeek, realDateKey, shiftStarting, shiftText, type DriverSchedule, type Week } from "@/lib/shifts";
 import { centralInstant } from "@/lib/zoned";
 
 const TZ = "America/Chicago";
@@ -159,7 +159,14 @@ describe("typed shifts and stored weeks", () => {
     expect(parseMinutes("6:30")).toBe(390);
     expect(parseMinutes("24:00")).toBe(1440);
     expect(parseMinutes("24:30")).toBeNull();
-    expect(parseMinutes("7")).toBeNull();
+    // Typed without the colon, or as an hour alone, it reads the same; anything else is not a time.
+    expect(parseMinutes("0700")).toBe(420);
+    expect(parseMinutes("700")).toBe(420);
+    expect(parseMinutes("7")).toBe(420);
+    expect(parseMinutes("18")).toBe(1080);
+    expect(parseMinutes("2400")).toBe(1440);
+    for (const bad of ["0760", "2500", "07000", "7:0", "seven", "", "07-00"]) expect(parseMinutes(bad)).toBeNull();
+    expect(parseMinutes("7 am")).toBeNull();
   });
   it("a shift needs different ends, wraps past midnight, and cautions over 14 hours", () => {
     expect(checkShift(360, 360)).toMatchObject({ ok: false });
@@ -203,5 +210,60 @@ describe("what /quote says beside a driver", () => {
     const sat = quoteShift(day, stops(at(2026, 11, 7, 9), at(2026, 11, 7, 15)), NOW, TZ);
     expect(sat.tag).toBe("Off duty");
     expect(sat.warn).toBe("Off duty that day");
+  });
+});
+
+describe("Schedules plan 1.4: a date a person sends is a real calendar day", () => {
+  it("takes real days and refuses impossible ones, other shapes and other types", () => {
+    expect(realDateKey("2027-04-16")).toBe(true);
+    expect(realDateKey("2028-02-29")).toBe(true);
+    for (const bad of ["2027-02-29", "2026-02-31", "2027-13-01", "2027-04-00", "04/16/2027", "2027-4-16", " 2027-04-16", "", null, undefined, 20270416]) expect(realDateKey(bad)).toBe(false);
+  });
+});
+
+describe("spring forward: a shift that starts or ends in the hour the clock skips (Schedules plan 4.4)", () => {
+  const at = (iso: string) => new Date(iso).getTime();
+  it("starts at 03:00 CDT, the first real minute after the gap, for a 02:00 or a 02:30 start", () => {
+    expect(blockOf("2026-03-08", { start: 120, end: 600 }, TZ).startMs).toBe(at("2026-03-08T08:00:00Z"));
+    expect(blockOf("2026-03-08", { start: 150, end: 600 }, TZ).startMs).toBe(at("2026-03-08T08:00:00Z"));
+  });
+  it("ends at 03:00 CDT for a Saturday 18:00 to 02:30 shift: 8 hours, not 7.5", () => {
+    const b = blockOf("2026-03-07", { start: 18 * 60, end: 150 }, TZ);
+    expect(b.endMs).toBe(at("2026-03-08T08:00:00Z"));
+    expect((b.endMs - b.startMs) / 3_600_000).toBe(8);
+  });
+  it("leaves the nights that do not touch the gap as they were: 7 hours in spring, 9 in the fall", () => {
+    const spring = blockOf("2026-03-07", { start: 22 * 60, end: 6 * 60 }, TZ);
+    expect((spring.endMs - spring.startMs) / 3_600_000).toBe(7);
+    const fall = blockOf("2026-10-31", { start: 22 * 60, end: 6 * 60 }, TZ);
+    expect((fall.endMs - fall.startMs) / 3_600_000).toBe(9);
+    // An ordinary day is untouched.
+    expect(blockOf("2026-03-09", { start: 360, end: 1080 }, TZ).startMs).toBe(at("2026-03-09T11:00:00Z"));
+  });
+});
+
+describe("rest between shifts (Schedules plan 4.3): a caution under 10 hours or for an overlap, never a rule", () => {
+  const wk = (days: Record<number, [number, number]>): Week => Array.from({ length: 7 }, (_, d) => (days[d] ? { start: days[d]![0] * 60, end: days[d]![1] * 60 } : null));
+  it("names a short rest in hours, with the rule", () => {
+    expect(restCautions(wk({ 1: [6, 20], 2: [4, 14] }))).toEqual(["Tuesday starts 8 h after Monday ends; a driver needs 10 hours off before driving (49 CFR 395.3(a)(1))."]);
+  });
+  it("names an overnight shift that runs into the next one, with no negative hours", () => {
+    const out = restCautions(wk({ 1: [20, 8], 2: [6, 14] }));
+    expect(out).toEqual(["Tuesday's shift starts before Monday's ends."]);
+    expect(out.join(" ")).not.toMatch(/-\d/);
+  });
+  it("compares across days off and from Saturday into the next Sunday, once", () => {
+    expect(restCautions(wk({ 0: [4, 12], 6: [20, 2] }))).toEqual(["Sunday starts 2 h after Saturday ends; a driver needs 10 hours off before driving (49 CFR 395.3(a)(1))."]);
+    expect(restCautions(wk({ 1: [6, 18], 3: [6, 18] }))).toEqual([]);
+    expect(restCautions(wk({ 1: [6, 18] }))).toEqual([]);
+    expect(restCautions(wk({ 1: [6, 18], 2: [6, 18], 3: [6, 18], 4: [6, 18], 5: [6, 18] }))).toEqual([]);
+  });
+  it("checks a one-day change against the days around it", () => {
+    const monfri = wk({ 1: [6, 18], 2: [6, 18], 3: [6, 18], 4: [6, 18], 5: [6, 18] });
+    // Wednesday 21 April 2027 worked 20:00 to 04:00: Thursday 06:00 comes 2 h after.
+    expect(restAroundDays(monfri, [{ dateKey: "2027-04-21", kind: "shift", start: 20 * 60, end: 4 * 60, note: null }], "2027-04-21", "2027-04-21")).toEqual(["Thu Apr 22 starts 2 h after Wed Apr 21 ends; a driver needs 10 hours off before driving (49 CFR 395.3(a)(1))."]);
+    // Wednesday 04:00 to 12:00 comes 10 h after Tuesday's 18:00: no caution.
+    expect(restAroundDays(monfri, [{ dateKey: "2027-04-21", kind: "shift", start: 4 * 60, end: 12 * 60, note: null }], "2027-04-21", "2027-04-21")).toEqual([]);
+    expect(restAroundDays(monfri, [{ dateKey: "2027-04-21", kind: "off", start: null, end: null, note: null }], "2027-04-21", "2027-04-21")).toEqual([]);
   });
 });

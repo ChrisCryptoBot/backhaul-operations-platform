@@ -92,7 +92,7 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/lib/appearance.ts
   - src/lib/ui-zoom.ts
   - src/lib/secret-text.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): addMemberAction, setMemberRoleAction, setMemberGrantsAction, removeMemberAction, setMemberScopeAction, addTerminalAction, renameTerminalAction, archiveTerminalAction, addRegionAction, renameRegionAction, archiveRegionAction, setTerminalRegionAction, saveCompanyAction, saveTimezoneAction, savePaySettingsAction, setAppearanceAction, setMoneyMovingAction, saveThresholdsAction, createApiKeyAction, revokeApiKeyAction, createWebhookAction, rotateWebhookSecretAction, setWebhookActiveAction, sendWebhookTestAction, trucksStepAction, submitRequestAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): addMemberAction, setMemberRoleAction, setMemberGrantsAction, removeMemberAction, setMemberScopeAction, addTerminalAction, renameTerminalAction, archiveTerminalAction, addRegionAction, renameRegionAction, archiveRegionAction, setTerminalRegionAction, saveCompanyAction, saveTimezoneAction, savePaySettingsAction, saveLicenseNeedAction, setAppearanceAction, setMoneyMovingAction, saveThresholdsAction, createApiKeyAction, revokeApiKeyAction, createWebhookAction, rotateWebhookSecretAction, setWebhookActiveAction, sendWebhookTestAction, trucksStepAction, submitRequestAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): Workspace, Member, MemberScope, Terminal, Region, SignupRequest, PartnerApiKey, WebhookEndpoint, ServiceUsage
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/roles.test.ts

@@ -15,7 +15,7 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/lib/schedule.ts
   - src/lib/hos-check.ts
   - src/lib/hos-deficit.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): saveScheduleAction, applyScheduleAction, clearScheduleAction, saveTimeOffAction, removeTimeOffAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): saveScheduleAction, applyScheduleAction, previewScheduleAction, restoreSchedulesAction, clearScheduleAction, saveTimeOffAction, removeTimeOffAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): DriverSchedule, DriverShiftException
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/shifts.test.ts
@@ -35,6 +35,8 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
   - tests/table-fit.test.ts
   - tests/pinned-header.test.ts
 Memory notes for this module (leads, re-check every claim): driver-shifts-status.md
+Earlier review / plan files (re-check each item: fixed, open, or wrong):
+  - C:\Users\14698\.claude\plans\prancy-coalescing-bubble-of-8918aa3d-cc52-4fca-b205-08c7f3320d22.md
 Desk docs (dispatch-desk/docs): DRIVER_SHIFTS.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

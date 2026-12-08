@@ -833,6 +833,10 @@ dd>.sub{display:block;color:var(--dim)}
 .dt[data-all] [data-pr]{display:table-cell}
 .dt[data-all] :is(.fold-only,.fold-2){display:none}
 @container (max-width:960px){.dt.roster :is(th,td){padding-left:4px;padding-right:4px;font-size:12px}}
+/* Schedules: the dated week marks today's column the way the Planner does; a day's own line of a one-day change carries a small chip. */
+.dt.roster :is(th,td).today{background:var(--sunk)}
+.dt.roster th.today em{font-style:normal;color:var(--mid)}
+.dt.roster .pl-shift{white-space:nowrap}
 /* Loads between the two (the big-screen zoom at 1500 leaves 1,110px): the truck's name goes to the driver's title and the customer is cut sooner, so the money stays. */
 @container (max-width:1150px){#loads-table .fold-only{display:none}#loads-table [data-col=customer]{max-width:108px!important}#loads-table [data-col=driver]{max-width:112px!important}}
 /* The way back to what folded: shown only where something has. */
