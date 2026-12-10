@@ -17,6 +17,16 @@ export function equipmentCode(type: string | null | undefined, lengthFt: number 
 
 export type IdleLine = { minutes: number; gallons: number; cashLost: number | null };
 
+/** Minutes spent idling: capped at the last verified fix when the fix has gone old, so an offline ELD never builds phantom idle dollars indefinitely. */
+export function idleMinutes(idleSince: Date | number | null | undefined, locatedAt: Date | number | null | undefined, now: number, old: boolean): number | null {
+  if (idleSince == null) return null;
+  const since = idleSince instanceof Date ? idleSince.getTime() : idleSince;
+  if (!Number.isFinite(since)) return null;
+  const atMs = locatedAt == null ? now : locatedAt instanceof Date ? locatedAt.getTime() : locatedAt;
+  const end = old && Number.isFinite(atMs) ? Math.min(now, atMs) : now;
+  return Math.max(0, (end - since) / 60_000);
+}
+
 /** The idle episode in money: how long it has stood with the engine on, the gallons that burned, and what they cost at the fuel price (null with no price). */
 export function idleLine(minutes: number, pricePerGallon: number | null): IdleLine {
   const w = idleWaste(minutes / 60, pricePerGallon);

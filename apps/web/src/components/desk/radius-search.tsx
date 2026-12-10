@@ -17,6 +17,7 @@ export function RadiusSearch({
   onSearch,
   onClear,
   compact,
+  draftKey,
   filters,
   onFilters
 }: {
@@ -26,10 +27,11 @@ export function RadiusSearch({
   onSearch: (near: string, r: number | null) => void;
   onClear: () => void;
   compact?: boolean;
+  draftKey?: string;
   filters?: Filters;
   onFilters?: (f: Partial<Filters>) => void;
 }) {
-  const [form, setForm, draft] = useDraft(compact ? "radar:search-compact" : "radar:search", { near: value.near, r: value.r });
+  const [form, setForm, draft] = useDraft(compact ? (draftKey ?? "radar:search-compact") : "radar:search", { near: value.near, r: value.r });
   const [word, setWord, wordDraft] = useDraft("radar:filter-word", { q: filters?.q ?? "" });
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,8 +74,8 @@ export function RadiusSearch({
         ) : null}
       </form>
       {info?.ok ? (
-        <p className="rs-found" aria-live="polite">
-          <b>{info.label}</b> · {info.radius} mi · {countsText(info.trucks, info.trailers)}
+        <p className="rs-found" aria-live="polite" title="Measured as straight-line air distance">
+          <b>{info.label}</b> · {info.radius} mi (air) · {countsText(info.trucks, info.trailers)}
           {info.source === "mapbox" ? <span className="rd-sub"> (found by address search)</span> : null}
         </p>
       ) : null}

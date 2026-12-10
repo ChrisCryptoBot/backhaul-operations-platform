@@ -14,14 +14,15 @@ export const IDLE_GAL_PER_HOUR = 1.0;
 export const MOVING_MPH = 3;
 
 export type EngineState = "moving" | "idle" | "off";
-export type TractorState = "moving_load" | "moving" | "idling" | "parked";
+export type TractorState = "moving_load" | "moving" | "idling" | "parked" | "old";
 
 export function engineStateOf(raw: string | null | undefined): EngineState | null {
   return raw === "moving" || raw === "idle" || raw === "off" ? raw : null;
 }
 
-/** Moving under a load (gold), moving without one, engine on and standing (amber), or engine off (parked). Null with no signal at all. */
-export function classifyTractor(t: { engine: EngineState | null; speedMph: number | null; onLoad: boolean }): TractorState | null {
+/** Moving under a load (gold), moving without one, engine on and standing (amber), engine off (parked), or old position (stale fix > 90m). Null with no signal at all. */
+export function classifyTractor(t: { engine: EngineState | null; speedMph: number | null; onLoad: boolean; old?: boolean }): TractorState | null {
+  if (t.old) return "old";
   if (t.engine == null && t.speedMph == null) return null;
   if (t.engine === "off") return "parked";
   if ((t.speedMph ?? 0) >= MOVING_MPH || t.engine === "moving") return t.onLoad ? "moving_load" : "moving";
@@ -145,11 +146,44 @@ export function geofence(pos: LatLng, stop: LatLng, miles = GEOFENCE_MILES): { i
   return { inside: d <= miles, miles: d };
 }
 
-/** When it gets there: now plus the miles left at the speed it is doing (a standing truck is given a typical 55). */
-export function etaAt(now: number, milesLeft: number, speedMph: number | null): number {
-  const mph = speedMph != null && speedMph >= MOVING_MPH ? speedMph : 55;
-  return now + (milesLeft / mph) * 3_600_000;
+/** Hours of service (49 CFR 395.3, property-carrying): at most 11 hours driving, then a 10-hour break before the next. */
+export const HOS_DRIVE_HOURS = 11;
+export const HOS_BREAK_HOURS = 10;
+/** Older than a full shift, the ELD's hours left say nothing about now. */
+const HOS_KEEP_HOURS = 14;
+
+/**
+ * How an arrival is planned (Radar map row 12, Q3, 2026-12-09): the company's planning speed (Settings, default 50 mph), not the speed the truck happens to be doing, and the driver's hours left from
+ * the ELD; null when the ELD has not said, and then a full 11 hours is assumed and the card says so (ETA_NO_HOURS_NOTE).
+ */
+export type EtaPlan = { mph: number; hoursLeft: number | null };
+
+/** The hours left on the truck's clock now: the ELD's last figure (the lesser of drive and shift time) less the time since it said so. Null with none, or one older than a shift. */
+export function hosHoursLeft(availableHours: number | null | undefined, syncedAt: Date | number | null | undefined, now: number): number | null {
+  if (availableHours == null || syncedAt == null || !Number.isFinite(availableHours)) return null;
+  const since = (now - (syncedAt instanceof Date ? syncedAt.getTime() : syncedAt)) / 3_600_000;
+  if (since > HOS_KEEP_HOURS) return null;
+  return Math.max(0, availableHours - Math.max(0, since));
 }
+
+/** Drive hours, and the 10-hour breaks the law puts between them: the hours left first, then 11 at a time. */
+export function etaHours(milesLeft: number, plan: EtaPlan): { drive: number; breaks: number } {
+  const drive = Math.max(0, milesLeft) / plan.mph;
+  const first = Math.min(HOS_DRIVE_HOURS, Math.max(0, plan.hoursLeft ?? HOS_DRIVE_HOURS));
+  const rest = drive - first;
+  return { drive, breaks: rest > 0 ? Math.ceil(rest / HOS_DRIVE_HOURS) : 0 };
+}
+
+/** When it gets there: the miles left at the planning speed, with a 10-hour break for every stretch past the hours the driver has left. */
+export function etaAt(now: number, milesLeft: number, plan: EtaPlan): number {
+  const { drive, breaks } = etaHours(milesLeft, plan);
+  return now + (drive + breaks * HOS_BREAK_HOURS) * 3_600_000;
+}
+
+/** What an arrival rests on, said where it is shown. */
+export const etaNote = (plan: EtaPlan): string =>
+  `Arrival at the ${plan.mph} mph planning speed (Settings), with a ${HOS_BREAK_HOURS}-hour break for every ${HOS_DRIVE_HOURS} hours driven. ${plan.hoursLeft == null ? ETA_NO_HOURS_NOTE : `${plan.hoursLeft.toFixed(1)} h left on the driver's clock (ELD).`}`;
+export const ETA_NO_HOURS_NOTE = "No hours from the ELD for this truck: a full 11 hours of driving left is assumed.";
 
 export type ScheduleState = "on_schedule" | "late";
 
@@ -212,10 +246,10 @@ export function roadMilesLeft(i: { here: LatLng; approaching: boolean; planned: 
  * Whether a truck will make its last stop's window: late once the window has closed and it is not there (that needs only the clock), else by the arrival on the road miles left. Null when it is at
  * the destination, when the stop has no window, or when there are no road miles and the window is still open.
  */
-export function roadSchedule(i: { here: LatLng; destination: LatLng; milesLeft: number | null; speedMph: number | null; windowLatest: Date | number | null | undefined; now: number }): ScheduleState | null {
+export function roadSchedule(i: { here: LatLng; destination: LatLng; milesLeft: number | null; plan: EtaPlan; windowLatest: Date | number | null | undefined; now: number }): ScheduleState | null {
   if (geofence(i.here, i.destination).inside) return null;
   if (scheduleState(i.now, i.windowLatest) === "late") return "late";
-  return i.milesLeft == null ? null : scheduleState(etaAt(i.now, i.milesLeft, i.speedMph), i.windowLatest);
+  return i.milesLeft == null ? null : scheduleState(etaAt(i.now, i.milesLeft, i.plan), i.windowLatest);
 }
 
 /** "I-40 E": a numbered road with the way the truck is heading along it (even interstates and US routes run east-west, odd ones north-south). Any other road is its name alone. */
@@ -236,7 +270,7 @@ export function speedLine(speedMph: number | null, roadName: string | null, head
 
 // ── The HUD ─────────────────────────────────────────────────────────────────────────────────────
 
-export type FleetCounts = { tractors: number; movingLoad: number; moving: number; idling: number; parked: number; noSignal: number; droppedTrailers: number; hookedTrailers: number };
+export type FleetCounts = { tractors: number; movingLoad: number; moving: number; idling: number; parked: number; old: number; noSignal: number; droppedTrailers: number; hookedTrailers: number };
 
 export function fleetCounts(tractors: Array<{ state: TractorState | null }>, trailers: Array<{ hooked: boolean }>): FleetCounts {
   const n = (s: TractorState) => tractors.filter((t) => t.state === s).length;
@@ -246,6 +280,7 @@ export function fleetCounts(tractors: Array<{ state: TractorState | null }>, tra
     moving: n("moving"),
     idling: n("idling"),
     parked: n("parked"),
+    old: n("old"),
     noSignal: tractors.filter((t) => t.state == null).length,
     droppedTrailers: trailers.filter((t) => !t.hooked).length,
     hookedTrailers: trailers.filter((t) => t.hooked).length

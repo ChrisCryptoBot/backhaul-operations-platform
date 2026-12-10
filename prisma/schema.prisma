@@ -48,6 +48,8 @@ model Workspace {
   /// Trailer dwell: hours an unhooked trailer may sit before it is a dwell alert, and the per-day charge after that. Null = the built-in default (48 hours, $75 a day); the company's figure wins, a person's typed figure on a trailer wins over both.
   dwellFreeHours        Int?     @map("dwell_free_hours")
   dwellPerDayRate       Decimal? @map("dwell_per_day_rate") @db.Decimal(8, 2)
+  /// Arrival times (Radar map row 12, Q3): the average speed a run is planned at, breaks for hours of service added on top (src/lib/telematics.ts etaAt). Null = the built-in 50 mph.
+  planningSpeedMph      Int?     @map("planning_speed_mph")
   /// What the desk tells people about and when the weekly report goes (docs/SIGNALS.md). Null = the built-in default: block alerts only, report on, Monday 7 AM on the carrier clock.
   signalMinLevel        String?  @map("signal_min_level")
   reportDay             Int?     @map("report_day")
@@ -2105,6 +2107,7 @@ model VehiclePing {
   @@unique([vehicleId, at])
   @@index([vehicleId, at(sort: Desc)])
   @@index([workspaceId, at])
+  @@index([at])
   @@map("vehicle_pings")
 }
 

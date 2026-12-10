@@ -13,13 +13,14 @@ import { workspaceTimezone } from "./zone";
  * rule and scope (src/server/tl/shell.ts): a draft load with no assignment, or one still a draft or declined; in the terminals in view, or not placed anywhere yet. A load whose pickup has no map point
  * is counted, not pinned. Read only.
  */
-export type OpenLoadPin = { id: string; number: string; lat: number; lng: number; lane: string; rate: string | null; rpm: string | null; pickupDue: string | null; equipment: string | null };
-export type RadarOpenLoads = { mode: "open_loads"; pins: OpenLoadPin[]; unplaced: number };
+export type OpenLoadPin = { id: string; number: string; lat: number; lng: number; lane: string; rate: string | null; rpm: string | null; pickupDue: string | null; duePast?: boolean; equipment: string | null };
+export type RadarOpenLoads = { mode: "open_loads"; pins: OpenLoadPin[]; unplaced: number; capped?: boolean };
 
 const LIMIT = 500;
 const money = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 
-export async function radarOpenLoads(workspaceId: string, terminal: Terminals, now = new Date()): Promise<RadarOpenLoads> {
+export async function radarOpenLoads(workspaceId: string, terminal: Terminals, now = new Date(), opts: { seesFigures?: boolean } = {}): Promise<RadarOpenLoads> {
+  const seesFigures = opts.seesFigures !== false;
   const [loads, tz] = await Promise.all([
     prisma.load.findMany({
       where: { workspaceId, deletedAt: null, AND: [inTerminal(terminal)], status: "draft", OR: [{ assignment: null }, { assignment: { status: { in: ["draft", "declined"] } } }] },
@@ -58,8 +59,8 @@ export async function radarOpenLoads(workspaceId: string, terminal: Terminals, n
     const last = l.stops[l.stops.length - 1];
     const from = cityState(l.originAddress ?? l.stops[0]?.addressString ?? null) ?? "?";
     const to = cityState(l.destinationAddress ?? last?.addressString ?? null) ?? "?";
-    const rate = numOrNull(l.quotedRevenue) ?? 0;
-    const miles = numOrNull(l.loadedMiles) ?? 0;
+    const rate = seesFigures ? (numOrNull(l.quotedRevenue) ?? 0) : 0;
+    const miles = seesFigures ? (numOrNull(l.loadedMiles) ?? 0) : 0;
     const due = first.timeWindowLatest ?? first.timeWindowEarliest;
     pins.push({
       id: l.id,
@@ -70,8 +71,9 @@ export async function radarOpenLoads(workspaceId: string, terminal: Terminals, n
       rate: rate > 0 ? money(rate) : null,
       rpm: rate > 0 && miles > 0 ? `$${(rate / miles).toFixed(2)}/mi` : null,
       pickupDue: due ? when(due) : null,
+      duePast: due != null && due.getTime() < now.getTime(),
       equipment: l.trailerType ?? null
     });
   }
-  return { mode: "open_loads", pins, unplaced };
+  return { mode: "open_loads", pins, unplaced, capped: loads.length >= LIMIT };
 }

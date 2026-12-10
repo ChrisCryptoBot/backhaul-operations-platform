@@ -25,6 +25,8 @@ export type Thresholds = {
   /** Trailer dwell: hours an unhooked trailer may sit before it is a dwell alert, and what a day over costs. Industry-average defaults; the company's figures win, and a person's typed figure on a trailer wins over both. */
   dwellFreeHours: number;
   dwellPerDayRate: number;
+  /** Arrival times: the average speed a run is planned at, with hours-of-service breaks added on top (lib/telematics.ts etaAt). Below a truck's top speed on purpose: fuel, scales and traffic. */
+  planningSpeedMph: number;
 };
 
 export const THRESHOLD_DEFAULTS: Thresholds = {
@@ -38,7 +40,8 @@ export const THRESHOLD_DEFAULTS: Thresholds = {
   laneMinLoads: LANE_MIN_LOADS,
   laneDays: LANE_DAYS,
   dwellFreeHours: 48,
-  dwellPerDayRate: 75
+  dwellPerDayRate: 75,
+  planningSpeedMph: 50
 };
 
 /** What is stored: a number, or null meaning "use the default". */
@@ -71,7 +74,8 @@ export const THRESHOLD_FIELDS: ThresholdField[] = [
   { key: "laneMinLoads", label: "A lane stands in for a market rate after", unit: "loads", min: 2, max: 25, step: 1, whole: true, hint: "Finished loads on the same two cities. With fewer, the card judges on your cost alone." },
   { key: "laneDays", label: "Counting finished loads from the last", unit: "days", min: 14, max: 365, step: 1, whole: true, hint: "Older loads are left out, because rates move." },
   { key: "dwellFreeHours", label: "A dropped trailer may sit free for", unit: "hours", min: 0, max: 720, step: 1, whole: true, hint: "Past this, with no reload for it, it is a dwell alert. The industry norm is 48." },
-  { key: "dwellPerDayRate", label: "Dwell charge per day after that", unit: "$ a day", min: 0, max: 1000, step: 5, whole: false, hint: "Typical contracts run $75 to $100. A dispatcher or billing person can still change it, or waive it, on any one trailer." }
+  { key: "dwellPerDayRate", label: "Dwell charge per day after that", unit: "$ a day", min: 0, max: 1000, step: 5, whole: false, hint: "Typical contracts run $75 to $100. A dispatcher or billing person can still change it, or waive it, on any one trailer." },
+  { key: "planningSpeedMph", label: "Plan a run at an average of", unit: "mph", min: 30, max: 75, step: 1, whole: true, hint: "Arrival times on the radar, the hover and the load use it, with a 10-hour break added for every 11 hours driven. 50 is a common planning figure." }
 ];
 
 export type ThresholdCheck =

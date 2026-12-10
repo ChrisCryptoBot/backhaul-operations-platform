@@ -77,7 +77,7 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
   ]);
   // Where each trailer on this page is, for the hover: read for these rows only.
   const whereOf = await getTrailerWhere(data.rows.map((t) => t.id), currentWorkspaceId(), now);
-  const radar = await getRadarData(currentWorkspaceId(), terminal);
+  const radar = await getRadarData(currentWorkspaceId(), terminal, now, { scope: "trailers" });
   const mapParams = readRadarParams((k) => (k === "kind" ? "trailer" : searchParams?.[k as "near" | "r"]));
   const points = await radarPoints(radar, mapParams);
   const columns: Column[] = nearOk ? [...COLUMNS.slice(0, 3), { key: "away", label: "Away", group: "Trailer", align: "num" }, ...COLUMNS.slice(3)] : COLUMNS;
@@ -225,7 +225,7 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
       <Pager page={data.page} pageSize={data.pageSize} total={data.total} hrefFor={(n) => href({ sort: searchParams?.sort, page: n })} newer="Previous" older="Next" />
     </>
   );
-  const showMap = radar.tractors.length > 0 || radar.trailers.length > 0;
+  const showMap = radar.trailers.length > 0 || radar.connected;
   const exportQs = href({ sort: searchParams?.sort }).split("?")[1] ?? "";
   return (
     <>
@@ -244,7 +244,7 @@ export default async function TrailersPage({ searchParams }: { searchParams?: Pa
         <Stat label="Past free time" value={stats.pastFree.toLocaleString("en-US")} sub={stats.waivedPastFree > 0 ? `${stats.waivedPastFree.toLocaleString("en-US")} waived` : "Over free hours"} tone={stats.pastFree - stats.waivedPastFree > 0 ? "warn" : undefined} href="/trailers?sitting=over" active={sitting === "over"} />
         <Stat label="Trailers per tractor" value={stats.trailersPerTractor == null ? "—" : stats.trailersPerTractor.toFixed(1)} sub={`${stats.tractors.toLocaleString("en-US")} ${stats.tractors === 1 ? "tractor" : "tractors"}`} />
       </div>
-      {showMap ? <FleetMapPanel initial={points} params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=trailer${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
+      {showMap ? <FleetMapPanel initial={points} kind="trailer" params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=trailer${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
     </>
   );
 }

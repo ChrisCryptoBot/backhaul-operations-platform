@@ -83,7 +83,7 @@ export default async function FleetPage({ searchParams }: { searchParams?: { q?:
   const nearOk = near && !("error" in near) ? near : null;
   const pageData = await listTrucksPage({ q: searchParams?.q, sort: searchParams?.sort, page: asPage(searchParams?.page), terminal, onlyIds: nearOk ? [...nearOk.miles.keys()] : undefined, seesCost });
   // Where every tractor is and what standing with the engine on is costing: one read for the strip and the Idling cell.
-  const radar = await getRadarData(currentWorkspaceId(), terminal);
+  const radar = await getRadarData(currentWorkspaceId(), terminal, new Date(), { scope: "tractors" });
   const radarOf = new Map(radar.tractors.map((u) => [u.id, u]));
   const mapParams = readRadarParams((k) => (k === "kind" ? "tractor" : searchParams?.[k as "near" | "r"]));
   const points = await radarPoints(radar, mapParams);
@@ -167,7 +167,7 @@ export default async function FleetPage({ searchParams }: { searchParams?: { q?:
         </CanGate>
       </PageHead>
       {eld.reason ? <p className="tl-note t-lede">{eld.reason}</p> : null}
-      {showMap ? <FleetMapPanel initial={points} params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=tractor${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
+      {showMap ? <FleetMapPanel initial={points} kind="tractor" params={{ near: nearText, r: nearOk?.radius ?? rGiven ?? 50, rGiven: rGiven != null }} fullHref={`/fleet/map?kind=tractor${nearText ? `&near=${encodeURIComponent(nearText)}${rGiven ? `&r=${rGiven}` : ""}` : ""}`}>{table}</FleetMapPanel> : table}
       {seesCost ? <p className="tl-note t-lede">
         The break-even floor is cost per mile before fuel (fixed costs spread over planned miles, plus maintenance and tires). The verdict adds fuel for the load&apos;s own miles.
       </p> : null}

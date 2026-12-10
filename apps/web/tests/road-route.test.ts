@@ -242,12 +242,12 @@ describe("miles left on the road, with the off-route guard", () => {
 
   it("the schedule: the road's arrival, else only what the clock says", () => {
     const now = Date.UTC(2026, 10, 13, 12);
-    const at = (milesLeft: number | null, mins: number) => roadSchedule({ here: { lat: 32.5, lng: -96.5 }, destination: B, milesLeft, speedMph: 60, windowLatest: now + mins * 60_000, now });
+    const at = (milesLeft: number | null, mins: number) => roadSchedule({ here: { lat: 32.5, lng: -96.5 }, destination: B, milesLeft, plan: { mph: 60, hoursLeft: 11 }, windowLatest: now + mins * 60_000, now });
     expect(at(45, 50)).toBe("on_schedule");
     expect(at(100, 50)).toBe("late");
     expect(at(null, 50)).toBeNull(); // no road miles and the window is open: nothing is said
     expect(at(null, -60)).toBe("late"); // the window closed and it is not there
-    expect(roadSchedule({ here: B, destination: B, milesLeft: 0, speedMph: 0, windowLatest: now - 3_600_000, now })).toBeNull();
+    expect(roadSchedule({ here: B, destination: B, milesLeft: 0, plan: { mph: 50, hoursLeft: null }, windowLatest: now - 3_600_000, now })).toBeNull();
   });
 
   it("says plainly what the road line is", () => {

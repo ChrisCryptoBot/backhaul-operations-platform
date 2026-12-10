@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { US_STATES } from "@/lib/basemap/us-states";
 import { bearingDeg } from "@/lib/geo-line";
-import { GEOFENCE_MILES, ageWords, agoText, classifyTractor, durationText, dwell, dwellDurationText, engineStateOf, etaAt, fleetCounts, geofence, idleWaste, roadHeading, scheduleState, sittingText, speedLine } from "@/lib/telematics";
+import { GEOFENCE_MILES, ageWords, agoText, classifyTractor, durationText, dwell, dwellDurationText, engineStateOf, ETA_NO_HOURS_NOTE, etaAt, etaHours, etaNote, fleetCounts, hosHoursLeft, geofence, idleWaste, roadHeading, scheduleState, sittingText, speedLine } from "@/lib/telematics";
 
 const H = 3_600_000;
 const NOW = Date.parse("2026-11-05T18:00:00Z");
@@ -15,6 +15,7 @@ describe("a tractor is moving under a load, idling, or parked", () => {
     expect(classifyTractor({ engine: "off", speedMph: 0, onLoad: false })).toBe("parked");
     expect(classifyTractor({ engine: null, speedMph: 1, onLoad: false })).toBe("idling"); // standing, no engine word
     expect(classifyTractor({ engine: null, speedMph: null, onLoad: true })).toBeNull(); // no signal says nothing
+    expect(classifyTractor({ engine: "moving", speedMph: 65, onLoad: true, old: true })).toBe("old"); // stale fix stops reading live
   });
   it("reads only the engine words it knows", () => {
     expect(["moving", "idle", "off", "on", "", null].map((w) => engineStateOf(w))).toEqual(["moving", "idle", "off", null, null, null]);
@@ -114,9 +115,34 @@ describe("geofence, ETA", () => {
     expect(geofence({ lat: 32.7767, lng: -96.797 + 0.005 }, dallas).inside).toBe(true); // about 0.3 mile
     expect(geofence({ lat: 32.7767, lng: -96.797 + 0.03 }, dallas).inside).toBe(false); // about 1.7 miles
   });
-  it("the ETA is the miles left at the speed it is doing, a standing truck at a typical 55", () => {
-    expect(etaAt(NOW, 140, 70) - NOW).toBe(2 * H);
-    expect(etaAt(NOW, 55, 0) - NOW).toBe(H);
+  it("the ETA is the miles left at the company's planning speed, whatever the truck is doing this minute", () => {
+    expect(etaAt(NOW, 100, { mph: 50, hoursLeft: 8 }) - NOW).toBe(2 * H);
+    expect(etaAt(NOW, 120, { mph: 60, hoursLeft: null }) - NOW).toBe(2 * H);
+  });
+  it("hours of service: drive the hours left, then a 10-hour break before each further 11 hours (49 CFR 395.3)", () => {
+    // 900 road miles at 50 mph is 18 hours of driving. With 4 h on the clock: 4 h, break, 11 h, break, 3 h = 18 + 20.
+    expect(etaHours(900, { mph: 50, hoursLeft: 4 })).toEqual({ drive: 18, breaks: 2 });
+    expect(etaAt(NOW, 900, { mph: 50, hoursLeft: 4 }) - NOW).toBe(38 * H);
+    // With a full clock: 11 h, break, 7 h.
+    expect(etaAt(NOW, 900, { mph: 50, hoursLeft: 11 }) - NOW).toBe(28 * H);
+    // Exactly what is left: no break.
+    expect(etaHours(550, { mph: 50, hoursLeft: 11 })).toEqual({ drive: 11, breaks: 0 });
+    // Out of hours: the break comes first.
+    expect(etaAt(NOW, 100, { mph: 50, hoursLeft: 0 }) - NOW).toBe(12 * H);
+    // Unknown hours: a full 11 assumed, never more than the law allows however the ELD's figure reads.
+    expect(etaHours(900, { mph: 50, hoursLeft: null })).toEqual(etaHours(900, { mph: 50, hoursLeft: 11 }));
+    expect(etaHours(900, { mph: 50, hoursLeft: 13 })).toEqual(etaHours(900, { mph: 50, hoursLeft: 11 }));
+  });
+  it("the hours left now are the ELD's last figure less the time since; none, or one older than a shift, is unknown", () => {
+    expect(hosHoursLeft(6, NOW - 2 * H, NOW)).toBe(4);
+    expect(hosHoursLeft(1, NOW - 2 * H, NOW)).toBe(0);
+    expect(hosHoursLeft(6, NOW - 15 * H, NOW)).toBeNull();
+    expect(hosHoursLeft(null, NOW, NOW)).toBeNull();
+    expect(hosHoursLeft(6, null, NOW)).toBeNull();
+  });
+  it("the arrival says what it rests on", () => {
+    expect(etaNote({ mph: 50, hoursLeft: null })).toContain(ETA_NO_HOURS_NOTE);
+    expect(etaNote({ mph: 55, hoursLeft: 4 })).toMatch(/55 mph planning speed.*10-hour break for every 11 hours driven.*4\.0 h left/);
   });
   it("late only once the ETA is past the window's close by more than the grace; no window says nothing", () => {
     const close = NOW + 3 * H;
@@ -146,10 +172,10 @@ describe("the nearest interstate corridor and which way along it", () => {
 describe("the HUD counts", () => {
   it("counts each state, the units with no signal, and the dropped trailers", () => {
     const c = fleetCounts(
-      [{ state: "moving_load" }, { state: "moving_load" }, { state: "idling" }, { state: "parked" }, { state: "moving" }, { state: null }],
+      [{ state: "moving_load" }, { state: "moving_load" }, { state: "idling" }, { state: "parked" }, { state: "moving" }, { state: "old" }, { state: null }],
       [{ hooked: true }, { hooked: false }, { hooked: false }]
     );
-    expect(c).toEqual({ tractors: 6, movingLoad: 2, moving: 1, idling: 1, parked: 1, noSignal: 1, droppedTrailers: 2, hookedTrailers: 1 });
+    expect(c).toEqual({ tractors: 7, movingLoad: 2, moving: 1, idling: 1, parked: 1, old: 1, noSignal: 1, droppedTrailers: 2, hookedTrailers: 1 });
   });
 });
 

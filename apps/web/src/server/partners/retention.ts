@@ -12,11 +12,22 @@ export const EVENT_KEEP_DAYS = 90;
 /** Position fixes are kept a week: long enough for a load's breadcrumb and a few days of idle time, short enough that a fleet of thousands does not pile up rows. */
 export const PING_KEEP_DAYS = 7;
 
+const PING_PURGE_BATCH = 5000;
+const PING_PURGE_MAX_BATCHES = 10;
+
 export async function purgeOldPings(now = new Date(), earliestProtected?: Date | null): Promise<number> {
   const weekAgo = new Date(now.getTime() - PING_KEEP_DAYS * 86_400_000);
   const protectedUntil = earliestProtected !== undefined ? earliestProtected : await earliestUnfrozenTrackSince(now);
   const cutoff = protectedUntil && protectedUntil < weekAgo ? protectedUntil : weekAgo;
-  return (await prisma.vehiclePing.deleteMany({ where: { at: { lt: cutoff } } })).count;
+  let total = 0;
+  for (let i = 0; i < PING_PURGE_MAX_BATCHES; i++) {
+    const rows = await prisma.vehiclePing.findMany({ where: { at: { lt: cutoff } }, orderBy: { id: "asc" }, take: PING_PURGE_BATCH, select: { id: true } });
+    if (rows.length === 0) break;
+    const deleted = await prisma.vehiclePing.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
+    total += deleted.count;
+    if (rows.length < PING_PURGE_BATCH) break;
+  }
+  return total;
 }
 
 /**

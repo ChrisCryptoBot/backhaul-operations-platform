@@ -10,7 +10,7 @@ import type { RoadLine } from "@/lib/telematics";
  */
 export const ROUTE_TTL_MS = 12 * 60 * 60_000;
 export const FAIL_TTL_MS = 10 * 60_000;
-export const MAX_ROUTES = 300;
+export const MAX_ROUTES = 3000;
 /** All the points kept together: a coast-to-coast road is tens of thousands, so the routes are bounded by their size as well as their count. */
 export const MAX_POINTS = 1_000_000;
 

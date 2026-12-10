@@ -54,6 +54,11 @@ Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/telematics-adapter.test.ts
   - tests/whereabouts.test.ts
   - tests/whereabouts-firewall.test.ts
+  - tests/radar-roles.test.ts
+  - tests/mapbox-failure.test.ts
+  - src/lib/weather-area.ts
+  - src/server/geo/provider-health.ts
+  - tests/integration/eta-hos.integration.test.ts
   - tests/integration/radar-dispatch.integration.test.ts
   - tests/integration/radar-radius.integration.test.ts
   - tests/integration/warm-routes.integration.test.ts
@@ -78,6 +83,7 @@ Phone (TrueLane) touchpoints (paths from TRUELANE/):
 Memory notes for this module (leads, re-check every claim): radar-map-pass.md, telematics-radar-status.md, desk-supabase-folder-radar-clusters.md, roads-never-straight-lines.md, partner-clips-status.md, spend-guardrails-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\pasted-content-id-08c2-finish-and-vivid-melody.md
+  - C:\Users\14698\.claude\plans\stateless-knitting-kettle-of-f1377654-0dbf-4391-8945-531c3e129c09.md
 Desk docs (dispatch-desk/docs): TELEMATICS_RADAR.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Fleet.dc.html
 

@@ -24,9 +24,9 @@ describe("the radar's key is the radar's marks", () => {
   const map = read("src/components/desk/radar-map.tsx");
   it("has a mark for every kind of unit the map draws", () => {
     const keyed = [...map.slice(map.indexOf("const KEY_ALWAYS"), map.indexOf("function RadarKey")).matchAll(/kind: "(\w+)"/g)].map((m) => m[1]);
-    // addImages: t-load, t-moving, t-idle, t-parked, t-none; tr-h, tr-d, tr-a (past its free time); -l (loaded); and the cluster.
-    expect(keyed).toEqual(["load", "moving", "idle", "parked", "none", "hooked", "dropped", "dwell", "loaded", "cluster"]);
-    for (const name of ["t-load", "t-moving", "t-idle", "t-parked", "t-none", "tr-h-e", "tr-d-e", "tr-a-e", "tr-d-l"]) expect(map).toContain(`put("${name}"`);
+    // addImages: t-load, t-moving, t-idle, t-parked, t-old, t-none; tr-h, tr-d, tr-a (past its free time); -l (loaded); and the cluster.
+    expect(keyed).toEqual(["load", "moving", "idle", "parked", "old", "none", "hooked", "dropped", "dwell", "loaded", "cluster"]);
+    for (const name of ["t-load", "t-moving", "t-idle", "t-parked", "t-old", "t-none", "tr-h-e", "tr-d-e", "tr-a-e", "tr-d-l"]) expect(map).toContain(`put("${name}"`);
   });
   it("draws each from the same colour token as the map", () => {
     const css = read("src/app/terminal.css");

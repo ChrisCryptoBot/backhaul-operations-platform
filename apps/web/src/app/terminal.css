@@ -605,6 +605,7 @@ dd>.sub{display:block;color:var(--dim)}
 .rd-kv{grid-template-columns:auto 1fr}
 .rd-warn{color:var(--warn)!important}
 .rd-sub{margin:0 0 8px;font:500 11px/16px var(--mono);color:var(--dim)}
+.rd-linkish{background:none;border:0;padding:0;font:inherit;color:var(--ink);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .rd-actions{margin:0 0 10px}
 .rd-check{display:flex;gap:6px;align-items:center;margin:0 0 10px;font:500 12px/18px var(--mono);color:var(--mid)}
 .rd-key{list-style:none;margin:0 0 12px;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:500 11px/18px var(--mono);color:var(--mid)}
@@ -1231,6 +1232,7 @@ button.tl-chip:hover,button.tl-chip:focus-visible{text-decoration:underline;text
 .rd-mark[data-mark=moving]{fill:var(--ink)}
 .rd-mark[data-mark=idle]{fill:var(--warn-fill)}
 .rd-mark[data-mark=none]{fill:var(--line-hi)}
+.rd-mark[data-mark=old]{fill:none;stroke:var(--dim);stroke-width:1.5}
 .rd-mark[data-mark=hooked]{stroke:var(--dim)}
 .rd-mark:is([data-mark=dropped],[data-mark=loaded],[data-mark=cluster]){stroke:var(--ink)}
 .rd-mark[data-mark=dwell]{stroke:var(--warn-fill)}

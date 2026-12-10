@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { validCoord } from "@/lib/radar-regions";
 import { normalizeVin } from "@/lib/fleet-forms";
 import { recordAudit } from "@/server/tl/audit";
 import { numOrNull } from "@/server/tl/convert";
@@ -83,7 +84,7 @@ export async function syncEld(now = new Date(), workspaceId = currentWorkspaceId
         if (!t) continue; // an id this workspace does not have is ignored
         if (v.eldVehicleId && !t.eldVehicleId) linked += 1;
         const at = v.location ? new Date(v.location.at) : null;
-        const fresh = at != null && Number.isFinite(at.getTime());
+        const fresh = at != null && Number.isFinite(at.getTime()) && validCoord(v.location?.lat, v.location?.lng);
         const idleSince = fresh && v.engine === "idle" && v.idleMinutes != null ? new Date(at.getTime() - v.idleMinutes * 60_000) : null;
         const vin = t.vin ? "" : normalizeVin(v.vin);
         const vinFree = vin !== "" && (held.get(vin) ?? t.id) === t.id;

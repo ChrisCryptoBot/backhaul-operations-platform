@@ -4,7 +4,9 @@ import { centralParts } from "@/lib/zoned";
 import { zoneAbbr } from "@/lib/tz";
 import { hhmm } from "@/lib/shifts";
 import { trailOnRoad } from "@/lib/geo-line";
-import { classifyTractor, engineStateOf, etaAt, geofence, roadMilesLeft, roadSchedule, speedLine, stopsAhead, type TractorState } from "@/lib/telematics";
+import { getThresholds } from "./thresholds";
+import { classifyTractor, engineStateOf, etaAt, etaNote, geofence, hosHoursLeft, roadMilesLeft, roadSchedule, speedLine, stopsAhead, type EtaPlan, type TractorState } from "@/lib/telematics";
+import { validCoord } from "@/lib/radar-regions";
 import { fixAge } from "@/lib/whereabouts";
 import { ensureRoadRoute, ensureWayThere } from "@/server/geo/road-route";
 import { numOrNull } from "./convert";
@@ -41,6 +43,8 @@ export type LoadTracking =
       road: { coords: Array<[number, number]>; miles: number } | null;
       /** Why miles left and the arrival are there or not: along the road; no road route to measure on; the truck on none of the roads there are. */
       roadState: "on" | "none" | "off";
+      /** What the arrival rests on (planning speed, hours-of-service breaks, the driver's hours left), said under it; null with no arrival. */
+      etaBasis: string | null;
       asOf: string;
     };
 
@@ -54,7 +58,7 @@ export async function getLoadTracking(loadId: string, workspaceId = currentWorks
     select: {
       vehicleId: true,
       status: true,
-      vehicle: { select: { name: true, lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true } },
+      vehicle: { select: { name: true, lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true, hosAvailableHours: true, hosSyncedAt: true } },
       stops: { orderBy: { stopSequence: "asc" }, select: { stopSequence: true, stopRole: true, stopType: true, addressString: true, facilityName: true, lat: true, lng: true, arrivedAt: true, timeWindowLatest: true, timeWindowEarliest: true } }
     }
   });
@@ -64,16 +68,16 @@ export async function getLoadTracking(loadId: string, workspaceId = currentWorks
   if (placed.length < 2) return { status: "no_lane", truckName };
   const lat = numOrNull(load.vehicle.lastLat);
   const lng = numOrNull(load.vehicle.lastLng);
-  if (lat == null || lng == null || !load.vehicle.lastLocatedAt) return { status: "no_position", truckName };
+  if (!validCoord(lat, lng) || !load.vehicle.lastLocatedAt) return { status: "no_position", truckName };
 
   const tz = await workspaceTimezone(workspaceId);
   const stops: TrackingStop[] = placed.map((s) => ({ sequence: s.stopSequence, role: s.stopRole ?? s.stopType, label: s.facilityName ?? cityState(s.addressString) ?? "Stop", lat: numOrNull(s.lat)!, lng: numOrNull(s.lng)! }));
   const origin = stops[0]!;
   const destination = stops[stops.length - 1]!;
   const speed = numOrNull(load.vehicle.lastSpeedMph);
-  const here = { lat, lng };
+  const here = { lat: lat!, lng: lng! };
   const at = load.vehicle.lastLocatedAt;
-  const state = classifyTractor({ engine: engineStateOf(load.vehicle.engineState), speedMph: speed, onLoad: true });
+  const state = classifyTractor({ engine: engineStateOf(load.vehicle.engineState), speedMph: speed, onLoad: true, old: fixAge(at, now.getTime())?.old === true });
 
   // The breadcrumb: the latest 500 fixes since the pickup window opened (at most three days back), ordered oldest first for drawing.
   const since = new Date(Math.max(now.getTime() - 3 * 86_400_000, (load.stops[0]?.timeWindowEarliest ?? load.stops[0]?.timeWindowLatest ?? new Date(0)).getTime() - 6 * 3_600_000));
@@ -122,9 +126,10 @@ export async function getLoadTracking(loadId: string, workspaceId = currentWorks
   let left = roadMilesLeft({ here, approaching, planned, way: null });
   if (!left && !old && !atDestination && load.status !== "completed") left = roadMilesLeft({ here, approaching, planned, way: await ensureWayThere(loadId, here, ahead) });
   const milesLeft = atDestination ? 0 : (left?.miles ?? null);
-  const eta = atDestination || milesLeft == null || old ? null : etaAt(now.getTime(), milesLeft, speed);
+  const plan: EtaPlan = { mph: (await getThresholds(workspaceId)).planningSpeedMph, hoursLeft: hosHoursLeft(numOrNull(load.vehicle.hosAvailableHours), load.vehicle.hosSyncedAt, now.getTime()) };
+  const eta = atDestination || milesLeft == null || old ? null : etaAt(now.getTime(), milesLeft, plan);
   const lastWindow = load.stops[load.stops.length - 1]?.timeWindowLatest ?? null;
-  const sched = roadSchedule({ here, destination, milesLeft: old ? null : milesLeft, speedMph: speed, windowLatest: lastWindow, now: now.getTime() });
+  const sched = roadSchedule({ here, destination, milesLeft: old ? null : milesLeft, plan, windowLatest: lastWindow, now: now.getTime() });
   const road = left?.road ?? planned;
   const when = (ms: number) => {
     const today = centralParts(now.getTime(), tz);
@@ -145,7 +150,7 @@ export async function getLoadTracking(loadId: string, workspaceId = currentWorks
     status: "tracking",
     truckName,
     stops,
-    position: { lat, lng, headingDeg: load.vehicle.lastHeadingDeg, at: at.toISOString(), state },
+    position: { lat: lat!, lng: lng!, headingDeg: load.vehicle.lastHeadingDeg, at: at.toISOString(), state },
     trail,
     driven: trailOnRoad(trail, planned?.coords),
     headline,
@@ -153,6 +158,7 @@ export async function getLoadTracking(loadId: string, workspaceId = currentWorks
     geofences,
     road: road ? { coords: road.coords.map((c) => [c[0], c[1]] as [number, number]), miles: road.miles } : null,
     roadState: left || atDestination ? "on" : planned ? "off" : "none",
+    etaBasis: eta != null ? etaNote(plan) : null,
     asOf: at.toISOString()
   };
 }

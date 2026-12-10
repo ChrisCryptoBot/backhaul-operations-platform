@@ -16,7 +16,11 @@ describe("the basemap is painted from the theme", () => {
     expect(paintOf(layer("background", "background"))["background-color"]).toBe("BG");
     expect(paintOf(layer("water", "fill"))["fill-color"]).toBe("WATER");
     expect(paintOf(layer("waterway", "line"))["line-color"]).toBe("WATER");
-    for (const id of ["landuse_residential", "landcover_wood", "park", "aeroway-area"]) expect(paintOf(layer(id, "fill"))["fill-color"], id).toBe("LAND");
+    for (const id of ["landuse_residential", "landcover_wood", "park", "aeroway-area"]) {
+      const p = paintOf(layer(id, "fill", { paint: { "fill-pattern": "wood-pattern", "x-kept": 1 } }));
+      expect(p["fill-color"], id).toBe("LAND");
+      expect(p["fill-pattern"], id).toBeUndefined();
+    }
     const building = paintOf(layer("building", "fill"));
     expect(building["fill-color"]).toBe("LAND");
     expect(building["fill-opacity"]).toEqual(["interpolate", ["linear"], ["zoom"], 12.5, 0, 13, 0.55, 15, 0.85]);

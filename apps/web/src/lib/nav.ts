@@ -1,4 +1,4 @@
-import type { Role } from "./roles";
+import { ROLE_LABEL, type Role } from "./roles";
 
 /**
  * The desk's modules, in rail order: one list, read by the rail (components/desk/desk-shell.tsx, in the browser) and by every page head (components/desk/ui.tsx, on the server). Data only, so both can read it.
@@ -88,6 +88,20 @@ export function railItems(who: { role: Role | null; billing: boolean; limited: b
     ...group,
     items: group.items.filter((i) => (!who.role || !i.roles || i.roles.includes(who.role)) && (!i.billing || who.billing) && (!i.wholeFleet || !who.limited))
   })).filter((group) => group.items.length > 0);
+}
+
+/**
+ * Whether a screen whose rail entry names its roles is open to this role: the rail's own list is the one rule, so the link and the server never disagree (Radar map Q1: accounting gets neither).
+ * A screen with no `roles` is everyone's. `who` is the refusal's "who can", in the same words as lib/roles.ts whoCan.
+ */
+export function screenFor(href: string): { open: (role: Role) => boolean; who: string } {
+  const item = NAV.flatMap((g) => g.items).find((i) => i.href === href);
+  const roles = item?.roles ?? null;
+  const labels = (roles ?? []).map((r) => ROLE_LABEL[r]);
+  return {
+    open: (role) => roles == null || roles.includes(role),
+    who: labels.length <= 1 ? (labels[0] ?? "Everyone") : `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}`
+  };
 }
 
 /** The rail item a path belongs to: the longest href that is the path or a parent of it, so /fleet/map is the Radar map and not also Trucks. */

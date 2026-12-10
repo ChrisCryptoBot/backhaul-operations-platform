@@ -13,17 +13,23 @@ import { useDraft } from "./kit/use-draft";
  * Every unit in view as a list: nearest first when there is a search, sortable by name or state, optionally grouped by place (a shipper's dock with eight trailers reads as one line with eight in
  * it). A row opens the unit on the map; a stack clicked on the map arrives here as `ids`. Fifty rows (or twenty-five places) a page, fetched from the desk's own data route.
  */
-const TONE: Record<string, string> = { moving_load: "label", idling: "warn", dwell: "warn", moving: "ink", dropped: "ink", hooked: "dim", parked: "dim", no_signal: "dim" };
+const TONE: Record<string, string> = { moving_load: "label", idling: "warn", dwell: "warn", moving: "ink", dropped: "ink", hooked: "dim", parked: "dim", old: "dim", no_signal: "dim" };
 
 function Row({ r, selected, onPick, showMiles }: { r: ListRow; selected: boolean; onPick: ListProps["onPick"]; showMiles: boolean }) {
   return (
-    <tr className={selected ? "rd-row sel" : "rd-row"} aria-selected={selected} onClick={() => onPick(r.id, r.kind, r.lat, r.lng)}>
+    <tr
+      className={selected ? "rd-row sel" : "rd-row"}
+      aria-selected={selected}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("a, button")) return;
+        onPick(r.id, r.kind, r.lat, r.lng);
+      }}>
       <th scope="row">
         <button type="button" className="rd-rowbtn" onClick={() => onPick(r.id, r.kind, r.lat, r.lng)}>
           {r.name}
         </button>
         <span className="rd-sub">
-          {r.kind === "trailer" ? `${r.code ?? "Trailer"}${r.lengthFt ? ` · ${feet(r.lengthFt)}` : ""}` : "Truck"}
+          {r.kind === "trailer" ? (r.code ? r.code : r.lengthFt ? feet(r.lengthFt) : "Trailer") : "Truck"}
         </span>
       </th>
       <td>
@@ -63,8 +69,8 @@ export function RadarList({ params, ids, onClearIds, selected, onPick, onParams,
   const setSort = (s: RadarQueryParams["sort"]) => setPrefs({ ...prefs, sort: s });
   const [data, setData] = React.useState<ListData | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const query = radarParamsText({ near: params.near, r: params.r, kind: params.kind, state: params.state, q: params.q, ids: ids ?? undefined, sort, page, group });
-  React.useEffect(() => setPage(1), [params.near, params.r, params.kind, params.state, params.q, ids, group, sort]);
+  const query = radarParamsText({ near: params.near, r: params.r, kind: params.kind, state: params.state, x: params.x, q: params.q, ids: ids ?? undefined, sort, page, group });
+  React.useEffect(() => setPage(1), [params.near, params.r, params.kind, params.state, params.x, params.q, ids, group, sort]);
   React.useEffect(() => {
     let dead = false;
     setBusy(true);
@@ -94,8 +100,8 @@ export function RadarList({ params, ids, onClearIds, selected, onPick, onParams,
         <th scope="col">Status</th>
         <th scope="col">Near</th>
         {withMiles ? (
-          <th scope="col" className="num">
-            Away
+          <th scope="col" className="num" title="Straight-line air distance">
+            Away (air)
           </th>
         ) : null}
         <th scope="col">Driver or load</th>

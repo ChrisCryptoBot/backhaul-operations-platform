@@ -59,5 +59,5 @@ describe.skipIf(!run)("whereabouts at the size of a big fleet", () => {
         if (!(e instanceof Rollback)) throw e;
       });
     expect(Date.now() - t).toBeLessThan(8000);
-  });
+  }, 30_000); // the budget is the 8 s above; vitest's own 5 s default would cut it short of it
 });

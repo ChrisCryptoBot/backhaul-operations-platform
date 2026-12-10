@@ -25,6 +25,8 @@ export type RadarRoute =
       /** The road route (standard car directions, server memory only), when one could be had; else no line is drawn. */
       road: Array<[number, number]> | null;
       roadState: "on" | "none" | "off";
+      /** What the arrival rests on (LoadTracking `etaBasis`); null with no arrival. */
+      etaBasis: string | null;
       headline: string | null;
       late: boolean;
       driver: string | null;
@@ -45,7 +47,7 @@ export async function unitRoute(kind: string, id: string, workspaceId: string, t
   let load: { id: string; loadNumber: string | null; vehicleId: string | null } | null = null;
   if (kind === "trailer") {
     const f = terminal != null ? terminalFilter(terminal) : undefined;
-    const tr = await prisma.trailer.findFirst({ where: { id, workspaceId, archivedAt: null, ...(f !== undefined ? { terminal: f } : {}) }, select: { id: true, currentVehicleId: true } });
+    const tr = await prisma.trailer.findFirst({ where: { id, workspaceId, archivedAt: null, ...(f !== undefined ? { OR: [{ terminal: f }, { currentVehicle: { is: { archivedAt: null, ...truckInTerminal(terminal) } } }] } : {}) }, select: { id: true, currentVehicleId: true } });
     if (!tr) return NONE;
     load = await prisma.load.findFirst({ where: { workspaceId, deletedAt: null, trailerId: tr.id, status: { in: ON_LOAD } }, orderBy: running, select: { id: true, loadNumber: true, vehicleId: true } });
     if (!load && tr.currentVehicleId) load = await prisma.load.findFirst({ where: { workspaceId, deletedAt: null, vehicleId: tr.currentVehicleId, status: { in: RUNNING } }, orderBy: running, select: { id: true, loadNumber: true, vehicleId: true } });
@@ -61,6 +63,6 @@ export async function unitRoute(kind: string, id: string, workspaceId: string, t
   const where = load.vehicleId ? await getTruckWhere([load.vehicleId], workspaceId, terminal, now) : new Map();
   const w = load.vehicleId ? where.get(load.vehicleId) : undefined;
   const base = { mode: "route" as const, loadId: load.id, loadNumber: load.loadNumber, truckId: load.vehicleId, driver: w?.driver ?? null, hos: w?.hos ?? null, eta: w?.eta ?? null, nextStop: w?.nextStop ?? null, trailer: w?.hitched?.kind === "trailer" ? w.hitched.name : null };
-  if (tracking.status === "tracking") return { ...base, status: "tracking", stops: tracking.stops, trail: tracking.trail, driven: tracking.driven, road: tracking.road?.coords ?? null, roadState: tracking.roadState, headline: tracking.headline, late: tracking.late };
-  return { ...base, status: tracking.status, stops: [], trail: [], driven: [], road: null, roadState: "none", headline: null, late: false };
+  if (tracking.status === "tracking") return { ...base, status: "tracking", stops: tracking.stops, trail: tracking.trail, driven: tracking.driven, road: tracking.road?.coords ?? null, roadState: tracking.roadState, etaBasis: tracking.etaBasis, headline: tracking.headline, late: tracking.late };
+  return { ...base, status: tracking.status, stops: [], trail: [], driven: [], road: null, roadState: "none", etaBasis: null, headline: null, late: false };
 }

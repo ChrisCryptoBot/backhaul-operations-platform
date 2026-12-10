@@ -12,8 +12,8 @@ export type SearchInfo =
   | { ok: true; text: string; label: string; lat: number; lng: number; radius: number; trucks: number; trailers: number; source: "census" | "mapbox" }
   | { ok: false; text: string; error: string };
 
-export type StateKey = "moving_load" | "moving" | "idling" | "parked" | "no_signal" | "dropped" | "hooked" | "dwell";
-export const STATE_WORD: Record<StateKey, string> = { moving_load: "Moving under load", moving: "Moving, no load", idling: "Idling", parked: "Parked", no_signal: "No signal", dropped: "Dropped", hooked: "Hooked", dwell: "Dwell alert" };
+export type StateKey = "moving_load" | "moving" | "idling" | "parked" | "old" | "no_signal" | "dropped" | "hooked" | "dwell";
+export const STATE_WORD: Record<StateKey, string> = { moving_load: "Moving under load", moving: "Moving, no load", idling: "Idling", parked: "Parked", old: "Old position", no_signal: "No signal", dropped: "Dropped", hooked: "Hooked", dwell: "Dwell alert" };
 /**
  * The Status choices in Search: what a unit is doing. Idling and dwell are not here: the quick exception chips on Telemetry (EXCEPTION_FILTERS) are their one place, so the two never offer the same
  * filter twice. An old link with ?state=idling or ?state=dwell is still read (STATES below).
@@ -22,6 +22,7 @@ export const STATE_FILTERS: ReadonlyArray<{ key: StateKey; label: string }> = [
   { key: "moving_load", label: "Moving under load" },
   { key: "moving", label: "Moving, no load" },
   { key: "parked", label: "Parked" },
+  { key: "old", label: "Old position" },
   { key: "no_signal", label: "No signal" },
   { key: "dropped", label: "Dropped trailers" }
 ];
@@ -35,8 +36,8 @@ export const EXCEPTION_FILTERS: ReadonlyArray<{ key: ExceptionKey | ""; label: s
   { key: "no_load", label: "No load" },
   { key: "dropped_48", label: "Dropped >48h" }
 ];
-/** How many units each exception filter would show, for the current search (the filter itself left out). */
-export type ExceptionCounts = Record<ExceptionKey | "all", number>;
+/** How many units each exception filter would show, for the current search (the filter itself left out), plus how many loaded trucks could not be checked for lateness yet. */
+export type ExceptionCounts = Record<ExceptionKey | "all", number> & { unchecked?: number };
 const EXCEPTIONS = new Set<string>(["late", "idling", "no_load", "dropped_48"]);
 
 export type ListRow = {
@@ -85,7 +86,7 @@ export type RadarQueryParams = {
   group: boolean;
 };
 
-const STATES = new Set<string>(["moving_load", "moving", "idling", "parked", "no_signal", "dropped", "hooked", "dwell"]);
+const STATES = new Set<string>(["moving_load", "moving", "idling", "parked", "old", "no_signal", "dropped", "hooked", "dwell"]);
 const first = (v: string | string[] | undefined | null): string => (Array.isArray(v) ? (v[0] ?? "") : (v ?? ""));
 
 /**

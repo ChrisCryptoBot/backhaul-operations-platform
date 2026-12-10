@@ -1,3 +1,6 @@
+import { notFound } from "next/navigation";
+import { can } from "@/lib/roles";
+import { screenFor } from "@/lib/nav";
 import { scopeWords } from "@/lib/scope";
 import React from "react";
 import { CanGate } from "@/components/desk/kit/can-gate";
@@ -20,7 +23,9 @@ export const dynamic = "force-dynamic";
  * rail says how old); a dispatcher can read the ELD now. A person with no ELD connected is told how to connect one.
  */
 export default async function RadarPage({ searchParams }: { searchParams?: Record<string, string | string[] | undefined> }) {
-  await requirePage("read");
+  const me = await requirePage("read");
+  // The rail's own roles for this screen are the rule (Radar map Q1, 2026-12-09: accounting has neither the link nor the page).
+  if (!screenFor("/fleet/map").open(me.role)) notFound();
   const terminal = await currentTerminal();
   const params = readRadarParams((k) => searchParams?.[k]);
   const [data, eld] = await Promise.all([getRadarData(currentWorkspaceId(), terminal), partnerState("eld")]);
@@ -32,6 +37,7 @@ export default async function RadarPage({ searchParams }: { searchParams?: Recor
         initial={initial}
         params={params}
         eldReason={eld.reason}
+        mayWarmRoads={can(me.role, me.grants, "dispatch")}
         actions={
           <CanGate caps={["dispatch"]}>
             <SyncEldButton reason={eld.reason} hideReason small />

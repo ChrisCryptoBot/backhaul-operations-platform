@@ -3,9 +3,10 @@ import { prisma } from "@/lib/db";
 import { cityState } from "@/lib/city-state";
 import { haversineMiles } from "@/lib/geo";
 import { nearestPlace } from "@/lib/gazetteer/place-index";
-import { equipmentCode, dwellSentence, idleLine, idleSentence } from "@/lib/radar";
+import { equipmentCode, dwellSentence, idleLine, idleMinutes, idleSentence } from "@/lib/radar";
+import { validCoord } from "@/lib/radar-regions";
 import { hhmm } from "@/lib/shifts";
-import { classifyTractor, durationText, dwell, engineStateOf, etaAt, geofence, roadMilesLeft, roadSchedule, stopsAhead, type TractorState } from "@/lib/telematics";
+import { classifyTractor, durationText, dwell, engineStateOf, etaAt, geofence, hosHoursLeft, roadMilesLeft, roadSchedule, stopsAhead, type EtaPlan, type TractorState } from "@/lib/telematics";
 import { readRoadRoute, readWayThere } from "./road-route-cache";
 import { zoneAbbr } from "@/lib/tz";
 import { centralParts } from "@/lib/zoned";
@@ -15,7 +16,8 @@ import { numOrNull } from "./convert";
 import { getThresholds } from "./thresholds";
 import { currentWorkspaceId } from "./workspace";
 import { allowedFor } from "./scope";
-import { truckInScope, trailerInScope } from "@/server/partners/fuel-scope";
+import { trailerInScope } from "@/server/partners/fuel-scope";
+import { truckInTerminal } from "./radar";
 import { workspaceTimezone } from "./zone";
 
 /**
@@ -33,9 +35,9 @@ const STOP_BOX_MILES = 6;
 const town = (lat: number, lng: number, max: number) => nearestPlace(lat, lng, max);
 const routeOf = (o: string | null, d: string | null): string => [o, d].map((a) => cityState(a)?.trim() ?? "").filter(Boolean).join(" → ");
 
-const TRUCK_ICON: Record<TractorState, string> = { moving_load: "t-load", moving: "t-moving", idling: "t-idle", parked: "t-parked" };
+const TRUCK_ICON: Record<TractorState, string> = { moving_load: "t-load", moving: "t-moving", idling: "t-idle", parked: "t-parked", old: "t-old" };
 
-const STATE_WORD: Record<TractorState, string> = { moving_load: "Moving under load", moving: "Moving, no load", idling: "Idling", parked: "Parked" };
+const STATE_WORD: Record<TractorState, string> = { moving_load: "Moving under load", moving: "Moving, no load", idling: "Idling", parked: "Parked", old: "Old position" };
 const STOP_ROLE: Record<string, string> = { pickup: "PICKUP", delivery: "DELIVERY" };
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -98,7 +100,7 @@ function keptMilesLeft(load: DispatchLoad, here: { lat: number; lng: number }, n
 }
 
 /** ETA, schedule health, and next open stop summary: the arrival only on a road route and a fresh fix (nulls without enough stops or a fix). */
-function loadDispatchEta(load: DispatchLoad | null, fix: Fix | null, speedMph: number | null, tz: string, nowMs: number): { eta: string | null; nextStop: string | null } {
+function loadDispatchEta(load: DispatchLoad | null, fix: Fix | null, plan: EtaPlan, tz: string, nowMs: number): { eta: string | null; nextStop: string | null } {
   if (!load || load.stops.length === 0) return { eta: null, nextStop: null };
   const pending = load.stops.find((s) => s.arrivedAt == null) ?? load.stops[load.stops.length - 1]!;
   const role = STOP_ROLE[pending.stopRole ?? pending.stopType] ?? "STOP";
@@ -114,8 +116,8 @@ function loadDispatchEta(load: DispatchLoad | null, fix: Fix | null, speedMph: n
   if (geofence(here, destination).inside) return { eta: "AT DESTINATION", nextStop };
 
   const milesLeft = fixAge(fix.locatedAt, nowMs)?.old ? null : (keptMilesLeft(load, here, nowMs)?.miles ?? null);
-  const sched = roadSchedule({ here, destination, milesLeft, speedMph, windowLatest: destination.timeWindowLatest, now: nowMs });
-  const eta = [milesLeft != null ? `${milesLeft.toFixed(0)} mi left` : null, milesLeft != null ? formatClock(etaAt(nowMs, milesLeft, speedMph), nowMs, tz) : null, sched === "late" ? "RUNNING LATE" : sched === "on_schedule" ? "ON SCHEDULE" : null].filter(Boolean).join(" · ") || null;
+  const sched = roadSchedule({ here, destination, milesLeft, plan, windowLatest: destination.timeWindowLatest, now: nowMs });
+  const eta = [milesLeft != null ? `${milesLeft.toFixed(0)} mi left` : null, milesLeft != null ? formatClock(etaAt(nowMs, milesLeft, plan), nowMs, tz) : null, sched === "late" ? "RUNNING LATE" : sched === "on_schedule" ? "ON SCHEDULE" : null].filter(Boolean).join(" · ") || null;
   return { eta, nextStop };
 }
 
@@ -151,8 +153,8 @@ type FixSource = { lastLat: unknown; lastLng: unknown; lastLocatedAt: Date | nul
 function fixOf(v: FixSource, standing?: boolean): Fix | null {
   const lat = numOrNull(v.lastLat as never);
   const lng = numOrNull(v.lastLng as never);
-  if (lat == null || lng == null) return null;
-  return { lat, lng, speedMph: numOrNull((v.lastSpeedMph ?? null) as never), engine: engineStateOf(v.engineState), headingDeg: v.lastHeadingDeg ?? null, locatedAt: v.lastLocatedAt, standing };
+  if (!validCoord(lat, lng)) return null;
+  return { lat: lat!, lng: lng!, speedMph: numOrNull((v.lastSpeedMph ?? null) as never), engine: engineStateOf(v.engineState), headingDeg: v.lastHeadingDeg ?? null, locatedAt: v.lastLocatedAt, standing };
 }
 
 /** The fleet's average fuel price, so an idle line is priced the same way the radar prices it. */
@@ -175,16 +177,16 @@ export async function getTruckWhere(ids: string[], workspaceId = currentWorkspac
   if (ids.length === 0) return out;
   const al = await allowedFor(workspaceId, allowed);
   if (al != null) {
-    const mine = await prisma.vehicle.findMany({ where: { workspaceId, id: { in: ids }, ...truckInScope(al) }, select: { id: true } });
+    const mine = await prisma.vehicle.findMany({ where: { workspaceId, id: { in: ids }, ...truckInTerminal(al) }, select: { id: true } });
     ids = mine.map((t) => t.id);
     if (ids.length === 0) return out;
   }
-  const [trucks, trailers, loads, fleetPrice] = await Promise.all([
+  const [trucks, trailers, loads, fleetPrice, terms] = await Promise.all([
     prisma.vehicle.findMany({
       where: { workspaceId, id: { in: ids } },
       select: {
         id: true, name: true, type: true, make: true, model: true,
-        lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true, idleSince: true, hosAvailableHours: true,
+        lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true, idleSince: true, hosAvailableHours: true, hosSyncedAt: true,
         costProfile: { select: { lastFuelPricePerGallon: true } },
         drivers: { where: { active: true }, select: { name: true, hosDriveMinutes: true, hosShiftMinutes: true }, take: 2, orderBy: { name: "asc" } }
       }
@@ -195,7 +197,8 @@ export async function getTruckWhere(ids: string[], workspaceId = currentWorkspac
       select: { id: true, loadNumber: true, status: true, vehicleId: true, originAddress: true, destinationAddress: true, loadedMiles: true, stops: STOP_SELECT }
     }),
     // The header's view, else the person's own terminals: a limited person's idle lines are priced from their trucks, never the whole fleet's.
-    fleetFuelPrice(workspaceId, terminal ?? al)
+    fleetFuelPrice(workspaceId, terminal ?? al),
+    getThresholds(workspaceId)
   ]);
   const fixes = trucks.map((t) => fixOf(t)).filter((f): f is Fix => f != null);
   const [stops, tz] = await Promise.all([knownStopsNear(fixes, workspaceId, now), workspaceTimezone(workspaceId)]);
@@ -206,12 +209,14 @@ export async function getTruckWhere(ids: string[], workspaceId = currentWorkspac
     const load = loadOf.get(t.id) ?? null;
     const at = fixOf(t);
     const fix = at && load ? { ...at, roadName: keptMilesLeft(load, at, now.getTime())?.roadName ?? null } : at;
-    const st = classifyTractor({ engine: engineStateOf(t.engineState), speedMph: numOrNull(t.lastSpeedMph), onLoad: load != null });
+    const stale = fixAge(t.lastLocatedAt, now.getTime())?.old === true;
+    const rawSt = classifyTractor({ engine: engineStateOf(t.engineState), speedMph: numOrNull(t.lastSpeedMph), onLoad: load != null });
+    const st: TractorState | null = stale && rawSt != null ? "old" : rawSt;
     const price = numOrNull(t.costProfile?.lastFuelPricePerGallon) ?? fleetPrice;
-    const minutes = st === "idling" && t.idleSince ? Math.max(0, (now.getTime() - t.idleSince.getTime()) / 60_000) : null;
+    const minutes = rawSt === "idling" && t.idleSince ? idleMinutes(t.idleSince, t.lastLocatedAt, now.getTime(), stale) : null;
     const speed = numOrNull(t.lastSpeedMph);
     const tr = trailerOf.get(t.id);
-    const dispatch = loadDispatchEta(load, fix, speed, tz, now.getTime());
+    const dispatch = loadDispatchEta(load, fix, { mph: terms.planningSpeedMph, hoursLeft: hosHoursLeft(numOrNull(t.hosAvailableHours), t.hosSyncedAt, now.getTime()) }, tz, now.getTime());
     out.set(t.id, {
       kind: "truck",
       id: t.id,
@@ -255,7 +260,7 @@ export async function getTrailerWhere(ids: string[], workspaceId = currentWorksp
       ? prisma.vehicle.findMany({
           where: { workspaceId, id: { in: truckIds } },
           select: {
-            id: true, name: true, lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true, hosAvailableHours: true,
+            id: true, name: true, lastLat: true, lastLng: true, lastLocatedAt: true, lastSpeedMph: true, lastHeadingDeg: true, engineState: true, hosAvailableHours: true, hosSyncedAt: true,
             drivers: { where: { active: true }, select: { name: true, hosDriveMinutes: true, hosShiftMinutes: true }, take: 2, orderBy: { name: "asc" } }
           }
         })
@@ -283,7 +288,7 @@ export async function getTrailerWhere(ids: string[], workspaceId = currentWorksp
     const d = t.currentVehicleId ? null : dwell(t.unhookedAt, now.getTime(), { freeHours: terms.dwellFreeHours, perDay: terms.dwellPerDayRate }, reloaded.has(t.id), { ratePerDay: numOrNull(t.dwellRateOverride), billableDays: numOrNull(t.dwellDaysOverride), waived: t.dwellWaived });
     const speed = tractor ? numOrNull(tractor.lastSpeedMph) : null;
     const loaded = load?.status === "in_progress";
-    const dispatch = loadDispatchEta(load, fix, speed, tz, now.getTime());
+    const dispatch = loadDispatchEta(load, fix, { mph: terms.planningSpeedMph, hoursLeft: tractor ? hosHoursLeft(numOrNull(tractor.hosAvailableHours), tractor.hosSyncedAt, now.getTime()) : null }, tz, now.getTime());
     out.set(t.id, {
       kind: "trailer",
       id: t.id,

@@ -23,6 +23,8 @@ import { RadiusSearch } from "./radius-search";
 import { SplitPane } from "./kit/split-pane";
 import { StaleFix } from "./kit/stale-fix";
 import { TipPopup, type TipData } from "./kit/tooltip";
+import { useDraft } from "./kit/use-draft";
+import { unitsInWeather, weatherLine } from "@/lib/weather-area";
 
 /**
  * The radar: every tractor and trailer that has a position, over OpenFreeMap vector streets and highways (its `dark` style) with the bundled states and corridors (`src/lib/basemap`)
@@ -93,6 +95,15 @@ const tractor = (color: string, edge: string, arrow: boolean): Draw => (g) => {
     g.fillStyle = color;
     g.fill();
   }
+};
+
+/** An old tractor position (silent > 90 min): hollow dim square, no heading arrow. */
+const tractorHollow = (stroke: string, fill: string): Draw => (g) => {
+  g.fillStyle = fill;
+  g.fillRect(9, 9, 14, 14);
+  g.strokeStyle = stroke;
+  g.lineWidth = 2;
+  g.strokeRect(9, 9, 14, 14);
 };
 
 /** A trailer: a square outline (heavy when it is dropped), a green dot inside when it is loaded. */
@@ -188,6 +199,7 @@ function addImages(map: MapLibreMap, t: Tokens) {
   put("t-moving", tractor(t.ink, t.bg, true));
   put("t-idle", tractor(t.warn, t.bg, false));
   put("t-parked", tractor(t.dim, t.bg, false));
+  put("t-old", tractorHollow(t.dim, t.bg));
   put("t-none", tractor(t.line, t.bg, false));
   put("tr-h-e", trailer(t.dim, false, false, t.pos));
   put("tr-h-l", trailer(t.dim, false, true, t.pos));
@@ -322,7 +334,7 @@ function routeFeatures(r: RadarRoute | null): unknown[] {
 }
 
 const openLoadFeatures = (pins: OpenLoadPin[]): Feat[] =>
-  pins.map((l) => ({ type: "Feature", geometry: { type: "Point", coordinates: [mapLng(l.lat, l.lng), l.lat] }, properties: { id: l.id, number: l.number, lane: l.lane, rate: l.rate ?? "", rpm: l.rpm ?? "", due: l.pickupDue ?? "", equipment: l.equipment ?? "" } }));
+  pins.map((l) => ({ type: "Feature", geometry: { type: "Point", coordinates: [mapLng(l.lat, l.lng), l.lat] }, properties: { id: l.id, number: l.number, lane: l.lane, rate: l.rate ?? "", rpm: l.rpm ?? "", due: l.pickupDue ?? "", duePast: l.duePast ? "1" : "", equipment: l.equipment ?? "" } }));
 
 /** What the map draws besides the units, each switched by the panel. */
 export type Overlays = { tolls: boolean; pois: boolean; openLoads: OpenLoadPin[] | null; weather: RadarWeather | null; route: RadarRoute | null };
@@ -565,7 +577,7 @@ export function Canvas({
           const r = box.current.getBoundingClientRect();
           const rows: Array<[string, string]> = [["Lane", p.lane ?? ""]];
           if (p.rate) rows.push(["Rate / RPM", p.rpm ? `${p.rate} · ${p.rpm}` : p.rate]);
-          if (p.due) rows.push(["Pickup due", p.due]);
+          if (p.due) rows.push([p.duePast === "1" ? "Pickup was due" : "Pickup due", p.due]);
           if (p.equipment) rows.push(["Equipment", p.equipment]);
           setHover({ anchor: new DOMRect(r.left + e.point.x - 8, r.top + e.point.y - 8, 16, 16), tip: { title: `Load ${p.number ?? ""} · needs a driver`, rows, note: "Click to open the load." } });
         });
@@ -639,7 +651,7 @@ export function Canvas({
   }, [focus, hold]);
   return (
     <>
-      <div ref={box} className="rd-canvas" role="img" aria-label={`Map of ${points.length} units`} />
+      <div ref={box} className="rd-canvas" role="img" aria-label={`Map of ${points.length} units. Switch to the List tab for keyboard navigation.`} />
       {hover ? <TipPopup anchor={hover.anchor} tip={hover.tip} /> : null}
       {liveTiles && !bare ? (
         <p className="rd-attrib">
@@ -690,11 +702,11 @@ export function LoadMap({ t, fallback }: { t: LoadTracking; fallback: React.Reac
   if (t.status !== "tracking") return null;
   if (canDraw === false) return <>{fallback}</>;
   const p = t.position;
-  const icon = p.state === "moving_load" ? "t-load" : p.state === "moving" ? "t-moving" : p.state === "idling" ? "t-idle" : p.state === "parked" ? "t-parked" : "t-none";
+  const icon = p.state === "moving_load" ? "t-load" : p.state === "moving" ? "t-moving" : p.state === "idling" ? "t-idle" : p.state === "parked" ? "t-parked" : p.state === "old" ? "t-old" : "t-none";
   const truck: RadarPoint = { id: "load-truck", k: "t", lat: p.lat, lng: p.lng, icon, h: p.headingDeg ?? 0, sev: p.state === "idling" ? 1 : 0, t: 1, r: 0, name: t.truckName };
   const route: RadarRoute = {
     mode: "route", status: "tracking", loadId: "drawer", loadNumber: null, truckId: null, stops: t.stops, trail: t.trail, driven: t.driven, road: t.road?.coords ?? null,
-    roadState: t.roadState, headline: t.headline, late: t.late, driver: null, hos: null, eta: null, nextStop: null, trailer: null
+    roadState: t.roadState, etaBasis: t.etaBasis, headline: t.headline, late: t.late, driver: null, hos: null, eta: null, nextStop: null, trailer: null
   };
   const extent = [...t.stops, ...(t.road?.coords ?? []).map((c) => ({ lat: c[1], lng: c[0] }))];
   const key = `${t.stops.map((s) => `${s.lat},${s.lng}`).join("|")}`;
@@ -707,8 +719,8 @@ export function LoadMap({ t, fallback }: { t: LoadTracking; fallback: React.Reac
   );
 }
 
-type KeyKind = "load" | "moving" | "idle" | "parked" | "none" | "hooked" | "dropped" | "dwell" | "loaded" | "cluster" | "open" | "tolls" | "weather";
-const KEY_SQUARE: Partial<Record<KeyKind, number>> = { hooked: 1.5, dropped: 2.5, dwell: 2.5, loaded: 2.5 };
+type KeyKind = "load" | "moving" | "idle" | "parked" | "old" | "none" | "hooked" | "dropped" | "dwell" | "loaded" | "cluster" | "open" | "tolls" | "weather";
+const KEY_SQUARE: Partial<Record<KeyKind, number>> = { old: 1.5, hooked: 1.5, dropped: 2.5, dwell: 2.5, loaded: 2.5 };
 /** One mark of the key, the shape the map draws for it (addImages, clusterImage), in the same colour tokens. */
 function KeyMark({ kind }: { kind: KeyKind }) {
   const stroke = KEY_SQUARE[kind];
@@ -747,6 +759,7 @@ const KEY_ALWAYS: ReadonlyArray<{ kind: KeyKind; words: string }> = [
   { kind: "moving", words: "Moving, no load" },
   { kind: "idle", words: "Engine on, standing" },
   { kind: "parked", words: "Parked" },
+  { kind: "old", words: "Old position (no fix for 90 min)" },
   { kind: "none", words: "No signal" },
   { kind: "hooked", words: "Trailer, hooked (thin edge)" },
   { kind: "dropped", words: "Trailer, dropped (heavy edge)" },
@@ -776,7 +789,7 @@ function RadarKey({ loads, tolls, weather }: { loads: boolean; tolls: boolean; w
 }
 
 /** How old the picture is, beside the button that reads it again, and why that button cannot be pressed when it cannot. */
-function RadarAge({ asOf, now, reason, children }: { asOf: string | null; now: number; reason?: string | null; children?: React.ReactNode }) {
+function RadarAge({ asOf, now, reason, oldCount = 0, totalTractors = 0, outsideRegions = 0, mapboxWarning = null, children }: { asOf: string | null; now: number; reason?: string | null; oldCount?: number; totalTractors?: number; outsideRegions?: number; mapboxWarning?: string | null; children?: React.ReactNode }) {
   const age = fixAge(asOf, now);
   return (
     <>
@@ -784,6 +797,9 @@ function RadarAge({ asOf, now, reason, children }: { asOf: string | null; now: n
         {age?.old ? <StaleFix minutes={age.minutes}>Units may have moved.</StaleFix> : <p className="rd-sub">As of {agoText(asOf, now)}</p>}
         {children ? <div className="rd-actions">{children}</div> : null}
       </div>
+      {oldCount > 0 && totalTractors > 0 ? <p className="rd-sub">{oldCount} of {totalTractors} {totalTractors === 1 ? "tractor" : "tractors"} older than 90 min</p> : null}
+      {outsideRegions > 0 ? <p className="rd-sub">{outsideRegions} {outsideRegions === 1 ? "unit is" : "units are"} outside the map regions (Canada north, Mexico or abroad)</p> : null}
+      {mapboxWarning ? <p className="rd-sub tone-warn" role="status">{mapboxWarning}</p> : null}
       {reason ? <p className="rd-sub">{reason}</p> : null}
     </>
   );
@@ -793,7 +809,8 @@ const STATE_WORD: Record<string, { tone: string; word: string }> = {
   moving_load: { tone: "label", word: "Moving under load" },
   moving: { tone: "ink", word: "Moving, no load" },
   idling: { tone: "warn", word: "Idling" },
-  parked: { tone: "dim", word: "Parked" }
+  parked: { tone: "dim", word: "Parked" },
+  old: { tone: "dim", word: "Old position" }
 };
 
 /** The schedule chip from the ETA's own words ("... · ON SCHEDULE" / "RUNNING LATE"), and the ETA without them. */
@@ -846,6 +863,7 @@ function RouteNote({ r }: { r: RadarRoute | null }) {
         {r.road ? "On the map: the gold line is the road route; the white line is the road the truck drove on this load, and each dot is a position it sent. " : r.trail.length > 0 ? "On the map: each dot is a position the truck sent. " : null}
         {r.roadState === "none" ? NO_ROAD_NOTE : r.roadState === "off" ? `${OFF_ROAD_NOTE} ` : null}
         {r.road ? ROAD_ROUTE_NOTE : null}
+        {r.etaBasis ? ` ${r.etaBasis}` : null}
       </p>
     );
   }
@@ -903,7 +921,7 @@ function TrailerCard({ u, now, route }: { u: RadarTrailer; now: number; route: R
       <div className="rd-card-head">
         <b>{`${u.number}${u.code ? ` [${u.code}]` : ""}`}</b>
         <span className="rd-st">
-          <i className="rd-dot" data-tone={u.dwell?.alert ? "warn" : u.hooked ? "dim" : "ink"} aria-hidden="true" /> {u.hooked ? `Hooked to ${u.hookedTo ?? "a tractor"}` : "Dropped"}
+          <i className="rd-dot" data-tone={u.dwell?.alert ? "warn" : u.hooked ? "dim" : "ink"} aria-hidden="true" /> {u.dwell?.alert ? "Dwell alert" : u.hooked ? `Hooked to ${u.hookedTo ?? "a tractor"}` : "Dropped"}
         </span>
       </div>
       {old && age ? <StaleFix minutes={age.minutes}>May have moved.</StaleFix> : null}
@@ -1053,24 +1071,26 @@ function useOverlay<T>(mode: "open_loads" | "weather", on: boolean, every: numbe
  * While the radar is open and on screen it asks the server, once a minute, for the road routes of moving loads that have none yet (a few at a time, held to its own allowance: server/tl/warm-routes.ts).
  * Nothing waits on it; the next refresh of the points reads what came.
  */
-function useWarmRoads() {
+function useWarmRoads(enabled: boolean) {
   React.useEffect(() => {
+    if (!enabled) return;
     const ask = () => {
       if (!document.hidden) void fetch("/fleet/map/data?mode=roads", { cache: "no-store" }).catch(() => undefined);
     };
     ask();
     const tick = setInterval(ask, 60_000);
     return () => clearInterval(tick);
-  }, []);
+  }, [enabled]);
 }
 
 type Tab = "telemetry" | "search" | "list";
 const TAB_LABEL: Record<Tab, string> = { telemetry: "Telemetry", search: "Search", list: "List" };
+type ViewDraft = { tab: Tab; clustered: boolean; tolls: boolean; pois: boolean; showLoads: boolean; showWeather: boolean };
 
 /** Where the search and filters live, kept in the address so a search can be shared and survives going back. */
 function writeUrl(p: Partial<RadarQueryParams>) {
   try {
-    const text = radarParamsText({ near: p.near, r: p.r, kind: p.kind, state: p.state, x: p.x, q: p.q });
+    const text = radarParamsText({ near: p.near, r: p.r, kind: p.kind, state: p.state, x: p.x, q: p.q, hooked: p.hooked, ids: p.ids, sort: p.sort, group: p.group });
     window.history.replaceState(null, "", text ? `/fleet/map?${text}` : "/fleet/map");
   } catch {
     /* the address stays as it was */
@@ -1081,26 +1101,34 @@ function writeUrl(p: Partial<RadarQueryParams>) {
  * The full radar: the map on the left and, beside it on a draggable bar, a panel with Telemetry (the counts and the key), Search (a ZIP, city or state and a radius) and List (every unit in view,
  * nearest first, optionally grouped by place). `actions` is the server-rendered Read ELD button.
  */
-export function RadarView({ initial, params, actions, eldReason }: { initial: RadarPoints; params: RadarQueryParams; actions?: React.ReactNode; eldReason?: string | null }) {
+export function RadarView({ initial, params, actions, eldReason, mayWarmRoads = true }: { initial: RadarPoints; params: RadarQueryParams; actions?: React.ReactNode; eldReason?: string | null; mayWarmRoads?: boolean }) {
   const [p, setP] = React.useState<RadarQueryParams>(params);
   // ?live=5 (a demo or a recording): the page asks every 5 seconds, so a moving unit is seen to move. Without it the rhythm is the usual 30 s and 60 s.
   const liveSecs = readLiveSeconds(useSearchParams()?.get("live"));
   const { data, now } = usePoints(initial, p, liveSecs ? liveSecs * 1000 : 30_000);
-  useWarmRoads();
-  const [sel, setSel] = React.useState<Sel>(null);
-  const [tab, setTab] = React.useState<Tab>(params.ids.length > 0 ? "list" : params.near ? "search" : "telemetry");
-  const [clustered, setClustered] = React.useState(true);
+  useWarmRoads(mayWarmRoads);
+  const [sel, setSel] = useDraft<Sel>("radar:selected", null);
+  const [view, setView] = useDraft<ViewDraft>("radar:view", { tab: params.ids.length > 0 ? "list" : params.near ? "search" : "telemetry", clustered: true, tolls: false, pois: false, showLoads: false, showWeather: false });
+  const { tab, clustered, tolls, pois, showLoads, showWeather } = view;
+  const setTab = (next: Tab) => setView((v) => ({ ...v, tab: next }));
+  const setClustered = (next: boolean) => setView((v) => ({ ...v, clustered: next }));
+  const setTolls = (next: boolean) => setView((v) => ({ ...v, tolls: next }));
+  const setPois = (next: boolean) => setView((v) => ({ ...v, pois: next }));
+  const setShowLoads = (next: boolean) => setView((v) => ({ ...v, showLoads: next }));
+  const setShowWeather = (next: boolean) => setView((v) => ({ ...v, showWeather: next }));
   const [stackIds, setStackIds] = React.useState<string[] | null>(params.ids.length > 0 ? params.ids : null);
+  React.useEffect(() => {
+    if (params.ids.length > 0) setView((v) => ({ ...v, tab: "list" }));
+    else if (params.near) setView((v) => ({ ...v, tab: "search" }));
+  }, [params.ids.length, params.near, setView]);
   const [focus, setFocus] = React.useState<Focus>(null);
   const card = useUnit(sel, liveSecs ? liveSecs * 1000 : null);
   const route = useRoute(sel, liveSecs ? liveSecs * 1000 : 60_000);
-  const [tolls, setTolls] = React.useState(false);
-  const [pois, setPois] = React.useState(false);
-  const [showLoads, setShowLoads] = React.useState(false);
-  const [showWeather, setShowWeather] = React.useState(false);
   const [live, setLive] = React.useState<boolean | null>(null);
   const openLoads = useOverlay<RadarOpenLoads>("open_loads", showLoads, 60_000);
   const weather = useOverlay<RadarWeather>("weather", showWeather, 300_000);
+  // Units inside a severe area the map is drawing: worked out here from what is already loaded, never another request.
+  const inWeather = React.useMemo(() => (showWeather && weather?.ok ? unitsInWeather(data.points, weather.features) : []), [showWeather, weather, data.points]);
   const overlays = React.useMemo<Overlays>(
     () => ({ tolls, pois, openLoads: showLoads ? (openLoads?.pins ?? []) : null, weather: showWeather && weather?.ok ? weather : null, route }),
     [tolls, pois, showLoads, openLoads, showWeather, weather, route]
@@ -1112,7 +1140,7 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [setSel]);
   const ex = data.exceptions;
   const c = data.counts;
   const search = data.search;
@@ -1174,12 +1202,13 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
               <>
                 <div className="rd-xchips" role="group" aria-label="Show only">
                   {EXCEPTION_FILTERS.map((f) => (
-                    <button key={f.key || "all"} type="button" className="rd-x-chip" aria-pressed={p.x === f.key} data-tone={(f.key === "late" || f.key === "idling") && (ex?.[f.key] ?? 0) > 0 ? "warn" : undefined} onClick={() => update({ x: f.key as ExceptionKey | "" })}>
+                    <button key={f.key || "all"} type="button" className="rd-x-chip" aria-pressed={p.x === f.key} data-tone={(f.key === "late" || f.key === "idling") && (ex?.[f.key] ?? 0) > 0 ? "warn" : undefined} title={f.key === "late" && (ex?.unchecked ?? 0) > 0 ? `${ex.unchecked} loaded not checked yet (no road route)` : undefined} onClick={() => update({ x: f.key as ExceptionKey | "" })}>
                       {f.label}
                       <span>{(ex?.[(f.key || "all") as ExceptionKey | "all"] ?? 0).toLocaleString("en-US")}</span>
                     </button>
                   ))}
                 </div>
+                {(ex?.unchecked ?? 0) > 0 ? <p className="rd-sub">{ex.unchecked} {ex.unchecked === 1 ? "loaded truck" : "loaded trucks"} not checked for late yet (no road route in memory).</p> : null}
                 <dl className="rd-hud">
                   <dt>Tractors</dt>
                   <dd>{c.tractors}</dd>
@@ -1199,6 +1228,12 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
                   ) : null}
                   <dt>Parked</dt>
                   <dd>{c.parked}</dd>
+                  {c.old > 0 ? (
+                    <>
+                      <dt>Old position</dt>
+                      <dd>{c.old}</dd>
+                    </>
+                  ) : null}
                   {c.noSignal > 0 ? (
                     <>
                       <dt>No signal</dt>
@@ -1206,9 +1241,12 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
                     </>
                   ) : null}
                   <dt>Dropped trailers</dt>
-                  <dd>{c.droppedTrailers}</dd>
+                  <dd>
+                    {c.droppedTrailers}
+                    {data.unplacedDropped > 0 ? ` (${data.unplacedDropped} no map point)` : ""}
+                  </dd>
                 </dl>
-                <RadarAge asOf={data.asOf} now={now} reason={eldReason}>{actions}</RadarAge>
+                <RadarAge asOf={data.asOf} now={now} reason={eldReason} oldCount={c.old} totalTractors={c.tractors} outsideRegions={data.outsideRegions} mapboxWarning={data.mapboxWarning}>{actions}</RadarAge>
                 <details className="rd-layers">
                   <summary>
                     Layers
@@ -1223,7 +1261,7 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
                     </label>
                     <label className="rd-check">
                       <input type="checkbox" checked={showLoads} onChange={(e) => setShowLoads(e.target.checked)} /> Show open loads
-                      {showLoads && openLoads ? <em>{`${openLoads.pins.length} need a driver${openLoads.unplaced > 0 ? `, ${openLoads.unplaced} with no map point` : ""}`}</em> : null}
+                      {showLoads && openLoads ? <em>{`${openLoads.pins.length} need a driver${openLoads.unplaced > 0 ? `, ${openLoads.unplaced} with no map point` : ""}${openLoads.capped ? ", first 500 shown" : ""}`}</em> : null}
                     </label>
                     <label className="rd-check">
                       <input type="checkbox" checked={tolls} disabled={live === false} onChange={(e) => setTolls(e.target.checked)} /> Show toll roads
@@ -1236,8 +1274,20 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
                     {live === false ? <p className="rd-sub">Toll roads and fuel stops need the street map, which did not load; the outline map is showing.</p> : null}
                     <label className="rd-check">
                       <input type="checkbox" checked={showWeather} onChange={(e) => setShowWeather(e.target.checked)} /> Show weather alerts
-                      {showWeather && weather ? <em>{weather.ok ? `${weather.features.length} severe${weather.skippedNoShape > 0 ? `, ${weather.skippedNoShape} by county only` : ""}` : "Weather alerts unavailable right now"}</em> : null}
+                      {showWeather && weather ? <em>{weather.ok ? weatherLine(weather) : "Weather alerts unavailable right now"}</em> : null}
                     </label>
+                    {inWeather.length > 0 ? (
+                      <p className="rd-sub">
+                        {`In severe weather (${inWeather.length}): `}
+                        {inWeather.slice(0, 6).map((u, i) => (
+                          <React.Fragment key={u.id}>
+                            {i > 0 ? ", " : null}
+                            <button type="button" className="rd-linkish" onClick={() => setSel({ kind: u.k === "t" ? "tractor" : "trailer", id: u.id })}>{u.name}</button>
+                          </React.Fragment>
+                        ))}
+                        {inWeather.length > 6 ? ` and ${inWeather.length - 6} more` : null}
+                      </p>
+                    ) : null}
                   </div>
                 </details>
                 <RadarKey loads={showLoads} tolls={tolls} weather={showWeather} />
@@ -1275,27 +1325,30 @@ export function RadarView({ initial, params, actions, eldReason }: { initial: Ra
 /** The map above the Trucks and Trailers tables, folded away until it is asked for (the table is the page; the Radar map is the map): the clustered map and a radius search over a drag bar, the table beneath it (`children`, server-rendered) narrowed by the same search. */
 export function FleetMapPanel({
   initial,
+  kind,
   params,
   fullHref,
   children
 }: {
   initial: RadarPoints;
+  kind?: "tractor" | "trailer";
   params: { near: string; r: number; rGiven: boolean };
   /** The page's address with the same search, for "Open the radar map". */
   fullHref: string;
   children: React.ReactNode;
 }) {
-  const { data } = usePoints(initial, { near: params.near, r: params.r });
+  const { data } = usePoints(initial, { kind, near: params.near, r: params.r });
   const [sel, setSel] = React.useState<Sel>(null);
   const [stackIds, setStackIds] = React.useState<string[] | null>(null);
   const search = data.search;
   const ring: Ring = search?.ok ? { lat: search.lat, lng: search.lng, radius: search.radius } : null;
   const picked = sel ? data.points.find((u) => u.id === sel.id) : null;
-  const href = (kind: "tractor" | "trailer", id: string) => (kind === "tractor" ? `/fleet/${id}` : `/trailers/${id}`);
+  const href = (pickedKind: "tractor" | "trailer", id: string) => (pickedKind === "tractor" ? `/fleet/${id}` : `/trailers/${id}`);
   const full = stackIds ? `/fleet/map?${radarParamsText({ ids: stackIds })}` : fullHref;
+  const draftKey = kind === "tractor" ? "radar:search-trucks" : kind === "trailer" ? "radar:search-trailers" : undefined;
   return (
     <section className="fm" aria-label="Fleet radar">
-      <SearchBar info={search} params={params} />
+      <SearchBar info={search} params={params} draftKey={draftKey} />
       <SplitPane
         id="fleet-list-map"
         orientation="vertical"
@@ -1330,7 +1383,7 @@ export function FleetMapPanel({
 }
 
 /** The radius search over the Trucks and Trailers tables: it reloads the page with `?near=&r=`, so the table and the map are narrowed together. */
-function SearchBar({ info, params }: { info: SearchInfo | null; params: { near: string; r: number; rGiven: boolean } }) {
+function SearchBar({ info, params, draftKey }: { info: SearchInfo | null; params: { near: string; r: number; rGiven: boolean }; draftKey?: string }) {
   const router = useRouter();
   const go = (near: string, r: number | null) => {
     const u = new URL(window.location.href);
@@ -1341,5 +1394,5 @@ function SearchBar({ info, params }: { info: SearchInfo | null; params: { near: 
     else u.searchParams.delete("r");
     router.push(`${u.pathname}${u.search}`);
   };
-  return <RadiusSearch compact value={{ near: params.near, r: params.rGiven ? String(params.r) : "" }} info={info} onSearch={go} onClear={() => go("", null)} />;
+  return <RadiusSearch compact draftKey={draftKey} value={{ near: params.near, r: params.rGiven ? String(params.r) : "" }} info={info} onSearch={go} onClear={() => go("", null)} />;
 }

@@ -111,6 +111,8 @@ for m in \
   20270131000000_fuel_flag_canada \
   20270201000000_ifta_canada_import_zero \
   20270202000000_drivers_license_need \
-  20270203000000_equipment_model_year; do
+  20270203000000_equipment_model_year \
+  20270204000000_vehicle_ping_at_index \
+  20270205000000_workspace_planning_speed; do
   npx prisma migrate resolve --applied "$m" --schema=./prisma/schema.prisma
 done

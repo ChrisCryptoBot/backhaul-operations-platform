@@ -15,6 +15,7 @@ export type Near = { label: string; lat: number; lng: number; radius: number; so
 export async function unitsNear(kind: "trucks" | "trailers", text: string, radiusGiven: number | null, workspaceId = currentWorkspaceId(), terminal: Terminals = null): Promise<Near> {
   const found = await lookupPlace(text);
   if (!found) return { error: `Could not find "${text}". Try a ZIP code, or a city and state such as Dallas, TX.` };
+  if ("error" in found) return { error: found.error };
   const radius = radiusGiven ?? found.defaultRadius ?? 50;
   const b = boundsAround(found, radius);
   const range = { lastLat: { gte: b.minLat, lte: b.maxLat }, lastLng: { gte: b.minLng, lte: b.maxLng } };

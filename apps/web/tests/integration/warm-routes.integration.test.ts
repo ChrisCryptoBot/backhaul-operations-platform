@@ -65,7 +65,7 @@ describe.skipIf(!run)("the radar's background fetch of road routes", () => {
     expect(drive).toHaveBeenCalledTimes(1);
   });
 
-  test("only loads under way with a fresh position, not yet there, in this company, whichever terminal", async () => {
+  test("only loads under way with a fresh position, not yet there, in this company, whichever terminal (a pass is the company's: no caller's terminals narrow it)", async () => {
     await load("WR-OLD", { seen: 91 });
     await load("WR-ACC", { status: "accepted" });
     await load("WR-DONE", { status: "completed" });
@@ -73,6 +73,16 @@ describe.skipIf(!run)("the radar's background fetch of road routes", () => {
     await load("WR-OTHER", { workspaceId: `${W}2` });
     await load("WR-SOUTH", { terminal: "South" });
     expect(await warmRoadRoutes(W, NOW)).toEqual({ asked: 1, got: 1 });
+  });
+
+  test("'not checked for late' is a fresh truck short of its delivery with no road yet: never one already there, an old fix, or one whose road is in memory", async () => {
+    await load("WR-AWAY");
+    await load("WR-AT", { at: { lat: 33.001, lng: -97 } }); // inside the delivery's geofence
+    await load("WR-STALE", { seen: 91 });
+    const unchecked = async () => Object.fromEntries((await getRadarData(W, null, new Date(NOW))).tractors.map((t) => [t.name, t.lateUnknown]));
+    expect(await unchecked()).toEqual({ "WR WR-AWAY": true, "WR WR-AT": false, "WR WR-STALE": false });
+    await warmRoadRoutes(W, NOW);
+    expect(await unchecked()).toMatchObject({ "WR WR-AWAY": false });
   });
 
   test("a truck off its road is put on a new one from where it is", async () => {

@@ -17,6 +17,21 @@ export const REGION_KEYS: RegionKey[] = ["lower48", "alaska", "hawaii"];
 /** The longitude as the map places it: a place east of the 180th meridian in the Aleutians is moved west by 360, so it is still known to be Alaska's (it lies beyond the world's edge and is not drawn). */
 export const mapLng = (lat: number, lng: number): number => (lng > 0 && lat > 50 ? lng - 360 : lng);
 
+/** True when a GPS coordinate is finite, on the globe, and not the null-island placeholder (0, 0). */
+export function validCoord(lat: number | null | undefined, lng: number | null | undefined): boolean {
+  return lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+/** True when a valid point sits inside one of the three US radar region clamps (Lower 48, Alaska, Hawaii). */
+export function inAnyRegion(lat: number, lng: number): boolean {
+  if (!validCoord(lat, lng)) return false;
+  const x = mapLng(lat, lng);
+  return REGION_KEYS.some((k) => {
+    const [w, s, e, n] = REGIONS[k].clamp;
+    return x >= w && x <= e && lat >= s && lat <= n;
+  });
+}
+
 /** Which region a place is in. Anywhere that is neither Alaska nor Hawaii (Canada and Mexico included) is the lower 48's. */
 export function regionOf(lat: number, lng: number): RegionKey {
   const x = mapLng(lat, lng);
@@ -28,7 +43,7 @@ export function regionOf(lat: number, lng: number): RegionKey {
 /** How many of these units are in each region. */
 export function regionCounts(points: ReadonlyArray<{ lat: number; lng: number }>): Record<RegionKey, number> {
   const out: Record<RegionKey, number> = { lower48: 0, alaska: 0, hawaii: 0 };
-  for (const p of points) out[regionOf(p.lat, p.lng)]++;
+  for (const p of points) if (validCoord(p.lat, p.lng)) out[regionOf(p.lat, p.lng)]++;
   return out;
 }
 
@@ -40,11 +55,12 @@ export function firstRegion(points: ReadonlyArray<{ lat: number; lng: number }>)
   return best;
 }
 
-/** A box around some points (padded by `pad` degrees, at least `min` wide and tall), in map longitudes. */
+/** A box around some points (padded by `pad` degrees, at least `min` wide and tall), in map longitudes. Ignores invalid/(0,0) fixes. */
 export function boxAround(points: ReadonlyArray<{ lat: number; lng: number }>, pad = 1.5, min = 3): Box | null {
-  if (points.length === 0) return null;
-  const xs = points.map((p) => mapLng(p.lat, p.lng));
-  const ys = points.map((p) => p.lat);
+  const valid = points.filter((p) => validCoord(p.lat, p.lng));
+  if (valid.length === 0) return null;
+  const xs = valid.map((p) => mapLng(p.lat, p.lng));
+  const ys = valid.map((p) => p.lat);
   let w = Math.min(...xs) - pad;
   let e = Math.max(...xs) + pad;
   let s = Math.min(...ys) - pad;

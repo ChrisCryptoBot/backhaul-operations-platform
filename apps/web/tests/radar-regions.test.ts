@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { US_STATES } from "@/lib/basemap/us-states";
 import { findPlace } from "@/lib/gazetteer/place-index";
 import { STATES } from "@/lib/gazetteer/states";
-import { REGIONS, REGION_KEYS, boxAround, firstRegion, mapLng, regionCounts, regionOf, within } from "@/lib/radar-regions";
+import { REGIONS, REGION_KEYS, boxAround, firstRegion, inAnyRegion, mapLng, regionCounts, regionOf, validCoord, within } from "@/lib/radar-regions";
 
 const inside = (b: [number, number, number, number], lat: number, lng: number) => lng >= b[0] && lng <= b[2] && lat >= b[1] && lat <= b[3];
 
@@ -61,6 +61,16 @@ describe("the map's three regions", () => {
     expect(boxAround([])).toBeNull();
     const clamped = within([-200, 10, -100, 80], "alaska");
     expect(clamped).toEqual([-179.9, 47, -123, 75]); // -179.9, not -180: MapLibre refuses every sideways pan on a box that starts exactly on the antimeridian
+  });
+
+  it("rejects null-island (0, 0) and out-of-range coordinates from region math", () => {
+    expect(validCoord(0, 0)).toBe(false);
+    expect(validCoord(95, -97)).toBe(false);
+    expect(validCoord(32.8, -96.8)).toBe(true);
+    expect(boxAround([{ lat: 0, lng: 0 }])).toBeNull();
+    expect(boxAround([{ lat: 32.8, lng: -96.8 }, { lat: 0, lng: 0 }])![0]).toBeLessThan(-95);
+    expect(inAnyRegion(65, -135)).toBe(true); // Canada Yukon inside Alaska clamp
+    expect(inAnyRegion(10, -84)).toBe(false); // South of Lower 48 clamp
   });
 });
 

@@ -1,7 +1,9 @@
 import { BACKGROUND_DIRECTIONS, refusalText } from "@/lib/spend";
 import { parseRoute, parseSuggestions, type Drive, type Place } from "@/lib/geo";
 import type { UsageService } from "@/lib/spend";
-import { claimUsage } from "@/server/tl/usage";
+import { claimUsage, releaseUsage } from "@/server/tl/usage";
+import { currentWorkspaceId } from "@/server/tl/workspace";
+import { EVERY_WORKSPACE, noteMapboxBackgroundRefusal, noteMapboxDirectionsOk, noteMapboxFailure } from "./provider-health";
 
 /**
  * The desk's one door to Mapbox. Server only: the token is read from the environment here and never reaches the browser. Every call fails soft
@@ -28,15 +30,26 @@ export const mapboxConfigured = (): boolean => token() !== "";
 type Got = { data: unknown | null; refusal: string | null };
 
 async function getJson(url: string, service: UsageService, background = false): Promise<Got> {
+  const directions = service === "mapbox_directions";
   const claim = await claimUsage(service, background ? { limits: BACKGROUND_DIRECTIONS } : {});
   if (!claim.ok) {
+    // One desk's allowance used up is that desk's to hear about; the whole server's is everyone's. A ledger error is neither.
+    if (background && directions && claim.reason !== "switched_off" && claim.reason !== "error") noteMapboxBackgroundRefusal(claim.reason.startsWith("workspace_") ? currentWorkspaceId() : EVERY_WORKSPACE);
     // A background fetch that is refused is nobody's lookup: it never becomes the reason a person is shown.
     return { data: null, refusal: background ? null : claim.reason === "switched_off" ? "Live lookups are switched off on this desk. Type the miles." : refusalText(claim.reason) };
   }
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
-    return { data: res.ok ? await res.json() : null, refusal: null };
+    if (!res.ok) {
+      await releaseUsage(claim);
+      noteMapboxFailure(service, res.status);
+      return { data: null, refusal: null };
+    }
+    if (directions) noteMapboxDirectionsOk();
+    return { data: await res.json(), refusal: null };
   } catch {
+    await releaseUsage(claim);
+    noteMapboxFailure(service, 0);
     return { data: null, refusal: null };
   }
 }

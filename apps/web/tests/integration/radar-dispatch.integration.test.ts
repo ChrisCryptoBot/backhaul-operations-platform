@@ -5,6 +5,7 @@ import { getRadarData } from "@/server/tl/radar";
 import { radarOpenLoads } from "@/server/tl/radar-open-loads";
 import { radarPoints } from "@/server/tl/radar-query";
 import { unitRoute } from "@/server/tl/radar-route";
+import { getTruckWhere } from "@/server/tl/whereabouts";
 import { inTerminal } from "@/server/tl/terminal-sql";
 
 /**
@@ -140,5 +141,39 @@ describe.skipIf(!run)("radar dispatch tools", () => {
     // North's view: the South truck's load is out; unplaced loads (no truck, no driver) are everyone's.
     const north = await radarOpenLoads(W, "North", NOW);
     expect(north.pins.map((p) => p.number).sort()).toEqual(["RDX-OPEN-1", "RDX-OPEN-2"]);
+    // Non-figure roles (viewer, driver_manager) never receive customer rate or RPM.
+    const redacted = await radarOpenLoads(W, null, NOW, { seesFigures: false });
+    expect(redacted.pins.find((p) => p.number === "RDX-OPEN-1")).toMatchObject({ rate: null, rpm: null, equipment: "dry_van" });
+  });
+
+  test("seated-driver truck answers getTruckWhere in its driver's terminal, and stale idle freezes at lastLocatedAt", async () => {
+    const seatedWhere = await getTruckWhere([ids.seated], W, "North", NOW, "North");
+    expect(seatedWhere.get(ids.seated)).toMatchObject({ id: ids.seated, name: "RDX Seated" });
+    const fourDaysAgo = new Date(NOW.getTime() - 4 * 24 * H);
+    const staleMoving = await prisma.vehicle.create({
+      data: { workspaceId: W, name: "RDX StaleMoving", terminal: "North", lastLat: 32.85, lastLng: -96.85, lastLocatedAt: fourDaysAgo, engineState: "moving", lastSpeedMph: 65, lastHeadingDeg: 90 }
+    });
+    const staleIdle = await prisma.vehicle.create({
+      data: {
+        workspaceId: W,
+        name: "RDX StaleIdle",
+        terminal: "North",
+        lastLat: 32.8,
+        lastLng: -96.8,
+        lastLocatedAt: fourDaysAgo,
+        engineState: "idle",
+        lastSpeedMph: 0,
+        idleSince: new Date(fourDaysAgo.getTime() - 2 * H)
+      }
+    });
+    const data = await getRadarData(W, "North", NOW);
+    expect(data.tractors.find((t) => t.id === staleMoving.id)).toMatchObject({ state: "old", headingDeg: null });
+    const stale = data.tractors.find((t) => t.id === staleIdle.id)!;
+    expect(stale.state).toBe("old");
+    expect(stale.headingDeg).toBeNull();
+    expect(stale.idle?.minutes).toBeCloseTo(120, 1);
+    const pts = await radarPoints(data, q({ x: "idling" }));
+    expect(pts.points.map((p) => p.name)).not.toContain("RDX StaleIdle");
+    expect(pts.counts.old).toBe(2);
   });
 });

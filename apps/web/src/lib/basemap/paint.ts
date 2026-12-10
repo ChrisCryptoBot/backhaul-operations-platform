@@ -14,13 +14,17 @@ const byZoom = (...stops: Array<[number, number]>): unknown => ["interpolate", [
  */
 export function basemapPaint(layer: LayerSpecification, t: BasemapTones): LayerSpecification {
   const id = layer.id;
-  const paint = (p: Record<string, unknown>) => ({ ...layer, paint: { ...((layer as { paint?: Record<string, unknown> }).paint ?? {}), ...p } }) as LayerSpecification;
+  const paint = (p: Record<string, unknown>, dropPattern = false) => {
+    const base = { ...((layer as { paint?: Record<string, unknown> }).paint ?? {}) };
+    if (dropPattern) delete base["fill-pattern"];
+    return { ...layer, paint: { ...base, ...p } } as LayerSpecification;
+  };
   if (layer.type === "background") return paint({ "background-color": t.bg });
   if (layer.type === "fill") {
-    if (id === "water") return paint({ "fill-color": t.water, "fill-opacity": 1 });
-    if (id === "building") return paint({ "fill-color": t.mapLand, "fill-outline-color": t.line, "fill-opacity": byZoom([12.5, 0], [13, 0.55], [15, 0.85]) });
-    if (id === "road_area_pier") return paint({ "fill-color": t.bg });
-    if (/^(landcover|landuse|park|aeroway)/.test(id)) return paint({ "fill-color": t.mapLand });
+    if (id === "water") return paint({ "fill-color": t.water, "fill-opacity": 1 }, true);
+    if (id === "building") return paint({ "fill-color": t.mapLand, "fill-outline-color": t.line, "fill-opacity": byZoom([12.5, 0], [13, 0.55], [15, 0.85]) }, true);
+    if (id === "road_area_pier") return paint({ "fill-color": t.bg }, true);
+    if (/^(landcover|landuse|park|aeroway)/.test(id)) return paint({ "fill-color": t.mapLand }, true);
     return layer;
   }
   if (layer.type === "line") {

@@ -17,6 +17,7 @@ type StoredColumns = {
   laneDays: number | null;
   dwellFreeHours: number | null;
   dwellPerDayRate: Prisma.Decimal | null;
+  planningSpeedMph: number | null;
 };
 
 /** The workspace's stored columns as the thresholds' own keys (the alert columns are named for the screen they belong to). */
@@ -32,7 +33,8 @@ function toRow(ws: StoredColumns): ThresholdRow {
     laneMinLoads: ws.laneMinLoads,
     laneDays: ws.laneDays,
     dwellFreeHours: ws.dwellFreeHours,
-    dwellPerDayRate: numOrNull(ws.dwellPerDayRate)
+    dwellPerDayRate: numOrNull(ws.dwellPerDayRate),
+    planningSpeedMph: ws.planningSpeedMph
   };
 }
 
@@ -79,7 +81,8 @@ export async function saveThresholds(input: Record<string, unknown>, now = new D
         laneMinLoads: check.stored.laneMinLoads,
         laneDays: check.stored.laneDays,
         dwellFreeHours: check.stored.dwellFreeHours,
-        dwellPerDayRate: check.stored.dwellPerDayRate
+        dwellPerDayRate: check.stored.dwellPerDayRate,
+        planningSpeedMph: check.stored.planningSpeedMph
       }
     });
     const shown = (t: Thresholds, only: Array<keyof Thresholds>) => Object.fromEntries(only.map((k) => [fieldLabel(k), t[k]]));

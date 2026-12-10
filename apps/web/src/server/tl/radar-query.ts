@@ -1,12 +1,15 @@
 import { nearestPlace } from "@/lib/gazetteer/place-index";
 import { pageCount } from "@/lib/paging";
 import { dwellRowText, idleShort } from "@/lib/radar";
+import { inAnyRegion, mapLng } from "@/lib/radar-regions";
 import { fixAge } from "@/lib/whereabouts";
 import { STATE_WORD, type ExceptionCounts, type ExceptionKey, type ListGroup, type ListRow, type RadarPoint, type RadarQueryParams, type SearchInfo, type StateKey } from "@/lib/radar-points";
 import { siteKey, within } from "@/lib/radius";
 import type { FleetCounts } from "@/lib/telematics";
 import { lookupPlace } from "@/server/geo/place-lookup";
+import { readMapboxHealth } from "@/server/geo/provider-health";
 import type { RadarData, RadarTractor, RadarTrailer } from "./radar";
+import { workspaceTimezone } from "./zone";
 
 /**
  * The radar asked a question: which units, filtered by kind, state, words, a radius around a typed place, the part of the map in view, or a handful of ids. Answers three ways from the same data:
@@ -34,11 +37,13 @@ type Unit = {
   who: string | null;
   loadId: string | null;
   loadNumber: string | null;
-  leak: string | null;
-  leakFull: string | null;
+  rawIdle: RadarTractor["idle"] | null;
+  rawDwell: RadarTrailer["dwell"] | null;
   glyphOnly: boolean;
   /** A loaded tractor running late, or a trailer past its free time (a dwell alert). */
   alert: boolean;
+  /** Loaded tractor with a fresh fix and open window that could not be checked yet (no road route in RAM). */
+  lateUnknown: boolean;
   /** Hours a dropped trailer has stood, when known. */
   dropHours: number | null;
   locatedAt: string | null;
@@ -50,15 +55,29 @@ function inException(u: Unit, x: ExceptionKey): boolean {
   if (u.glyphOnly) return false;
   if (x === "late") return u.alert;
   if (x === "idling") return u.state === "idling";
-  if (x === "no_load") return u.kind === "tractor" && u.loadId == null;
+  if (x === "no_load") return u.kind === "tractor" && u.state !== "old" && u.loadId == null;
   return u.kind === "trailer" && (u.state === "dropped" || u.state === "dwell") && u.dropHours != null && u.dropHours >= DROPPED_LONG_HOURS;
 }
 function exceptionCounts(units: Unit[]): ExceptionCounts {
-  const n = (x: ExceptionKey) => units.filter((u) => inException(u, x)).length;
-  return { all: units.filter((u) => !u.glyphOnly).length, late: n("late"), idling: n("idling"), no_load: n("no_load"), dropped_48: n("dropped_48") };
+  let all = 0;
+  let late = 0;
+  let idling = 0;
+  let no_load = 0;
+  let dropped_48 = 0;
+  let unchecked = 0;
+  for (const u of units) {
+    if (u.glyphOnly) continue;
+    all += 1;
+    if (u.alert) late += 1;
+    if (u.state === "idling") idling += 1;
+    if (u.kind === "tractor" && u.state !== "old" && u.loadId == null) no_load += 1;
+    if (u.kind === "trailer" && (u.state === "dropped" || u.state === "dwell") && u.dropHours != null && u.dropHours >= DROPPED_LONG_HOURS) dropped_48 += 1;
+    if (u.lateUnknown) unchecked += 1;
+  }
+  return { all, late, idling, no_load, dropped_48, unchecked };
 }
 
-const tractorIcon = (u: RadarTractor) => (u.state === "moving_load" ? "t-load" : u.state === "moving" ? "t-moving" : u.state === "idling" ? "t-idle" : u.state === "parked" ? "t-parked" : "t-none");
+const tractorIcon = (u: RadarTractor) => (u.state === "moving_load" ? "t-load" : u.state === "moving" ? "t-moving" : u.state === "idling" ? "t-idle" : u.state === "parked" ? "t-parked" : u.state === "old" ? "t-old" : "t-none");
 const trailerIcon = (u: RadarTrailer) => `tr-${u.dwell?.alert ? "a" : u.hooked ? "h" : "d"}-${u.loaded ? "l" : "e"}`;
 
 /** Every unit as one list: tractors, dropped trailers, and (for the map, when asked) the trailers riding behind tractors as glyphs at their tractor. */
@@ -78,19 +97,20 @@ function unitsOf(data: RadarData, withHooked: boolean): Unit[] {
       lng: u.lng,
       heading: state === "moving_load" || state === "moving" ? (u.headingDeg ?? 0) : 0,
       icon: tractorIcon(u),
-      sev: state === "idling" ? 1 : 0,
+      sev: u.late ? 2 : state === "idling" ? 1 : 0,
       who: u.driver,
       loadId: u.loadId,
       loadNumber: u.loadNumber,
-      leak: u.idle ? idleShort(u.idle) : null,
-      leakFull: u.idle?.sentence ?? null,
+      rawIdle: u.idle,
+      rawDwell: null,
       glyphOnly: false,
       alert: u.late,
+      lateUnknown: u.lateUnknown,
       dropHours: null,
       locatedAt: u.locatedAt
     });
     if (withHooked && u.trailer) {
-      out.push({ kind: "tractor", counts: "r", id: u.id, name: u.trailer.number, code: u.trailer.code, lengthFt: null, state: "hooked", lat: u.lat, lng: u.lng, heading: 0, icon: `tr-h-${u.trailer.loaded ? "l" : "e"}`, sev: 0, who: u.driver, loadId: u.loadId, loadNumber: u.loadNumber, leak: null, leakFull: null, glyphOnly: true, alert: false, dropHours: null, locatedAt: u.locatedAt });
+      out.push({ kind: "tractor", counts: "r", id: u.id, name: u.trailer.number, code: u.trailer.code, lengthFt: null, state: "hooked", lat: u.lat, lng: u.lng, heading: 0, icon: `tr-h-${u.trailer.loaded ? "l" : "e"}`, sev: 0, who: u.driver, loadId: u.loadId, loadNumber: u.loadNumber, rawIdle: null, rawDwell: null, glyphOnly: true, alert: false, lateUnknown: false, dropHours: null, locatedAt: u.locatedAt });
     }
   }
   for (const u of data.trailers) {
@@ -110,10 +130,11 @@ function unitsOf(data: RadarData, withHooked: boolean): Unit[] {
       who: u.hookedTo,
       loadId: null,
       loadNumber: null,
-      leak: u.dwell ? dwellRowText(u.dwell) : null,
-      leakFull: u.dwell?.sentence ?? null,
+      rawIdle: null,
+      rawDwell: u.dwell,
       glyphOnly: false,
       alert: u.dwell?.alert ?? false,
+      lateUnknown: false,
       dropHours: u.hooked ? null : (u.dwell?.hours ?? null),
       locatedAt: u.locatedAt
     });
@@ -125,6 +146,7 @@ async function resolveSearch(p: RadarQueryParams): Promise<{ info: SearchInfo | 
   if (!p.near) return { info: null, centre: null, radius: p.r };
   const found = await lookupPlace(p.near);
   if (!found) return { info: { ok: false, text: p.near, error: `Could not find "${p.near}". Try a ZIP code, or a city and state such as Dallas, TX.` }, centre: null, radius: p.r };
+  if ("error" in found) return { info: { ok: false, text: p.near, error: found.error }, centre: null, radius: p.r };
   const radius = !p.rGiven && found.defaultRadius ? found.defaultRadius : p.r;
   return { info: { ok: true, text: p.near, label: found.label, lat: found.lat, lng: found.lng, radius, trucks: 0, trailers: 0, source: found.source }, centre: { lat: found.lat, lng: found.lng }, radius };
 }
@@ -143,9 +165,9 @@ function narrow(units: Unit[], p: RadarQueryParams) {
 }
 const byException = (units: Unit[], x: ExceptionKey | "") => (x ? units.filter((u) => inException(u, x)) : units);
 
-const stateOrder: StateKey[] = ["dwell", "idling", "moving_load", "moving", "dropped", "hooked", "parked", "no_signal"];
+const stateOrder: StateKey[] = ["dwell", "idling", "moving_load", "moving", "dropped", "hooked", "parked", "old", "no_signal"];
 
-export type RadarPoints = { mode: "points"; points: RadarPoint[]; total: number; counts: FleetCounts; exceptions: ExceptionCounts; asOf: string | null; connected: boolean; search: SearchInfo | null };
+export type RadarPoints = { mode: "points"; points: RadarPoint[]; total: number; counts: FleetCounts; exceptions: ExceptionCounts; asOf: string | null; unplacedDropped: number; outsideRegions: number; mapboxWarning: string | null; connected: boolean; search: SearchInfo | null };
 export type RadarList = { mode: "list"; rows: ListRow[]; groups: ListGroup[] | null; total: number; page: number; pages: number; pageSize: number; search: SearchInfo | null };
 export type RadarUnitCard = { mode: "unit"; tractor: RadarTractor | null; trailer: RadarTrailer | null };
 
@@ -161,7 +183,7 @@ export async function radarPoints(data: RadarData, p: RadarQueryParams): Promise
     info.trailers = units.filter((u) => u.kind === "trailer").length;
   }
   const points: RadarPoint[] = units.map((u) => ({ id: u.id, k: u.kind === "tractor" ? "t" : "r", lat: u.lat, lng: u.lng, icon: u.icon, h: u.heading, sev: u.sev, t: u.counts === "t" ? 1 : 0, r: u.counts === "r" ? 1 : 0, name: u.name }));
-  return { mode: "points", points, total: points.length, counts: data.counts, exceptions, asOf: data.asOf, connected: data.connected, search: info };
+  return { mode: "points", points, total: points.length, counts: data.counts, exceptions, asOf: data.asOf, unplacedDropped: data.unplacedDropped, outsideRegions: data.outsideRegions, mapboxWarning: readMapboxHealth(data.workspaceId, await workspaceTimezone(data.workspaceId)), connected: data.connected, search: info };
 }
 
 /** A page of the list, nearest first when there is a search. `group` gathers units that sit at the same place. */
@@ -171,7 +193,10 @@ export async function radarList(data: RadarData, p: RadarQueryParams): Promise<R
   let units = byException(narrow(unitsOf(data, false), p), p.x).filter((u) => (idSet ? idSet.has(u.id) : true));
   if (p.bbox) {
     const [w, s, e, n] = p.bbox;
-    units = units.filter((u) => u.lng >= w && u.lng <= e && u.lat >= s && u.lat <= n);
+    units = units.filter((u) => {
+      const x = mapLng(u.lat, u.lng);
+      return x >= w && x <= e && u.lat >= s && u.lat <= n;
+    });
   }
   const miles = new Map<string, number>();
   if (centre) {
@@ -202,13 +227,13 @@ export async function radarList(data: RadarData, p: RadarQueryParams): Promise<R
     lengthFt: u.lengthFt,
     state: u.state,
     oldFix: oldFixOf(u),
-    near: nearestPlace(u.lat, u.lng)?.label ?? null,
+    near: inAnyRegion(u.lat, u.lng) ? (nearestPlace(u.lat, u.lng)?.label ?? null) : null,
     miles: miles.get(`${u.kind}:${u.id}`) ?? null,
     who: u.who,
     loadId: u.loadId,
     loadNumber: u.loadNumber,
-    leak: u.leak,
-    leakFull: u.leakFull,
+    leak: u.rawIdle ? idleShort(u.rawIdle) : u.rawDwell ? dwellRowText(u.rawDwell) : null,
+    leakFull: u.rawIdle?.sentence ?? u.rawDwell?.sentence ?? null,
     site: siteKey(u),
     lat: u.lat,
     lng: u.lng,
