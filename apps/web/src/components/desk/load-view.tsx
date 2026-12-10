@@ -478,7 +478,16 @@ export async function LoadView({ id }: { id: string }) {
         {a ? (
           <dl className="tl-kv u-mb12">
             <dt>Driver</dt>
-            <dd>{a.driver.name}</dd>
+            <dd>
+              {a.driver.name}
+              {/* Messages review m8: the conversation with this driver, with this load picked as what the message is about. */}
+              {may("message") ? (
+                <>
+                  {" · "}
+                  <Link href={`/messages?driver=${a.driverId}&load=${load.id}`}>Message driver</Link>
+                </>
+              ) : null}
+            </dd>
             {a.driver.phone ? (
               <>
                 <dt>Phone</dt>

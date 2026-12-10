@@ -11,6 +11,7 @@ import { syncStatementQuestions } from "@/server/bridge/statement-questions";
 import { supabaseTransport } from "@/server/bridge/transport";
 import { fleetsWithLinksToPull, pullDriverLinks } from "@/server/bridge/links";
 import { purgeDeliveredOutbox } from "@/server/bridge/outbox-purge";
+import { markCronRun } from "@/server/bridge/health";
 
 /**
  * The driver link's heartbeat: deliver what is waiting for the drivers' phones and read what the phones have written. Called on a schedule (every minute) by whatever runs the desk's cron, with the
@@ -61,15 +62,18 @@ async function run(given: string) {
   const fleets = await prisma.workspace.findMany({ where: { bridgeOrgId: { not: null } }, select: { id: true } });
   const out = { fleets: fleets.length, delivered: 0, failed: 0, retrying: 0, read: 0, applied: 0, flagged: 0, stopEvents: 0, messages: 0, purged: 0, outboxCleared: 0, clocks: 0, documents: 0, pay: 0, receipts: 0, questions: 0, ...links };
   // One step failing (the link down for one call, a bad row) never stops the fleet's other steps, nor the other fleets (DQ review m3): each counts as one retry, and runs again next minute.
+  let failedSteps = 0;
   const step = async (fn: () => Promise<void>) => {
     try {
       await fn();
     } catch {
       out.retrying += 1;
+      failedSteps += 1;
     }
   };
   for (const f of fleets) {
     const ws = { workspaceId: f.id };
+    failedSteps = 0;
     await step(async () => {
       const sent = await flushBridgeOutbox(transport, ws);
       out.delivered += sent.delivered;
@@ -125,6 +129,8 @@ async function run(given: string) {
     await step(async () => {
       out.outboxCleared += (await purgeDeliveredOutbox(ws)).removed;
     });
+    // Messages review 1.4: the schedule ran for this fleet. The Messages page and the Dispatch queue say when this stops (an open tab's own pull never stands in for it).
+    await markCronRun(f.id, new Date(), failedSteps).catch(() => undefined);
   }
   return NextResponse.json({ ok: true, ...out });
 }

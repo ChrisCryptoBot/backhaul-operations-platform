@@ -124,8 +124,10 @@ export async function getShellData(workspaceId = currentWorkspaceId(), stand?: P
   const billing = (await checkAccess("billing_details")).ok;
   // How many invoices are overdue is what customers owe: for someone with figures only, so the number never reaches a viewer's page (Chris, Invoices Q-1A).
   const overdue = (await checkAccess("figures")).ok ? owed.overdueCount : 0;
+  // The unread number is a job to do: only for someone who can read the messages off it (review Q1/Q2). A viewer reads the page but has no count they could never clear.
+  const unread = (await checkAccess("message")).ok ? unreadMessages : 0;
   return {
-    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alerts.counts.block, alertsWarn: alerts.counts.warn, unreadMessages, partnerIssues },
+    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alerts.counts.block, alertsWarn: alerts.counts.warn, unreadMessages: unread, partnerIssues },
     totals: { open, needsDriver, gross: totals.gross, avgRpm: totals.avgRpm, emptyShare: totals.emptyShare },
     terminals,
     scope: { label: scope.label, kind: scope.kind, names: scope.names, chosen: scope.chosen, limited: scope.limited, menu },

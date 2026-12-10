@@ -153,6 +153,50 @@ export function stripPng(d: Uint8Array): Uint8Array | null {
 }
 
 /**
+ * A WebP photo without its EXIF and XMP chunks (where a phone writes the place and the time it was taken; review m4), as JPEG and PNG already are. A WebP file is a RIFF header and
+ * chunks (four-letter name, little-endian length, data padded to an even length); the extended header (VP8X) has a flag for each, which is cleared so a viewer does not look for
+ * them. The picture, its colour profile and its animation are kept. Null when the chunks do not add up (a broken or disguised file).
+ */
+export function stripWebp(d: Uint8Array): Uint8Array | null {
+  if (d.length < 12) return null;
+  const tag = (at: number) => String.fromCharCode(d[at]!, d[at + 1]!, d[at + 2]!, d[at + 3]!);
+  const u32 = (at: number) => (d[at]! | (d[at + 1]! << 8) | (d[at + 2]! << 16) | (d[at + 3]! << 24)) >>> 0;
+  if (tag(0) !== "RIFF" || tag(8) !== "WEBP") return null;
+  const end = Math.min(d.length, 8 + u32(4));
+  const kept: Uint8Array[] = [];
+  let at = 12;
+  while (at < end) {
+    if (at + 8 > end) return null;
+    const name = tag(at);
+    const size = u32(at + 4);
+    const next = at + 8 + size + (size % 2);
+    if (at + 8 + size > end) return null;
+    if (name !== "EXIF" && name !== "XMP ") {
+      const chunk = d.slice(at, Math.min(next, end));
+      // VP8X flags (first data byte): 0x08 EXIF, 0x04 XMP.
+      if (name === "VP8X" && size >= 1) chunk[8] = chunk[8]! & ~0x0c;
+      kept.push(chunk);
+    }
+    at = next;
+  }
+  if (kept.length === 0) return null;
+  const body = kept.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(12 + body);
+  out.set(d.slice(0, 12), 0);
+  const riff = 4 + body;
+  out[4] = riff & 0xff;
+  out[5] = (riff >>> 8) & 0xff;
+  out[6] = (riff >>> 16) & 0xff;
+  out[7] = (riff >>> 24) & 0xff;
+  let o = 12;
+  for (const c of kept) {
+    out.set(c, o);
+    o += c.length;
+  }
+  return out;
+}
+
+/**
  * Judge a file. Size and emptiness first, then the type by name, then the bytes themselves: they must start the way that type starts, and a document must not carry
  * script (a PDF's /JavaScript, /JS, /Launch) or macros (an Office file's vbaProject). A photo comes back with its metadata removed.
  */
@@ -200,7 +244,8 @@ export function checkAttachment(name: string | null | undefined, mime: string | 
     }
     case "image/webp": {
       if (!(startsWith(data, [0x52, 0x49, 0x46, 0x46]) && startsWith(data, [0x57, 0x45, 0x42, 0x50], 8))) return fail("mismatch", shown); // RIFF....WEBP
-      return { ok: true, type, data, name: shown };
+      const clean = stripWebp(data);
+      return clean ? { ok: true, type, data: clean, name: shown } : fail("unreadable", shown);
     }
     default:
       return fail("type", shown);

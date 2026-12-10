@@ -1,4 +1,5 @@
 import { buildExport } from "@/server/tl/exports";
+import { exportThreadRecord } from "@/server/tl/message-record";
 import { guardRoute } from "@/server/tl/access";
 import { IFTA_LIMITED, iftaRefused } from "@/server/partners/ifta-access";
 
@@ -43,6 +44,15 @@ export async function GET(req: Request, { params }: { params: { kind: string } }
   if (params.kind === "payroll-import") {
     const noPay = await guardRoute("payout");
     if (noPay) return noPay;
+  }
+  // One driver's conversation (Messages review Phase 4): someone who answers drivers, never a viewer (Chris 2026-12-10); inside their terminals; every file is in the audit log.
+  if (params.kind === "messages") {
+    const noMessage = await guardRoute("message");
+    if (noMessage) return noMessage;
+    const q = new URL(req.url).searchParams;
+    const file = await exportThreadRecord({ driver: q.get("driver"), from: q.get("from"), to: q.get("to") });
+    if (!file) return new Response("That driver is not on this desk.", { status: 404, headers: { "cache-control": "no-store" } });
+    return new Response(file.csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${file.filename}"`, "cache-control": "no-store" } });
   }
   const out = await buildExport(params.kind, Object.fromEntries(new URL(req.url).searchParams.entries()));
   if (!out) return new Response("There is no export by that name.", { status: 404 });

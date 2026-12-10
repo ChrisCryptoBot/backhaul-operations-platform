@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
-import { CANNED, MAX_BODY, ON_PHONE_NOTE, SAVED_ONLY_NOTE, cleanBody, dayLabel, deliveryNote, groupByDay, snippet, stamp } from "../src/lib/messages";
+import { arrivedLate, CANNED, MAX_BODY, ON_PHONE_NOTE, PRESENT_MS, SAVED_ONLY_NOTE, cleanBody, dayLabel, deliveryNote, groupByDay, snippet, someoneHere, stamp, THREAD_WINDOW, THREAD_WINDOW_MAX, threadCursorOf, threadCursorText, windowOf } from "../src/lib/messages";
 
 const at = (iso: string) => new Date(iso);
 
@@ -79,5 +79,81 @@ describe("the desk claims only what the phone link said", () => {
   it("has ready-written lines, each inside the limit", () => {
     expect(CANNED.length).toBeGreaterThan(0);
     for (const c of CANNED) expect(c.length).toBeLessThanOrEqual(MAX_BODY);
+  });
+});
+
+describe("Messages review Phase 2 (Chris 2026-12-10)", () => {
+  const src = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+  it("2.1: the window is a whole number of 100s between 100 and 1,000; anything odd is 100", () => {
+    expect(windowOf(undefined)).toBe(THREAD_WINDOW);
+    expect(windowOf("200")).toBe(200);
+    expect(windowOf("250")).toBe(200);
+    expect(windowOf("99999")).toBe(THREAD_WINDOW_MAX);
+    expect(windowOf("-5")).toBe(100);
+    expect(windowOf("x")).toBe(100);
+  });
+  it("2.3/M8: someone is at the desk only with focus and a real input within two minutes", () => {
+    const now = 1_000_000_000;
+    expect(PRESENT_MS).toBe(2 * 60_000);
+    expect(someoneHere({ focused: true, lastInputAt: now - 30_000, now })).toBe(true);
+    expect(someoneHere({ focused: true, lastInputAt: now - PRESENT_MS - 1, now })).toBe(false);
+    expect(someoneHere({ focused: false, lastInputAt: now - 1000, now })).toBe(false);
+    // A tab nobody has touched since it opened.
+    expect(someoneHere({ focused: true, lastInputAt: 0, now })).toBe(false);
+  });
+  it("m12: a driver message that reached the desk more than 15 minutes after the phone's time shows both", () => {
+    const t = new Date("2026-12-10T09:12:00Z");
+    expect(arrivedLate(t, new Date("2026-12-10T09:27:00Z"))).toBe(false);
+    expect(arrivedLate(t, new Date("2026-12-10T11:40:00Z"))).toBe(true);
+    expect(arrivedLate(t, null)).toBe(false);
+  });
+  it("2.4: a list page's start reads back as written, and anything else is the first page", () => {
+    const r = { kind: "read" as const, at: new Date("2026-12-10T09:00:00.000Z"), id: "abc_1" };
+    expect(threadCursorOf(threadCursorText(r))).toEqual(r);
+    expect(threadCursorOf("u:200")).toEqual({ kind: "unread", offset: 200 });
+    expect(threadCursorOf("r:not-a-time|x")).toEqual({ kind: "unread", offset: 0 });
+    expect(threadCursorOf("u:1;drop")).toEqual({ kind: "unread", offset: 0 });
+    expect(threadCursorOf(null)).toEqual({ kind: "unread", offset: 0 });
+  });
+  it("2.3: the page marks only the ids it drew, only when someone is there, and opens no conversation by itself", () => {
+    const composer = src("src/components/desk/messages/composer.tsx");
+    expect(composer).toMatch(/someoneHere\(\{ focused: document\.hasFocus\(\)/);
+    expect(composer).toContain("markThreadReadAction(driverId, key.split(\",\"))");
+    const page = src("src/app/(desk)/messages/page.tsx");
+    expect(page).toContain("const wanted = searchParams?.driver ?? null;");
+    expect(page).toContain("<MarkRead driverId={convo.driver.id} ids={unreadIds} />");
+  });
+});
+
+describe("m10 (Chris 2026-12-10): ready-written lines take no room from the thread", () => {
+  it("sits behind one Quick lines button in the composer's row, never as a row of chips", () => {
+    const composer = fs.readFileSync(path.join(__dirname, "..", "src/components/desk/messages/composer.tsx"), "utf8");
+    expect(composer).toContain('<details ref={ref} className="ms-quick">');
+    expect(composer).toContain("<QuickLines onPick={put} />");
+    expect(composer).not.toContain("ms-chip");
+    expect(composer).not.toContain("ms-canned");
+  });
+});
+
+describe("Messages review Phase 5 (Chris 2026-12-10)", () => {
+  const src = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+  it("Q5: a load line says what happened in plain words, and marks an answer the desk recorded", async () => {
+    const { threadLine, isThreadLineKind } = await import("../src/lib/messages");
+    expect(threadLine("sent", "DM-40048", "Sam Ortiz")).toBe("DM-40048 was sent to Sam Ortiz.");
+    expect(threadLine("reoffered", "DM-40048", "Sam Ortiz")).toBe("DM-40048 was sent to Sam Ortiz again.");
+    expect(threadLine("accepted", "DM-40048", "Sam Ortiz", "phone")).toBe("Sam Ortiz accepted DM-40048.");
+    expect(threadLine("declined", null, null, "dispatcher")).toBe("The driver declined A load. (The desk recorded the answer.)");
+    expect(["sent", "reoffered", "accepted", "declined"].every(isThreadLineKind)).toBe(true);
+    expect(["assigned", "recalled", "dropped", "cancelled"].some(isThreadLineKind)).toBe(false);
+  });
+  it("m3: the button says Send for a driver with the app, Save for the desk's record", () => {
+    expect(src("src/components/desk/messages/composer.tsx")).toContain('{pending ? (bridged ? "Sending…" : "Saving…") : bridged ? "Send" : "Save message"}');
+    expect(src("src/app/(desk)/messages/page.tsx")).toContain("bridged={convo.bridged} pickLoad={searchParams?.load ?? null}");
+  });
+  it("m8: a load's drawer opens the driver's conversation with that load picked, for someone who can message", () => {
+    expect(src("src/components/desk/load-view.tsx")).toMatch(/may\("message"\) \? \(\s*<>\s*\{" · "\}\s*<Link href=\{`\/messages\?driver=\$\{a\.driverId\}&load=\$\{load\.id\}`\}>Message driver<\/Link>/);
+  });
+  it("m6: a double send that meets the unique key is a repeat, not an error", () => {
+    expect(src("src/server/tl/messages.ts")).toMatch(/if \(clientId && isUniqueClash\(e\)\) \{[\s\S]{0,200}return \{ ok: true, id: again\.id, repeat: true \};/);
   });
 });

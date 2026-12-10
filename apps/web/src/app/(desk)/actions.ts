@@ -22,7 +22,8 @@ import { isRecallCode } from "@/lib/recall-reasons";
 import { reasonsFrom, type Reasons } from "@/lib/assign-reasons";
 import { RelayError, acknowledgeDiscrepancy, flagDiscrepancy, receiveHandoff, receiveOptions, recordDrop } from "@/server/tl/relay";
 import type { DropInput, MilesSource } from "@/lib/relay";
-import { retryBridgeDelivery } from "@/server/bridge/retry";
+import { retryBridgeDelivery, retryMessageDelivery } from "@/server/bridge/retry";
+import { MESSAGE_RETRY_WORDS, type MessageRetry } from "@/lib/driver-messages";
 import { endDriverLinkFromDesk, endLinkOfInactiveDriver, issueDriverInvite, pullDriverLinks } from "@/server/bridge/links";
 import { setFleetLicenseNeed } from "@/server/tl/license-need";
 import { bridgeConfig } from "@/server/bridge/core";
@@ -119,7 +120,8 @@ import { setWhoFiles1099 } from "@/server/tl/form1099";
 import { decideNoPay, undecidePay, type DecideResult } from "@/server/tl/pay-decisions";
 import { setEscrowRate } from "@/server/tl/escrow-interest";
 import { allowPayWithoutTin } from "@/server/tl/tin-block";
-import { markThreadRead, sendMessage, type SendResult as SendMessageResult } from "@/server/tl/messages";
+import { markThreadRead } from "@/server/tl/messages";
+import { auditThreadPrint } from "@/server/tl/message-record";
 import { commitImport, locateHomeBases, previewImport, type ImportPreview, type ImportResult, type LocateResult } from "@/server/tl/import";
 import { commitHistoryImport, previewHistoryImport, removeHistoryImport, type HistoryImportMap, type HistoryImportPreview, type HistoryImportResult, type RemoveHistoryResult } from "@/server/tl/tracker-import";
 import { commitLoadImport, previewLoadImport, removeLoadImport, type LoadImportMap, type LoadImportPreview, type LoadImportResult, type RemoveImportResult } from "@/server/tl/load-import";
@@ -2500,14 +2502,6 @@ export async function disconnectPartnerAction(capability: string, provider: stri
 }
 
 
-/** Save a message to a driver (the desk's record only: nothing carries it to a phone yet). `clientId` makes a double send save once. */
-export async function sendMessageAction(input: { driverId: string; body: string; loadId?: string | null; clientId?: string | null }): Promise<SendMessageResult> {
-  await requireCan("dispatch", "bill");
-  const out = await sendMessage({ driverId: String(input.driverId), body: String(input.body ?? ""), loadId: input.loadId ? String(input.loadId) : null, clientId: input.clientId ? String(input.clientId) : null });
-  if (out.ok) revalidatePath("/messages");
-  return out;
-}
-
 /** The Dispatch queue's live loop: deliver what waits for the phones and apply the drivers' answers now (throttled per fleet), and say whether anything changed. Nothing when the link is off. */
 export async function pullAnswersNowAction(): Promise<LivePullResult> {
   await requireCan("dispatch");
@@ -2525,7 +2519,9 @@ export async function pullAnswersNowAction(): Promise<LivePullResult> {
 
 /** The Messages page's live loop: look on the phone link now (throttled per fleet) and say whether anything changed. Nothing to do when the link is not switched on. */
 export async function pullMessagesNowAction(): Promise<LivePullResult> {
-  await requireCan("dispatch", "bill");
+  await requireCan("read");
+  // A viewer reads the page (review Q2) and its live loop still redraws on its timer; only someone who answers drivers makes the desk look on the phone link.
+  if (!(await checkAccess("message")).ok) return { pulled: false, changed: false };
   const t = linkTransport();
   if (!t) return { pulled: false, changed: false };
   try {
@@ -2537,10 +2533,28 @@ export async function pullMessagesNowAction(): Promise<LivePullResult> {
   }
 }
 
-/** The dispatcher opened a conversation: the driver's messages in it count as read, and the sidebar number drops. */
-export async function markThreadReadAction(driverId: string): Promise<number> {
-  await requireCan("dispatch", "bill");
-  const n = await markThreadRead(String(driverId));
+/** Messages review M3: send a message that did not reach the driver's phone again, to the phone they have now. Inside the person's terminals only. */
+export async function retryMessageAction(messageId: string): Promise<{ result: MessageRetry; words: string }> {
+  await requireCan("message");
+  const result = await retryMessageDelivery(String(messageId));
+  if (result === "delivered" || result === "sending") revalidatePath("/messages");
+  return { result, words: MESSAGE_RETRY_WORDS[result] };
+}
+
+/** Messages review Phase 4: a printed or PDF copy of a conversation is in the audit log. Someone who answers drivers (a viewer never reaches the print page). */
+export async function auditThreadPrintAction(driverId: string, from: string, to: string): Promise<boolean> {
+  await requireCan("message");
+  return auditThreadPrint(String(driverId), String(from ?? ""), String(to ?? ""));
+}
+
+/**
+ * The dispatcher read the driver's messages that were on the screen while they were at the desk (review 2.3): only those ids, inside that driver's conversation and the person's terminals, and
+ * the sidebar number drops. One that arrived after the page drew stays unread.
+ */
+export async function markThreadReadAction(driverId: string, ids: string[]): Promise<number> {
+  await requireCan("message");
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 1000);
+  const n = await markThreadRead(String(driverId), undefined, undefined, list);
   if (n > 0) revalidatePath("/", "layout");
   return n;
 }

@@ -7,12 +7,13 @@ import { guardRoute } from "@/server/tl/access";
 /**
  * Save a message with its pictures and files. A route and not a server action, because a message can carry up to four files of 10 MB and a server action's body
  * is capped at 10 MB in all. Every file is judged before any is kept: one refused file refuses the whole message, so a half-sent message never exists.
- * Nothing is carried to a driver's phone (see Message.deliveredAt).
+ * A driver with the TrueLane app connected gets it on the phone through the link's outbox; for anyone else it is the desk's record.
  */
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  const denied = await guardRoute("dispatch", "bill");
+  // Everyone who answers drivers (review Q1): admin, dispatcher, driver manager, accounting; never a viewer.
+  const denied = await guardRoute("message");
   if (denied) return denied;
   let form: FormData;
   try {

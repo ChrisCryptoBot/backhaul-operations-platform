@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { currentActor } from "./identity";
 import { currentWorkspaceId } from "./workspace";
 import { isRecallCode, type RecallCode, type RecallDelivery } from "@/lib/recall-reasons";
+import { randomUUID } from "node:crypto";
+import { isThreadLineKind, threadLine } from "@/lib/messages";
 
 /**
  * Who held a load, when, and why it changed hands (docs/RELAY_DESIGN.md). Written inside the same transaction as the change and its audit event, so a row exists exactly when the move does.
@@ -44,9 +46,10 @@ export async function recordAssignmentEvent(
     at?: Date;
   }
 ) {
-  return tx.assignmentEvent.create({
+  const workspaceId = i.workspaceId ?? currentWorkspaceId();
+  const event = await tx.assignmentEvent.create({
     data: {
-      workspaceId: i.workspaceId ?? currentWorkspaceId(),
+      workspaceId,
       loadId: i.loadId,
       loadNumber: i.loadNumber ?? null,
       kind: i.kind,
@@ -61,6 +64,23 @@ export async function recordAssignmentEvent(
       createdAt: i.at
     }
   });
+  if (i.driverId && isThreadLineKind(i.kind)) await addLoadLine(tx, { workspaceId, driverId: i.driverId, loadId: i.loadId, eventId: event.id, at: event.createdAt, body: threadLine(i.kind, i.loadNumber, i.driverName, i.via) });
+  return event;
+}
+
+/**
+ * A grey line in the driver's conversation (review Q5, Chris 2026-12-10): the load beside the talk about it. In the same transaction as the change, so it exists exactly when the change does;
+ * one a change (its event id), so a retried transaction never writes two. Desk-only: direction "system" is never queued for the phone, never unread, never counted as the driver's.
+ * The thread is made with ON CONFLICT, not an upsert that could lose a race and abort the send it belongs to.
+ */
+async function addLoadLine(tx: Tx, i: { workspaceId: string; driverId: string; loadId: string; eventId: string; at: Date; body: string }) {
+  const [thread] = await tx.$queryRaw<Array<{ id: string }>>`
+    INSERT INTO threads (id, workspace_id, driver_id, last_message_at, created_at)
+    VALUES (${randomUUID()}, ${i.workspaceId}, ${i.driverId}, ${i.at}, ${i.at})
+    ON CONFLICT (driver_id) DO UPDATE SET last_message_at = GREATEST(threads.last_message_at, EXCLUDED.last_message_at)
+    RETURNING id`;
+  if (!thread) return;
+  await tx.message.create({ data: { threadId: thread.id, direction: "system", body: i.body, loadId: i.loadId, clientId: `load-event:${i.eventId}`, sentAt: i.at } });
 }
 
 export type HolderEvent = {

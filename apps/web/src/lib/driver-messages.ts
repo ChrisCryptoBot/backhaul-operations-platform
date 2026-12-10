@@ -1,3 +1,5 @@
+import { ageWords } from "./telematics";
+
 /**
  * Driver messages over the bridge (Wallet + Bridge plan, Phase 2 step 3). Pure: the shape of a `bridge.driver_messages` row, the rules both sides keep, and the desk's reading of a row.
  * The SQL that owns the table is the phone project's `supabase/migrations/20261121000300_bridge_driver_messages.sql`; tests read it to keep the two in step.
@@ -108,16 +110,40 @@ export function purgeDue(row: Pick<DriverMessageRow, "delivered_at" | "read_at">
 }
 
 /**
- * Where a message the dispatcher sent stands, in words: read on the phone, delivered to it, on its way, or kept on the desk only. "On its way" needs both a live link now and a
- * bridge item for this message (`onLink`): a message written before the driver connected never had one, so it stays "Saved on the desk" after the link, not "Sending" forever.
+ * Where a message the dispatcher sent stands, in words: read on the phone, delivered to it, on its way, not delivered, or kept on the desk only. `link` is the state of its newest
+ * bridge item: none (it was written before the driver connected, so it stays "Saved on the desk", not "Sending" forever), waiting (`pending`), given up (`failed`), or closed without
+ * reaching the phone (`done`: the driver unlinked or moved to another phone first). Messages review M3: only a waiting item on a live link is "Sending"; anything else that went to the
+ * link and did not arrive is "Not delivered", with a Retry.
  */
-export type DeskDelivery = "read" | "delivered" | "sending" | "saved";
-export function deskDelivery(m: { deliveredAt: Date | null; readAt: Date | null; onLink: boolean }, bridged: boolean): DeskDelivery {
+export type DeskDelivery = "read" | "delivered" | "sending" | "failed" | "saved";
+export type LinkItem = "pending" | "failed" | "done" | null;
+export function deskDelivery(m: { deliveredAt: Date | null; readAt: Date | null; link: LinkItem }, bridged: boolean): DeskDelivery {
   if (m.readAt) return "read";
   if (m.deliveredAt) return "delivered";
-  return bridged && m.onLink ? "sending" : "saved";
+  if (m.link === null) return "saved";
+  return m.link === "pending" && bridged ? "sending" : "failed";
 }
-export const DESK_DELIVERY_LABEL: Record<DeskDelivery, string> = { read: "Read", delivered: "Delivered", sending: "Sending", saved: "Saved on the desk" };
+export const DESK_DELIVERY_LABEL: Record<DeskDelivery, string> = { read: "Read", delivered: "Delivered", sending: "Sending", failed: "Not delivered", saved: "Saved on the desk" };
+
+/** What the dispatcher's Retry on a sent message came to (server/bridge/retry.ts retryMessageDelivery), and the words for it. */
+export type MessageRetry = "delivered" | "sending" | "failed" | "not_linked" | "nothing";
+export const MESSAGE_RETRY_WORDS: Record<MessageRetry, string> = {
+  delivered: "Delivered.",
+  sending: "Queued again; it goes with the link's next run.",
+  failed: "The phone link could not be reached. It keeps trying.",
+  not_linked: "This driver has no phone link now. Call them.",
+  nothing: "There is nothing to send again."
+};
+
+/** A message still "Sending" this long after it was written means the link has not run for it (Chris 2026-12-09: 15 minutes); its words then carry its age. */
+export const SENDING_AGE_MS = 15 * 60_000;
+
+/** The words for a sent message's state: "Sending · 2h 05m" once it has waited past SENDING_AGE_MS, the plain label otherwise. */
+export function deliveryWords(state: DeskDelivery, sentAt: Date, now: Date): string {
+  const waited = now.getTime() - sentAt.getTime();
+  if (state !== "sending" || waited < SENDING_AGE_MS) return DESK_DELIVERY_LABEL[state];
+  return `Sending · ${ageWords(waited / 60_000)}`;
+}
 
 /** Rows the desk will take into one fleet: its own org, from a phone, and not yet taken. Anything else is left alone. */
 export const isPullable = (row: Pick<DriverMessageRow, "org_id" | "direction" | "delivered_at">, orgId: string): boolean =>

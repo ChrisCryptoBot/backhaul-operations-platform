@@ -13,6 +13,7 @@ export const CAPABILITIES = [
   "quote", // negotiate and book in Quote a load
   "dispatch", // run loads: assign, send, cancel, TONU, reschedule, the pickup and the delivery, the fleet, the rate-confirmation intake
   "roster", // who works when and from where: shifts and time off, driver codes, each driver's home terminal
+  "message", // write to drivers and mark their messages read (Messages review Q1, Chris 2026-12-10: everyone who answers drivers, never a viewer)
   "documents", // view and upload rate confirmations and proof of delivery
   "documents_remove", // remove kept documents on a load
   "figures", // a trip's costs, miles, waits and seals; and invoice money: the Invoices screens, what customers owe (Invoices Q-1A)
@@ -26,9 +27,9 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 const MATRIX: Record<Role, readonly Capability[]> = {
   viewer: ["read"],
-  dispatcher: ["read", "quote", "dispatch", "documents", "documents_remove", "figures"],
-  driver_manager: ["read", "roster", "documents"],
-  accounting: ["read", "documents", "documents_remove", "figures", "billing_details", "bill", "payout"],
+  dispatcher: ["read", "quote", "dispatch", "message", "documents", "documents_remove", "figures"],
+  driver_manager: ["read", "roster", "message", "documents"],
+  accounting: ["read", "message", "documents", "documents_remove", "figures", "billing_details", "bill", "payout"],
   admin: CAPABILITIES
 };
 

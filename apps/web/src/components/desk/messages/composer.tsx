@@ -2,28 +2,133 @@
 
 import { useRouter } from "next/navigation";
 import React from "react";
-import { markThreadReadAction } from "@/app/(desk)/actions";
+import { markThreadReadAction, retryMessageAction } from "@/app/(desk)/actions";
 import { ACCEPT, ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, REFUSAL, safeName, sizeLabel, typeOf } from "@/lib/attachments";
-import { CANNED, MAX_BODY, cleanBody } from "@/lib/messages";
+import { CANNED, MAX_BODY, cleanBody, someoneHere } from "@/lib/messages";
 import { useDraft } from "../kit/use-draft";
 
 type LoadChoice = { id: string; loadNumber: string | null; customer: string | null };
 type Picked = { key: string; file: File; preview: string | null };
 
-/** Opening a conversation reads it: the driver's messages in it stop counting on the sidebar. Does nothing when there is nothing unread. */
-export function MarkRead({ driverId, unread }: { driverId: string; unread: number }) {
-  const router = useRouter();
+/**
+ * The ready-written lines behind one button (Chris 2026-12-10, review m10): a row of chips above the box took the room the thread needs. Opens upward over the composer, puts the line in
+ * the box, and closes on a pick, Escape or a click anywhere else.
+ */
+function QuickLines({ onPick }: { onPick: (line: string) => void }) {
+  const ref = React.useRef<HTMLDetailsElement>(null);
   React.useEffect(() => {
-    if (unread <= 0) return;
+    const close = (e: Event) => {
+      const d = ref.current;
+      if (!d?.open) return;
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !d.contains(e.target as Node)) d.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, []);
+  return (
+    <details ref={ref} className="ms-quick">
+      <summary className="tl-btn sm">Quick lines</summary>
+      <ul aria-label="Ready-written lines">
+        {CANNED.map((c) => (
+          <li key={c}>
+            <button
+              type="button"
+              onClick={() => {
+                onPick(c);
+                if (ref.current) ref.current.open = false;
+              }}>
+              {c}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** When someone last touched the desk (pointer, key, wheel, touch), kept for the whole tab, so a page that refreshes or a thread that was just clicked still knows someone is here. */
+let lastInputAt = 0;
+let listening = false;
+const INPUTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
+function listenForPeople() {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  let lastSaid = 0;
+  const heard = () => {
+    lastInputAt = Date.now();
+    // Say it at most once a second: a mouse moving across the page is one "someone is here".
+    if (lastInputAt - lastSaid < 1000) return;
+    lastSaid = lastInputAt;
+    window.dispatchEvent(new Event("desk-presence"));
+  };
+  for (const e of INPUTS) window.addEventListener(e, heard, { capture: true, passive: true });
+}
+
+/**
+ * Reading a conversation (review M8, Q3, Chris 2026-12-10): the driver's messages on the screen count as read, and the phone is told "Read", only while someone is at the desk: the window has
+ * focus and a real input came in the last two minutes. A thread open on a second monitor with nobody there marks nothing; its messages keep their unread marker until the next touch. Only the
+ * ids drawn are marked, so a message that arrives after the page drew is not.
+ */
+export function MarkRead({ driverId, ids }: { driverId: string; ids: string[] }) {
+  const router = useRouter();
+  const key = ids.join(",");
+  React.useEffect(() => {
+    if (key === "") return;
+    listenForPeople();
     let live = true;
-    void markThreadReadAction(driverId).then((n) => {
-      if (live && n > 0) router.refresh();
-    });
+    let sent = false;
+    const look = () => {
+      if (!live || sent || !someoneHere({ focused: document.hasFocus(), lastInputAt, now: Date.now() })) return;
+      sent = true;
+      void markThreadReadAction(driverId, key.split(",")).then((n) => {
+        if (live && n > 0) router.refresh();
+      });
+    };
+    look();
+    window.addEventListener("desk-presence", look);
+    window.addEventListener("focus", look);
     return () => {
       live = false;
+      window.removeEventListener("desk-presence", look);
+      window.removeEventListener("focus", look);
     };
-  }, [driverId, unread, router]);
+  }, [driverId, key, router]);
   return null;
+}
+
+/** Messages review M3: one Retry beside a message that did not reach the phone. It says what came of it in words, then the page draws the message's new state. */
+export function RetryDelivery({ messageId }: { messageId: string }) {
+  const router = useRouter();
+  const [busy, start] = React.useTransition();
+  const [said, setSaid] = React.useState<string | null>(null);
+  return (
+    <>
+      {" "}
+      <button
+        type="button"
+        className="ms-retry"
+        disabled={busy}
+        onClick={() =>
+          start(async () => {
+            const out = await retryMessageAction(messageId);
+            setSaid(out.words);
+            router.refresh();
+          })
+        }
+      >
+        {busy ? "Retrying…" : "Retry"}
+      </button>
+      {said ? (
+        <span className="ms-retry-said" role="status">
+          {said}
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `m-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
@@ -31,14 +136,16 @@ const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? c
 /**
  * The box under a conversation. Enter sends, Shift+Enter starts a new line. Pictures and files can be attached with the button, dropped on the box, or pasted.
  * A send carries its own id, so a double press or a retry saves one message. The browser checks size, count and type for a quick answer; the server checks again,
- * by the file's real contents, and its answer is the one that counts. The note under the conversation says plainly that nothing carries a message to a phone yet.
+ * by the file's real contents, and its answer is the one that counts. A driver who connected the TrueLane app gets it on the phone ("Send"); for anyone else it is the desk's record ("Save"),
+ * and the note under the conversation says which (review m3). `pickLoad` is the load a "Message driver" link came from (review m8): picked in About, over a kept draft's.
  */
-export function Composer({ driverId, driverName, loads }: { driverId: string; driverName: string; loads: LoadChoice[] }) {
+export function Composer({ driverId, driverName, loads, bridged, pickLoad }: { driverId: string; driverName: string; loads: LoadChoice[]; bridged: boolean; pickLoad?: string | null }) {
   const router = useRouter();
   const box = React.useRef<HTMLTextAreaElement>(null);
   const input = React.useRef<HTMLInputElement>(null);
   // A message half-written to a driver is kept until it is sent, however the person leaves the page.
   const [msg, setMsg, kept] = useDraft<{ text: string; loadId: string }>(`message:${driverId}`, { text: "", loadId: "" });
+  const askedLoad = pickLoad && loads.some((l) => l.id === pickLoad) ? pickLoad : null;
   const { text, loadId } = msg;
   const setText = (v: React.SetStateAction<string>) => setMsg((m) => ({ ...m, text: typeof v === "function" ? v(m.text) : v }));
   const setLoadId = (v: string) => setMsg((m) => ({ ...m, loadId: v }));
@@ -48,6 +155,10 @@ export function Composer({ driverId, driverName, loads }: { driverId: string; dr
   const [over, setOver] = React.useState(false);
   const clientId = React.useRef(newId());
   const previews = React.useRef<string[]>([]);
+  React.useEffect(() => {
+    // Asked from a load: that load is what the message is about, whatever a kept draft said.
+    if (askedLoad) setMsg((m) => ({ ...m, loadId: askedLoad }));
+  }, [askedLoad, setMsg]);
 
   const dropAll = React.useCallback(() => {
     for (const u of previews.current) URL.revokeObjectURL(u);
@@ -162,13 +273,6 @@ export function Composer({ driverId, driverName, loads }: { driverId: string; dr
           addFiles(e.dataTransfer.files);
         }
       }}>
-      <div className="ms-canned" aria-label="Ready-written lines">
-        {CANNED.map((c) => (
-          <button type="button" key={c} className="ms-chip" onClick={() => put(c)}>
-            {c}
-          </button>
-        ))}
-      </div>
       {picked.length > 0 ? (
         <ul className="ms-picked" aria-label="Attached">
           {picked.map((p) => (
@@ -228,6 +332,7 @@ export function Composer({ driverId, driverName, loads }: { driverId: string; dr
           </svg>
           Attach
         </button>
+        <QuickLines onPick={put} />
         {loads.length > 0 ? (
           <label className="ms-about">
             <span>About</span>
@@ -246,7 +351,7 @@ export function Composer({ driverId, driverName, loads }: { driverId: string; dr
           {left <= 200 ? `${left} left` : ""}
         </span>
         <button type="submit" className="tl-btn primary" disabled={!canSend}>
-          {pending ? "Saving…" : "Save message"}
+          {pending ? (bridged ? "Sending…" : "Saving…") : bridged ? "Send" : "Save message"}
         </button>
       </div>
       <p className="ms-limits">Pictures, PDF, Word, Excel, CSV and text files, up to {ATTACHMENTS_PER_MESSAGE} a message and {ATTACHMENT_MAX_BYTES / (1024 * 1024)} MB each. Links are fine.</p>

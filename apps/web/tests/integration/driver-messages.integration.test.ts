@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { BRIDGE_PROVIDER } from "@/server/bridge/messages";
 import { prisma } from "@/lib/db";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { getConversation, markThreadRead, sendMessage } from "@/server/tl/messages";
@@ -24,6 +25,8 @@ describe.skipIf(!run)("driver messages over the bridge", () => {
   const saved: Record<string, string | undefined> = {};
   let savedOrg: string | null = null;
   let savedPhone: string | null = null;
+  // The pull keeps its place in the workspace's bridge cursors (Messages review Phase 1): the ones there before are put back, and this file's are removed.
+  const clearStreams = () => prisma.syncCursor.deleteMany({ where: { workspaceId: ws, provider: BRIDGE_PROVIDER } });
 
   beforeAll(async () => {
     for (const k of ["BRIDGE_SUPABASE_URL", "BRIDGE_SUPABASE_SERVICE_KEY"]) saved[k] = process.env[k];
@@ -36,6 +39,7 @@ describe.skipIf(!run)("driver messages over the bridge", () => {
     driverId = d!.id;
     otherId = o!.id;
     savedPhone = d!.phoneUserId;
+    await clearStreams();
     await prisma.workspace.update({ where: { id: ws }, data: { bridgeOrgId: ORG } });
     await prisma.driver.update({ where: { id: driverId }, data: { phoneUserId: PHONE } });
   });
@@ -46,6 +50,9 @@ describe.skipIf(!run)("driver messages over the bridge", () => {
     await removeFiles(kept.map((k) => k.storageKey));
     await prisma.bridgeOutbox.deleteMany({ where: { workspaceId: ws, kind: "message", createdAt: { gte: startedAt } } });
     await prisma.message.deleteMany({ where: { sentAt: { gte: new Date(startedAt.getTime() - 3 * 86_400_000) }, thread: { driverId: { in: [driverId, otherId] } } } });
+    await prisma.auditEvent.deleteMany({ where: { workspaceId: ws, action: "driver_link_flag", actor: "Driver's phone", summary: { contains: "matches no driver" }, createdAt: { gte: startedAt } } });
+    // Cleared, never put back: demo_test holds no real link cursors, and a saved copy would carry one run's leftovers into every later run (a stale cursor reads as a stopped link).
+    await clearStreams();
     await prisma.driver.update({ where: { id: driverId }, data: { phoneUserId: savedPhone } });
     await prisma.workspace.update({ where: { id: ws }, data: { bridgeOrgId: savedOrg } });
     for (const [k, v] of Object.entries(saved)) {

@@ -145,7 +145,7 @@ export function DeskShell({ children, drawer, data, initialCollapsed, sleepMinut
                 const active = activeItem(pathname)?.href === item.href;
                 const pill = railPill(item.pill, data.counts);
                 return (
-                  <Link key={item.href} href={`${item.href}${active ? "" : (views[item.href] ?? "")}`} aria-current={active ? "page" : undefined} title={collapsed ? item.label : undefined} aria-label={collapsed ? item.label : undefined}>
+                  <Link key={item.href} href={pill && item.pillHref && !active ? item.pillHref : `${item.href}${active ? "" : (views[item.href] ?? "")}`} aria-current={active ? "page" : undefined} title={collapsed ? item.label : undefined} aria-label={collapsed ? item.label : undefined}>
                     <i aria-hidden={collapsed ? "true" : undefined}>{item.code}</i>
                     <span className="lbl">{item.label}</span>
                     {pill ? <em data-tone={pill.tone === "alert" ? "bad" : pill.tone}>{pill.n}</em> : null}

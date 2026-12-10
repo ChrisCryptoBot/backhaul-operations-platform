@@ -562,6 +562,16 @@ a.al:hover { background: var(--db-bg-elev-1); }
 .rp table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .rp th, .rp td { padding: 5px 8px; text-align: left; border-bottom: 1px solid #e3d8c9; vertical-align: top; }
 .rp th { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #5d534b; }
+/* A conversation on paper (Messages review Phase 4). */
+.mr-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 16px; }
+.mr-days { display: flex; gap: 8px; align-items: end; }
+.mr-days label { display: grid; gap: 2px; font-size: var(--db-text-xs); color: var(--db-fg-dim); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; }
+.mr-days input { min-height: 32px; padding: 0 var(--db-2); background: var(--db-bg-input); color: var(--db-fg); border: 1px solid var(--db-border-strong); border-radius: var(--db-r-md); font: inherit; font-size: var(--db-text-sm); }
+.rp.mr td.mr-when { white-space: nowrap; font-size: 12px; }
+.rp.mr .mr-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.rp.mr .mr-pics img { max-width: 180px; max-height: 140px; object-fit: contain; border: 1px solid #d6c8b6; border-radius: 3px; break-inside: avoid; }
+.rp.mr .mr-files { display: block; margin-top: 4px; }
+.rp.mr tr { break-inside: avoid; }
 .rp td.num, .rp th.num { text-align: right; }
 .rp .rp-good { color: #1b6e40; } .rp .rp-bad { color: #b3303a; }
 .rp .rp-foot { margin-top: 24px; font-size: 11px; color: #786a5f; border-top: 1px solid #d6c8b6; padding-top: 8px; }
@@ -1107,6 +1117,7 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .ms-pane { display: flex; flex-direction: column; min-height: 520px; }
 .ms-head { display: flex; align-items: center; justify-content: space-between; gap: var(--db-3); padding: var(--db-3) var(--db-4); border-bottom: 1px solid var(--db-border-soft); }
 .ms-head h2 { margin: 0; font-size: var(--db-text-lg); }
+.ms-head-actions { display: flex; flex: none; gap: var(--db-2); }
 .ms-head p { margin: 2px 0 0; font-size: var(--db-text-sm); color: var(--db-fg-dim); }
 .ms-log { flex: 1; min-height: 300px; max-height: 56vh; overflow-y: auto; padding: var(--db-4); display: flex; flex-direction: column; gap: var(--db-4); }
 .ms-log:focus-visible { outline-offset: -2px; }
@@ -1126,17 +1137,36 @@ th[aria-sort="descending"] .dt-sortbtn::after { content: "▼"; color: var(--db-
 .ms-state.sending { color: var(--db-fg-dim); }
 .ms-state.delivered { color: var(--db-info); }
 .ms-state.read { color: var(--db-pos); }
+.ms-state.failed { color: var(--db-neg); }
+.ms-state.failed::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--db-neg-fill); vertical-align: 1px; }
+.ms-retry { min-height: 22px; padding: 0 8px; border: 1px solid var(--db-border-strong); border-radius: var(--db-r-sm); background: transparent; color: var(--db-fg); font: inherit; font-weight: 600; cursor: pointer; }
+.ms-retry:hover:not(:disabled) { background: var(--db-bg-elev-2); }
+.ms-retry:disabled { opacity: 0.6; cursor: progress; }
+.ms-retry-said { margin-left: 6px; color: var(--db-fg-mid); }
+.ms-waiting { color: var(--db-warn); font-weight: 600; white-space: nowrap; }
+.ms-fresh { color: var(--db-warn); font-weight: 700; margin-right: 6px; }
+.ms-fresh::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--db-warn-fill); vertical-align: 1px; }
+.ms-more, .ms-earlier { display: block; padding: var(--db-2) var(--db-4); font-size: var(--db-text-sm); font-weight: 600; color: var(--db-accent-fg); text-decoration: none; }
+.ms-earlier { justify-self: center; text-align: center; }
+.ms-more:hover, .ms-earlier:hover { text-decoration: underline; }
 .ms-sys { margin: 0; justify-self: center; text-align: center; font-size: var(--db-text-sm); color: var(--db-fg-dim); }
 .ms-note { margin: 0; padding: var(--db-2) var(--db-4); border-top: 1px solid var(--db-border-soft); font-size: var(--db-text-sm); color: var(--db-fg-mid); }
-.ms-composer { display: grid; gap: var(--db-2); padding: var(--db-3) var(--db-4) var(--db-4); border-top: 1px solid var(--db-border-soft); }
-.ms-canned { display: flex; flex-wrap: wrap; gap: 6px; }
-.ms-chip { min-height: 26px; padding: 0 10px; border: 1px solid var(--db-border-strong); border-radius: 999px; background: transparent; color: var(--db-fg-mid); font: inherit; font-size: var(--db-text-sm); cursor: pointer; }
-.ms-chip:hover { background: var(--db-bg-elev-2); color: var(--db-fg); }
+.ms-composer { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--db-2); padding: var(--db-3) var(--db-4) var(--db-4); border-top: 1px solid var(--db-border-soft); }
+.ms-quick { position: relative; flex: none; }
+.ms-quick > summary { list-style: none; cursor: pointer; }
+.ms-quick > summary::-webkit-details-marker { display: none; }
+.ms-quick > summary::after { content: "▾"; margin-left: 6px; font-size: 10px; color: var(--db-fg-mid); }
+.ms-quick[open] > summary::after { content: "▴"; }
+.ms-quick ul { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; min-width: 300px; margin: 0; padding: 4px; list-style: none; background: var(--db-bg-elev-2); border: 1px solid var(--db-border-strong); border-radius: var(--db-r-md); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.ms-quick li button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--db-r-sm); background: transparent; color: var(--db-fg); font: inherit; font-size: var(--db-text-sm); text-align: left; white-space: nowrap; cursor: pointer; }
+.ms-quick li button:hover, .ms-quick li button:focus-visible { background: var(--db-bg-elev-3); outline: none; }
 .ms-composer textarea { width: 100%; resize: vertical; min-height: 72px; padding: var(--db-2) var(--db-3); background: var(--db-bg-input); color: var(--db-fg); border: 1px solid var(--db-border-strong); border-radius: var(--db-r-md); font: inherit; font-size: var(--db-text-base); line-height: 1.45; }
 .ms-composer textarea:focus-visible { outline: none; border-color: var(--db-accent); box-shadow: 0 0 0 3px var(--db-accent-ring); }
 .ms-composer textarea[aria-invalid="true"] { border-color: var(--db-neg); }
-.ms-composer-foot { display: flex; align-items: center; gap: var(--db-3); }
-.ms-about { display: flex; align-items: center; gap: var(--db-2); min-width: 0; }
+.ms-composer-foot { display: flex; align-items: center; gap: var(--db-3); min-width: 0; }
+.ms-about { display: flex; flex: 0 1 auto; align-items: center; gap: var(--db-2); min-width: 0; }
+/* A long load and customer name never widens the composer past the conversation: the box shrinks and cuts the name (the open list still shows it whole). */
+.ms-about select { flex: 1 1 auto; min-width: 90px; width: 100%; text-overflow: ellipsis; }
 .ms-count { margin-left: auto; font-size: var(--db-text-sm); color: var(--db-fg-dim); font-variant-numeric: tabular-nums; }
 .ms-count.over { color: var(--db-neg); }
 .ms-composer-foot .tl-btn { flex: none; }

@@ -140,6 +140,21 @@ describe("the real transport, with fetch mocked", () => {
   };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+  it("Messages review B1/M2: pages the phone's waiting rows and the driver's reads by keyset, the bridge's exact time kept and encoded", async () => {
+    const { t, calls } = make(() => json([]));
+    await t.driverMessagesToDesk(ORG, 200);
+    await t.driverMessagesToDesk(ORG, 200, { createdAt: "2026-12-09T10:00:00.123456+00:00", id: "0b6c1f3e-1111-4222-8333-944445555666" });
+    await t.driverReadsSince(ORG, { readAt: "2026-12-09T10:00:00.5Z", id: "" }, 200, "2026-12-09T10:10:00.5Z");
+    const [first, paged, reads] = calls.map((c) => decodeURIComponent(c.url));
+    expect(first).toContain("direction=eq.to_desk&delivered_at=is.null&order=created_at.asc,id.asc&limit=200");
+    expect(paged).toContain('or=(created_at.gt."2026-12-09T10:00:00.123456+00:00",and(created_at.eq."2026-12-09T10:00:00.123456+00:00",id.gt.0b6c1f3e-1111-4222-8333-944445555666))');
+    // A + offset is sent encoded, never as a space.
+    expect(calls[1]!.url).toContain("%2B00%3A00");
+    expect(reads).toContain("direction=eq.to_driver&read_at=not.is.null&read_at=gte.2026-12-09T10:00:00.5Z&read_at=lte.2026-12-09T10:10:00.5Z&select=id,client_id,read_at&order=read_at.asc,id.asc");
+    // A time that is not a time is never put in a filter.
+    await expect(t.driverReadsSince(ORG, { readAt: "2026-12-09),id.gt.(", id: "" }, 10)).rejects.toThrow();
+  });
+
   it("reads the open row with the service key and the bridge profile, filtered by org, load and driver", async () => {
     const { t, calls } = make(() => json([{ id: "r1", assignment_version: 2 }]));
     expect((await t.findOpenRow(ORG, "L1", DRIVER))?.id).toBe("r1");

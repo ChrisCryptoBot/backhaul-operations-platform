@@ -12,6 +12,8 @@ export type NavItem = {
   label: string;
   code: string;
   pill?: PillKey;
+  /** Where the rail goes while its count shows (the Messages pill opens the unread conversations, review 2.2); left out, the item's own page. */
+  pillHref?: string;
   /** Who the rail shows it to (src/lib/roles.ts); left out, everyone. The server refuses what a role may not do whether or not the link is shown. */
   roles?: Role[];
   /** Shown only to someone who may see driver pay (billing_details), whatever their role: a dispatcher with the billing grant too. */
@@ -27,7 +29,7 @@ export const NAV: Array<{ label: string; items: NavItem[] }> = [
       { href: "/quote", label: "Quote", code: "QT", roles: ["admin", "dispatcher"] },
       { href: "/loads", label: "Loads", code: "LD" },
       { href: "/dispatch", label: "Dispatch queue", code: "DQ", pill: "needsDriver", roles: ["admin", "dispatcher", "driver_manager"] },
-      { href: "/messages", label: "Messages", code: "MS", pill: "unread", roles: ["admin", "dispatcher", "driver_manager", "accounting"] },
+      { href: "/messages", label: "Messages", code: "MS", pill: "unread", pillHref: "/messages?show=unread", roles: ["admin", "dispatcher", "driver_manager", "accounting", "viewer"] },
       { href: "/planner", label: "Planner", code: "PL", roles: ["admin", "dispatcher", "driver_manager", "viewer"] },
       { href: "/alerts", label: "Alerts", code: "AL", pill: "alerts" },
       { href: "/signals", label: "Signals", code: "SG" }

@@ -46,8 +46,16 @@ export interface BridgeTransport {
   endedLinksFor(orgId: string, deskDriverIds: string[], phoneUserIds: string[]): Promise<LinkRow[]>;
   /** Messages (Phase 2 step 3): write a desk message for the phone. A row with the same sender and client id already there is returned as it is (a re-delivery). */
   insertDriverMessage(row: Record<string, unknown>): Promise<DriverMessageRow>;
-  /** This fleet's messages from phones the desk has not taken yet, oldest first. */
-  driverMessagesToDesk(orgId: string, limit: number): Promise<DriverMessageRow[]>;
+  /**
+   * This fleet's messages from phones the desk has not taken yet, oldest first by (created_at, id). `after` pages past the rows a run has already looked at (Messages review B1): a row
+   * the desk left on the bridge (no driver to match, a file still waiting, a failing row) never holds up the rows behind it.
+   */
+  driverMessagesToDesk(orgId: string, limit: number, after?: { createdAt: string; id: string }): Promise<DriverMessageRow[]>;
+  /**
+   * The desk's messages to this fleet's drivers that the driver has read, by (read_at, id) after `after` (an empty id: from that time on, inclusive), oldest first; `upTo` stops at
+   * that read time (inclusive). Messages review M2: the driver's read marks are walked by a cursor, never an arbitrary 100.
+   */
+  driverReadsSince(orgId: string, after: { readAt: string; id: string }, limit: number, upTo?: string): Promise<{ id: string; client_id: string; read_at: string }[]>;
   /** Stamp delivered_at / read_at on rows of this fleet (a stamp already there is kept). */
   stampDriverMessages(orgId: string, ids: string[], field: "delivered_at" | "read_at", at: Date): Promise<void>;
   /** The desk's own sent messages (by client id) the driver has read, with when. */
@@ -143,6 +151,19 @@ const plain = (v: string): string => {
   if (!/^[A-Za-z0-9_.:@-]{1,200}$/.test(v)) throw new BridgeTransportError("rejected", SAFE.rejected);
   return encodeURIComponent(v);
 };
+
+/**
+ * A timestamp as the bridge wrote it (microseconds and a zone offset kept, so a keyset compares to the exact value), percent-encoded (a `+` offset is not a space). Inside a PostgREST
+ * `or=(...)` it is double-quoted, as reserved characters there must be; a plain filter takes it as it is.
+ */
+const stampOf = (v: string, quoted = false): string => {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:\d\d)$/.test(v)) throw new BridgeTransportError("rejected", SAFE.rejected);
+  return encodeURIComponent(quoted ? `"${v}"` : v);
+};
+
+/** `(col, id) > (at, afterId)` as a PostgREST filter; an empty id is `col >= at`. */
+const keysetAfter = (col: string, at: string, afterId: string): string =>
+  afterId === "" ? `&${col}=gte.${stampOf(at)}` : `&or=(${col}.gt.${stampOf(at, true)},and(${col}.eq.${stampOf(at, true)},id.gt.${plain(afterId)}))`;
 
 export function supabaseTransport(cfg: BridgeConfig, fetchImpl: typeof fetch = fetch): BridgeTransport {
   const base = `${cfg.url}/rest/v1/external_dispatch`;
@@ -245,10 +266,17 @@ export function supabaseTransport(cfg: BridgeConfig, fetchImpl: typeof fetch = f
       if (!Array.isArray(there) || !there[0]) throw new BridgeTransportError("rejected", SAFE.rejected);
       return there[0];
     },
-    async driverMessagesToDesk(orgId, limit) {
-      const q = `?org_id=eq.${plain(orgId)}&direction=eq.to_desk&delivered_at=is.null&order=created_at.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
+    async driverMessagesToDesk(orgId, limit, after) {
+      const page = after ? keysetAfter("created_at", after.createdAt, after.id) : "";
+      const q = `?org_id=eq.${plain(orgId)}&direction=eq.to_desk&delivered_at=is.null${page}&order=created_at.asc,id.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
       const out = await call(msgs + q, { method: "GET", headers: headers(false) });
       return Array.isArray(out) ? (out as DriverMessageRow[]) : [];
+    },
+    async driverReadsSince(orgId, after, limit, upTo) {
+      const until = upTo ? `&read_at=lte.${stampOf(upTo)}` : "";
+      const q = `?org_id=eq.${plain(orgId)}&direction=eq.to_driver&read_at=not.is.null${keysetAfter("read_at", after.readAt, after.id)}${until}&select=id,client_id,read_at&order=read_at.asc,id.asc&limit=${Math.min(Math.max(wholeOf(limit), 1), 500)}`;
+      const out = await call(msgs + q, { method: "GET", headers: headers(false) });
+      return Array.isArray(out) ? (out as { id: string; client_id: string; read_at: string }[]) : [];
     },
     async stampDriverMessages(orgId, ids, field, when) {
       if (ids.length === 0) return;
@@ -395,6 +423,10 @@ function filePath(path: string): string {
 }
 
 /** The table, in memory, for tests: a version-checked patch, a rising sequence, and `phone()` to answer the way the phone's RPC does (order enforced, the phone's own counter bumped). */
+/** The memory bridge's keyset: by time, then id (as the SQL orders); an empty id is "from that time on". */
+const keyOrder = (at: string, id: string, bt: string, bid: string): number => Date.parse(at) - Date.parse(bt) || (id < bid ? -1 : id > bid ? 1 : 0);
+const keyAfter = (at: string, id: string, afterAt: string, afterId: string): boolean => (afterId === "" ? Date.parse(at) >= Date.parse(afterAt) : keyOrder(at, id, afterAt, afterId) > 0);
+
 export function memoryTransport(opts: { down?: () => boolean } = {}) {
   const table: BridgeRow[] = [];
   let seq = 0;
@@ -437,7 +469,7 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
     /** The bridge-files bucket: the phone puts a photo here before it sends the message. */
     files: Map<string, Uint8Array>;
     /** The phone sends a message the way bridge.send_driver_message does (a repeat client id is the same row). */
-    phoneSays: (i: { orgId: string; driverSub: string; clientId: string; body: string; attachments?: DriverMessageRow["attachments"]; at?: Date }) => DriverMessageRow;
+    phoneSays: (i: { orgId: string; driverSub: string; clientId: string; body: string; attachments?: DriverMessageRow["attachments"]; at?: Date; deskDriverId?: string | null }) => DriverMessageRow;
     /** The phone opens the thread the way bridge.mark_driver_messages_read does. */
     phoneReads: (orgId: string, driverSub: string, at: Date) => void;
     phone: (id: string, response: Record<string, unknown>) => void;
@@ -675,9 +707,21 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
       messages.push(made);
       return { ...made };
     },
-    async driverMessagesToDesk(orgId, limit) {
+    async driverMessagesToDesk(orgId, limit, after) {
       guard();
-      return messages.filter((m) => m.org_id === orgId && m.direction === "to_desk" && !m.delivered_at).slice(0, limit).map((m) => ({ ...m }));
+      return messages
+        .filter((m) => m.org_id === orgId && m.direction === "to_desk" && !m.delivered_at && (!after || keyAfter(m.created_at, m.id, after.createdAt, after.id)))
+        .sort((a, b) => keyOrder(a.created_at, a.id, b.created_at, b.id))
+        .slice(0, limit)
+        .map((m) => ({ ...m }));
+    },
+    async driverReadsSince(orgId, after, limit, upTo) {
+      guard();
+      return messages
+        .filter((m) => m.org_id === orgId && m.direction === "to_driver" && m.read_at && keyAfter(m.read_at, m.id, after.readAt, after.id) && (!upTo || Date.parse(m.read_at) <= Date.parse(upTo)))
+        .sort((a, b) => keyOrder(a.read_at!, a.id, b.read_at!, b.id))
+        .slice(0, limit)
+        .map((m) => ({ id: m.id, client_id: m.client_id, read_at: m.read_at! }));
     },
     async stampDriverMessages(orgId, ids, field, when) {
       guard();
@@ -690,7 +734,7 @@ export function memoryTransport(opts: { down?: () => boolean } = {}) {
     phoneSays(i) {
       const there = messages.find((m) => m.direction === "to_desk" && m.sender_id === i.driverSub && m.client_id === i.clientId);
       if (there) return there;
-      const made: DriverMessageRow = { id: `msg-${randomUUID()}`, org_id: i.orgId, driver_sub: i.driverSub, desk_driver_id: null, direction: "to_desk", sender_id: i.driverSub, client_id: i.clientId, body: i.body, attachments: i.attachments ?? [], desk_file_count: 0, load_ref: null, created_at: (i.at ?? new Date()).toISOString(), delivered_at: null, read_at: null };
+      const made: DriverMessageRow = { id: `msg-${randomUUID()}`, org_id: i.orgId, driver_sub: i.driverSub, desk_driver_id: i.deskDriverId ?? null, direction: "to_desk", sender_id: i.driverSub, client_id: i.clientId, body: i.body, attachments: i.attachments ?? [], desk_file_count: 0, load_ref: null, created_at: (i.at ?? new Date()).toISOString(), delivered_at: null, read_at: null };
       messages.push(made);
       return made;
     },

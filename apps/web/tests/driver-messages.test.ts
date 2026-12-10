@@ -1,6 +1,6 @@
 import { HAS_PHONE_REPO, phoneSql, phoneTest } from "./phone-repo";
 import { describe, expect, test } from "vitest";
-import { attachmentPathAllowed, BRIDGE_KEEP_MS, DESK_DELIVERY_LABEL, deskBodyOf, deskDelivery, deskSenderId, driverFileFolder, fileNameOf, isPullable, purgeDue, SENDER_NAME_MAX, senderNameOf, toDriverRow, DRIVER_MESSAGE_BODY_MAX } from "@/lib/driver-messages";
+import { attachmentPathAllowed, BRIDGE_KEEP_MS, DESK_DELIVERY_LABEL, deliveryWords, deskBodyOf, deskDelivery, SENDING_AGE_MS, deskSenderId, driverFileFolder, fileNameOf, isPullable, purgeDue, SENDER_NAME_MAX, senderNameOf, toDriverRow, DRIVER_MESSAGE_BODY_MAX } from "@/lib/driver-messages";
 
 /** Phase 2 step 3: the desk's half of the message rules, checked against the phone project's SQL so the two cannot drift. */
 
@@ -43,20 +43,36 @@ describe("driver messages, desk rules", () => {
     expect(purgeDue({ delivered_at: null, read_at: "2026-11-01T00:00:00Z" }, now)).toBe(false);
   });
 
-  test("a sent message reads Read, Delivered, Sending (bridged, not there yet) or Saved on the desk (no phone link)", () => {
+  test("a sent message reads Read, Delivered, Sending (bridged, its item waiting) or Saved on the desk (never queued)", () => {
     const d = new Date();
-    expect(deskDelivery({ deliveredAt: d, readAt: d, onLink: true }, true)).toBe("read");
-    expect(deskDelivery({ deliveredAt: d, readAt: null, onLink: true }, true)).toBe("delivered");
-    expect(deskDelivery({ deliveredAt: null, readAt: null, onLink: true }, true)).toBe("sending");
-    expect(deskDelivery({ deliveredAt: null, readAt: null, onLink: false }, false)).toBe("saved");
+    expect(deskDelivery({ deliveredAt: d, readAt: d, link: "pending" }, true)).toBe("read");
+    expect(deskDelivery({ deliveredAt: d, readAt: null, link: "done" }, true)).toBe("delivered");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: "pending" }, true)).toBe("sending");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: null }, false)).toBe("saved");
     expect(DESK_DELIVERY_LABEL.read).toBe("Read");
     expect(DESK_DELIVERY_LABEL.saved).toBe("Saved on the desk");
   });
 
   test("a message written before the driver linked (no bridge item) reads Saved on the desk, not Sending, once the link is live", () => {
-    expect(deskDelivery({ deliveredAt: null, readAt: null, onLink: false }, true)).toBe("saved");
-    // A queued message whose link has since ended is not on its way either.
-    expect(deskDelivery({ deliveredAt: null, readAt: null, onLink: true }, false)).toBe("saved");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: null }, true)).toBe("saved");
+  });
+
+  test("review M3: a message whose delivery gave up, was closed without reaching the phone, or waits on a link that has ended reads Not delivered", () => {
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: "failed" }, true)).toBe("failed");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: "done" }, true)).toBe("failed");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: "pending" }, false)).toBe("failed");
+    expect(deskDelivery({ deliveredAt: null, readAt: null, link: "failed" }, false)).toBe("failed");
+    expect(DESK_DELIVERY_LABEL.failed).toBe("Not delivered");
+  });
+
+  test("Sending carries its age once it has waited past fifteen minutes; nothing else does", () => {
+    const sent = new Date("2026-12-09T10:00:00Z");
+    expect(SENDING_AGE_MS).toBe(15 * 60_000);
+    expect(deliveryWords("sending", sent, new Date("2026-12-09T10:14:59Z"))).toBe("Sending");
+    expect(deliveryWords("sending", sent, new Date("2026-12-09T10:15:00Z"))).toBe("Sending · 15m");
+    expect(deliveryWords("sending", sent, new Date("2026-12-09T12:05:00Z"))).toBe("Sending · 2h 05m");
+    expect(deliveryWords("failed", sent, new Date("2026-12-10T12:05:00Z"))).toBe("Not delivered");
+    expect(deliveryWords("delivered", sent, new Date("2026-12-10T12:05:00Z"))).toBe("Delivered");
   });
 
   phoneTest("the retention migration lets the desk's service role delete, and only that", () => {

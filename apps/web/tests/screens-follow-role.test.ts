@@ -27,7 +27,7 @@ const GATED: Array<{ page: string; uses: string[]; caps: Capability[] }> = [
   { page: "src/app/(desk)/fleet/map/page.tsx", uses: ["<SyncEldButton"], caps: ["dispatch"] },
   { page: "src/app/(desk)/trailers/[id]/page.tsx", uses: ["<TrailerRowActions", "<HookTrailer", "<TrailerForm"], caps: ["dispatch"] },
   { page: "src/app/(desk)/trailers/import/page.tsx", uses: ["<ImportPanel"], caps: ["dispatch"] },
-  { page: "src/app/(desk)/messages/page.tsx", uses: ["<Composer"], caps: ["dispatch", "bill"] },
+  { page: "src/app/(desk)/messages/page.tsx", uses: ["<Composer", "<RetryDelivery"], caps: ["message"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<CustomerForm", "<CheckAuthorityButton"], caps: ["dispatch", "billing_details"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<MergeCustomer"], caps: ["admin"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<CreditTermsForm", "<RefundCredit"], caps: ["bill"] },

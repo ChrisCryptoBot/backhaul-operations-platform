@@ -11,6 +11,7 @@ import {
   sizeLabel,
   stripJpeg,
   stripPng,
+  stripWebp,
   summaryOf,
   typeOf
 } from "../src/lib/attachments";
@@ -140,7 +141,8 @@ describe("photos lose where they were taken", () => {
     expect(checkAttachment("p.jpg", "", bytes("GIF89a"))).toMatchObject({ ok: false, code: "mismatch" });
   });
   it("keeps a WebP by its RIFF header", () => {
-    expect(checkAttachment("p.webp", "", bytes("RIFF\x10\x00\x00\x00WEBPVP8 ")).ok).toBe(true);
+    // The smallest whole file: a header and one VP8 chunk of four bytes.
+    expect(checkAttachment("p.webp", "", bytes("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00abcd")).ok).toBe(true);
     expect(checkAttachment("p.webp", "", bytes("RIFF\x10\x00\x00\x00WAVEfmt ")).ok).toBe(false);
   });
 });
@@ -200,5 +202,44 @@ describe("where the bytes go", () => {
     const route = src("src/app/(desk)/messages/send/route.ts");
     expect(route.indexOf("checkAttachment")).toBeGreaterThan(-1);
     expect(route.indexOf("problems.length > 0")).toBeLessThan(route.indexOf("sendMessage("));
+  });
+});
+
+describe("stripWebp (review m4): a WebP photo loses where and when it was taken, and keeps the picture", () => {
+  const le = (n: number) => [n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff];
+  const chunk = (name: string, data: number[]) => [...ascii(name), ...le(data.length), ...data, ...(data.length % 2 ? [0] : [])];
+  const webp = (...chunks: number[][]) => {
+    const body = chunks.flat();
+    return Uint8Array.from([...ascii("RIFF"), ...le(4 + body.length), ...ascii("WEBP"), ...body]);
+  };
+  const vp8x = (flags: number) => chunk("VP8X", [flags, 0, 0, 0, 9, 0, 0, 9, 0, 0]);
+  const pic = chunk("VP8 ", ascii("pixels"));
+  const icc = chunk("ICCP", ascii("profile"));
+  const gps = chunk("EXIF", ascii("GPS 32.7767N 96.7970W"));
+  const xmp = chunk("XMP ", ascii("<x:xmpmeta>Dallas</x:xmpmeta>"));
+
+  it("drops the EXIF and XMP chunks, clears their flags, and writes the right length", () => {
+    const out = stripWebp(webp(vp8x(0x2c), icc, pic, gps, xmp))!;
+    expect(text(out)).not.toContain("GPS");
+    expect(text(out)).not.toContain("Dallas");
+    expect(text(out)).toContain("profile");
+    expect(text(out)).toContain("pixels");
+    expect(out[20]).toBe(0x20);
+    expect(out).toEqual(webp(vp8x(0x20), icc, pic));
+  });
+  it("leaves a plain WebP as it was", () => {
+    const plain = webp(pic);
+    expect(stripWebp(plain)).toEqual(plain);
+  });
+  it("refuses a file whose chunks do not add up", () => {
+    const broken = webp(pic);
+    broken[16] = 0xff; // the VP8 chunk now claims more bytes than the file has
+    expect(stripWebp(broken)).toBeNull();
+    expect(stripWebp(bytes("RIFF\x10\x00\x00\x00WEBPVP8 "))).toBeNull();
+  });
+  it("is what checkAttachment keeps", () => {
+    const got = checkAttachment("p.webp", "image/webp", webp(vp8x(0x08), pic, gps));
+    expect(got.ok).toBe(true);
+    expect(got.ok && text(got.data)).not.toContain("GPS");
   });
 });

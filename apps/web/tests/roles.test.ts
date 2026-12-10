@@ -10,6 +10,7 @@ const TABLE: Record<Capability, Record<Role, boolean>> = {
   quote: { viewer: false, dispatcher: true, driver_manager: false, accounting: false, admin: true },
   dispatch: { viewer: false, dispatcher: true, driver_manager: false, accounting: false, admin: true },
   roster: { viewer: false, dispatcher: false, driver_manager: true, accounting: false, admin: true },
+  message: { viewer: false, dispatcher: true, driver_manager: true, accounting: true, admin: true },
   documents: { viewer: false, dispatcher: true, driver_manager: true, accounting: true, admin: true },
   documents_remove: { viewer: false, dispatcher: true, driver_manager: false, accounting: true, admin: true },
   figures: { viewer: false, dispatcher: true, driver_manager: false, accounting: true, admin: true },
@@ -36,7 +37,7 @@ describe("the role matrix", () => {
   });
 
   it("a driver manager sets who works when and where, and can neither dispatch nor bill; nobody else can roster", () => {
-    expect(CAPABILITIES.filter((c) => can("driver_manager", [], c))).toEqual(["read", "roster", "documents"]);
+    expect(CAPABILITIES.filter((c) => can("driver_manager", [], c))).toEqual(["read", "roster", "message", "documents"]);
     expect(ROLES.filter((r) => can(r, [], "roster"))).toEqual(["driver_manager", "admin"]);
     expect(can("dispatcher", ["bill"], "roster")).toBe(false);
     expect(whoCan("roster")).toBe("Driver manager or Admin");
@@ -92,5 +93,12 @@ describe("saying who can", () => {
     expect(whoCanAny(["dispatch", "billing_details"])).toBe("Dispatcher, Accounting or Admin");
     expect(whoCanAny(["dispatch"])).toBe(whoCan("dispatch"));
     expect(whoCanAny([])).toBe("An admin");
+  });
+});
+
+describe("Messages review Q1/Q2/Q8 (Chris 2026-12-10)", () => {
+  it("everyone who answers drivers can write and mark read; a viewer only reads", () => {
+    expect(ROLES.filter((r) => can(r, [], "message"))).toEqual(["dispatcher", "driver_manager", "accounting", "admin"]);
+    expect(whoCan("message")).toBe("Dispatcher, Driver manager, Accounting or Admin");
   });
 });

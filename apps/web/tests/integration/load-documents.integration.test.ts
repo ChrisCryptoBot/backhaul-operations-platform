@@ -4,7 +4,7 @@ import { currentWorkspaceId } from "@/server/tl/workspace";
 import { assignDriver, dispatchLoad, unassignLoad } from "@/server/tl/dispatch";
 import { addLoadDocument, listLoadDocuments, removeLoadDocument, setDocumentToDriver } from "@/server/tl/documents";
 import { sendMessage } from "@/server/tl/messages";
-import { flushBridgeOutbox, purgeDriverMessages } from "@/server/bridge/service";
+import { flushBridgeOutbox, pullDriverMessages, purgeDriverMessages } from "@/server/bridge/service";
 import { mirrorLoadDocuments } from "@/server/bridge/documents";
 import { memoryTransport } from "@/server/bridge/transport";
 import { removeFiles } from "@/server/tl/message-files";
@@ -51,6 +51,8 @@ describe.skipIf(!run)("load documents over the bridge", () => {
   });
 
   afterAll(async () => {
+    // The pull below writes the bridge cursors of this workspace; none may outlive the test (a stale one reads as a stalled link in bridge.integration).
+    await prisma.syncCursor.deleteMany({ where: { workspaceId: ws, provider: "bridge" } });
     const keys = [
       ...(await prisma.loadDocument.findMany({ where: { loadId }, select: { storageKey: true } })),
       ...(await prisma.messageAttachment.findMany({ where: { message: { thread: { driverId } } }, select: { storageKey: true } }))
@@ -149,6 +151,8 @@ describe.skipIf(!run)("load documents over the bridge", () => {
     expect(new TextDecoder().decode(m.files.get(row.attachments[0]!.path)!)).toContain("map 2");
     m.phoneReads(ORG, PHONE, new Date(Date.now() - 2 * 86_400_000));
     if (!row.delivered_at) m.messages[0]!.delivered_at = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    // As the cron runs them: the pull carries the driver's read to the desk first, and the purge never goes past what was carried (Messages review G4).
+    await pullDriverMessages(m, { workspaceId: ws });
     expect(await purgeDriverMessages(m, { workspaceId: ws })).toEqual({ removed: 1, files: 1 });
     expect(m.files.size).toBe(0);
   });

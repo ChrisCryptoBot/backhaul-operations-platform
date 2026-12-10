@@ -38,6 +38,8 @@ function drawsTypedControl(src: string): boolean {
 const EXEMPT: Record<string, string> = {
   // A file cannot be stored in a draft.
   "components/desk/load-documents.tsx": "a file chooser: the file cannot be kept, and its kind is picked with it",
+  // Messages review Phase 4: the days live in the address (from=, to=), which LiveForm writes on each change, so leaving and coming back keeps them.
+  "app/(desk)/messages/print/page.tsx": "a filter in the address: the days are kept in from= and to=",
   // Parts a form is built from: the value belongs to the form around them, which keeps it.
   "components/desk/date-input.tsx": "a building block: the value belongs to the form around it",
   "components/desk/address-input.tsx": "a building block: the value belongs to the form around it",

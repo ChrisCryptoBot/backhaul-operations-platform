@@ -31,7 +31,7 @@ const TABLE: Record<string, Capability[]> = {
   hookTrailerAction: ["dispatch"], assignTrailerAction: ["dispatch"], logCheckCallAction: ["dispatch"], removeCheckCallAction: ["dispatch"], saveCostProfileAction: ["dispatch"], commitImportAction: ["dispatch"], locateHomeBasesAction: ["dispatch"], previewLoadImportAction: ["dispatch"], commitLoadImportAction: ["dispatch"], removeLoadImportAction: ["dispatch"], previewHistoryImportAction: ["dispatch"], commitHistoryImportAction: ["dispatch"], removeHistoryImportAction: ["dispatch"],
   syncEldAction: ["dispatch"], saveFuelCardAction: ["dispatch"], vetCarrierAction: ["dispatch"],
   // shared between the offices
-  saveBillingDetailsAction: ["billing_details"], saveCustomerAction: ["dispatch", "billing_details"], checkCustomerAuthorityAction: ["dispatch", "billing_details"], customerMergeOptionsAction: ["admin"], mergeCustomerAction: ["admin"], saveBackSolicitAction: ["admin"], sendMessageAction: ["dispatch", "bill"], markThreadReadAction: ["dispatch", "bill"], pullMessagesNowAction: ["dispatch", "bill"],
+  saveBillingDetailsAction: ["billing_details"], saveCustomerAction: ["dispatch", "billing_details"], checkCustomerAuthorityAction: ["dispatch", "billing_details"], customerMergeOptionsAction: ["admin"], mergeCustomerAction: ["admin"], saveBackSolicitAction: ["admin"], markThreadReadAction: ["message"], retryMessageAction: ["message"], auditThreadPrintAction: ["message"], pullMessagesNowAction: ["read"],
   correctTripAction: ["figures"], confirmStopEvidenceAction: ["figures"], dismissStopEvidenceAction: ["figures"], saveExpensesAction: ["figures"], importFuelAction: ["figures"], removeDocumentAction: ["documents_remove"], setDocumentToDriverAction: ["documents"], decideReceiptAction: ["bill"],
   createLoadClaimAction: ["dispatch", "bill"], updateLoadClaimAction: ["dispatch", "bill"], markClaimStatusLetterAction: ["dispatch", "bill"], removeLoadClaimAction: ["admin"],
   // billing and payroll
@@ -67,7 +67,8 @@ describe("what each office may press", () => {
   const cannot = (role: Role, grants: string[] = []) => Object.keys(TABLE).filter((n) => !may(role, grants).includes(n));
 
   it("lets a viewer read, and nothing else", () => {
-    expect(may("viewer").sort()).toEqual(["listQuotesAction", "priceQuoteAction", "setAppearanceAction"]);
+    // pullMessagesNowAction lets a viewer's Messages page keep redrawing; it looks on the phone link only for someone with "message" (Messages review Q2).
+    expect(may("viewer").sort()).toEqual(["listQuotesAction", "priceQuoteAction", "pullMessagesNowAction", "setAppearanceAction"]);
   });
 
   it("keeps accounting out of every dispatching action, and in every billing one except admin voids/writeoffs", () => {
