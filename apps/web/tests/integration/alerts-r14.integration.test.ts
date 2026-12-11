@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { toCentralLocal } from "@/lib/zoned";
 import { prisma } from "@/lib/db";
 import { agingSummary, clearAgingCache, overdueInvoices } from "@/server/tl/aging";
 import { clearAlertCache, getAlerts, getAlertsInTerminal, getLoadAlerts, RULE_CAP } from "@/server/tl/alerts";
@@ -112,13 +113,16 @@ describe.skipIf(!run)("the Alerts list tells the truth", () => {
   });
 
   test("1.7 overdue is the Invoices count: one for a shared invoice, one for a supplemental, inside the terminal", async () => {
-    const out = (n: string, more: object = {}) => load(n, { status: "completed", completedAt: days(60), paymentStatus: "invoiced", invoicedAt: days(50), payTermsDays: 30, invoiceNumber: "INV-S", invoicedAmount: 1000, ...more });
+    // Counted in calendar days on the carrier's clock, as the rule counts them: so many times 24 hours ago is a day short late in the evening when the clocks changed in between.
+    const [y, m, d] = toCentralLocal(NOW.getTime(), "America/Chicago").slice(0, 10).split("-").map(Number) as [number, number, number];
+    const billed = (ago: number) => new Date(Date.UTC(y, m - 1, d - ago, 18));
+    const out = (n: string, more: object = {}) => load(n, { status: "completed", completedAt: days(60), paymentStatus: "invoiced", invoicedAt: billed(50), payTermsDays: 30, invoiceNumber: "INV-S", invoicedAmount: 1000, ...more });
     const lead = await out("AR-S1");
     const second = await out("AR-S2");
     const other = await out("AR-S3", { vehicleId: memphis, invoiceNumber: "INV-M" });
-    const inv = await prisma.invoice.create({ data: { workspaceId: W, number: "INV-S", issuedAt: days(50), termsDays: 30, total: 2000 } });
+    const inv = await prisma.invoice.create({ data: { workspaceId: W, number: "INV-S", issuedAt: billed(50), termsDays: 30, total: 2000 } });
     await prisma.invoiceLoad.createMany({ data: [{ invoiceId: inv.id, loadId: lead.id, isLead: true }, { invoiceId: inv.id, loadId: second.id, isLead: false }] });
-    await prisma.invoice.create({ data: { workspaceId: W, number: "INV-S-S1", issuedAt: days(40), termsDays: 30, total: 150, supplementOfId: inv.id } });
+    await prisma.invoice.create({ data: { workspaceId: W, number: "INV-S-S1", issuedAt: billed(40), termsDays: 30, total: 150, supplementOfId: inv.id } });
     clearAlertCache();
     clearAgingCache();
     const mine = (await getAlerts(NOW, W, "all")).alerts.filter((a) => a.code === "INVOICE_OVERDUE" && a.loadNumber?.startsWith("AR-S"));
