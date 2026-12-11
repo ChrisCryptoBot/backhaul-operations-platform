@@ -204,7 +204,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: `accounting` excluded from rail (`lib/nav.ts:31`): check server `requirePage` on `/planner`; verify `AssignButton` is strictly gated behind `dispatch` (`CanGate` + server `assignOptionsAction`/`assignFromQueueAction`) so `viewer` and `driver_manager` see no dead buttons; terminal fence.
+   For this module: `accounting` excluded from rail (`lib/nav.ts:33`): check server `requirePage` on `/planner`; verify `AssignButton` is strictly gated behind `dispatch` (`CanGate` + server `assignOptionsAction`/`assignFromQueueAction`) so `viewer` and `driver_manager` see no dead buttons; terminal fence.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary

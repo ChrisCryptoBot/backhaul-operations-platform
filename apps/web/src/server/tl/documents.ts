@@ -119,10 +119,21 @@ export async function podStopsMissing(loadIds: string[], workspaceId = currentWo
   ]);
   // A load imported from a file is history: the stops it may carry hold the times its file gave, and no proof of delivery was ever the desk's to ask for.
   const history = new Set(imported.map((l) => l.id));
+  const byLoad = <T extends { loadId: string }>(rows: T[]) => {
+    const m = new Map<string, T[]>();
+    for (const r of rows) {
+      const list = m.get(r.loadId);
+      if (list) list.push(r);
+      else m.set(r.loadId, [r]);
+    }
+    return m;
+  };
+  const docsOf = byLoad(docs);
+  const deliveriesOf = byLoad(stops.filter((s) => (s.stopRole ?? s.stopType) === "delivery"));
   for (const id of loadIds) {
     if (history.has(id)) continue;
-    const mine = docs.filter((d) => d.loadId === id);
-    const deliveries = stops.filter((s) => s.loadId === id && (s.stopRole ?? s.stopType) === "delivery");
+    const mine = docsOf.get(id) ?? [];
+    const deliveries = deliveriesOf.get(id) ?? [];
     if (deliveries.length === 0) continue;
     if (mine.some((d) => d.stopId == null)) {
       out.set(id, 0);

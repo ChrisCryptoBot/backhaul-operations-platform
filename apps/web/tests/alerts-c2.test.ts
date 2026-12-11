@@ -14,9 +14,6 @@ function load(over: Partial<AlertLoad> = {}): AlertLoad {
     loadNumber: "DM-1",
     status: "draft",
     paymentStatus: null,
-    invoiceNumber: null,
-    invoicedAt: null,
-    payTermsDays: 30,
     verdict: "accept",
     stops: [
       { timeWindowEarliest: at(3 * D), timeWindowLatest: at(3 * D + 3 * H), referenceNumbers: ["PU-1"] },
@@ -80,9 +77,47 @@ describe("a load that is late on the road", () => {
   });
 });
 
+describe("at the delivery dock", () => {
+  const dock = (arrived: number | null, over: Partial<AlertLoad> = {}, last: Partial<AlertLoad["stops"][number]> = {}) =>
+    road({
+      freeMinutes: 120,
+      stops: [
+        { timeWindowEarliest: at(-2 * D), timeWindowLatest: at(-2 * D + H), referenceNumbers: ["PU"] },
+        { timeWindowEarliest: at(-5 * H), timeWindowLatest: at(-2 * H), referenceNumbers: ["DEL"], arrivedAt: arrived == null ? null : at(arrived), waitMinutes: null, ...last }
+      ],
+      ...over
+    });
+  const said = (l: AlertLoad, code: string) => deriveAlerts([l], NOW).filter((a) => a.code === code).map((a) => a.message);
+
+  test("a truck that got there before the window closed is not late, however long the dock takes", () => {
+    expect(said(dock(-3 * H), "LATE_ON_ROAD")).toEqual([]);
+    expect(said(dock(null), "LATE_ON_ROAD")).toEqual(["The delivery window closed 2 h ago and the load is not delivered."]);
+    expect(said(dock(-H), "LATE_ON_ROAD")).toEqual(["Arrived 1 h late and not delivered yet."]);
+    expect(said(dock(-2 * H + 12 * 60_000), "LATE_ON_ROAD")).toEqual(["Arrived 12 min late and not delivered yet."]);
+  });
+
+  test("past the free time and still there is a warning; unloaded, inside it, or with no free time known is not", () => {
+    expect(said(dock(-3.5 * H), "AT_DOCK")).toEqual(["At the delivery dock 3 h 30 min, 1 h 30 min past free time. Detention is running."]);
+    expect(said(dock(-H), "AT_DOCK")).toEqual([]);
+    expect(said(dock(-3.5 * H, {}, { waitMinutes: 200 }), "AT_DOCK")).toEqual([]);
+    expect(said(dock(-3.5 * H, { freeMinutes: undefined }), "AT_DOCK")).toEqual([]);
+    expect(said(dock(-3.5 * H, { status: "completed" }), "AT_DOCK")).toEqual([]);
+  });
+
+  test("a driver who came early is counted from the appointment", () => {
+    expect(said(dock(-9 * H), "AT_DOCK")).toEqual(["At the delivery dock 5 h, 3 h past free time. Detention is running."]);
+  });
+
+  test("the arrival at a load's only stop is its pickup's, and says nothing about a delivery", () => {
+    const l = dock(-3 * H);
+    expect(said({ ...l, stops: l.stops.slice(1) }, "AT_DOCK")).toEqual([]);
+    expect(said({ ...l, stops: l.stops.slice(1) }, "LATE_ON_ROAD")).toHaveLength(1);
+  });
+});
+
 describe("the catalogue", () => {
   test("lists both rules, each with a sentence that ends in a full stop", () => {
-    for (const code of ["NO_TRUCK", "LATE_ON_ROAD"]) {
+    for (const code of ["NO_TRUCK", "LATE_ON_ROAD", "AT_DOCK"]) {
       const rule = RULES.find((r) => r.code === code)!;
       expect(rule.level).toBe("warn");
       expect(rule.trigger({ pickupHours: 24, sentNoAnswerHours: 4, clearanceDays: 30 })).toMatch(/\.$/);

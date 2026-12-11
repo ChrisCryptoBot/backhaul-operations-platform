@@ -9,7 +9,7 @@ import { PAY_KIND_KEYS, PERCENT_MAX, rateConTotal } from "@/lib/pay";
 import { loadSecrets } from "@/lib/secret-text";
 import { assertDriverSafe, contractorMoney, driverFacingPay, payEstimate, projectLoadToSummary, type AssignmentPay, type LoadSummary, type PayKind } from "./projector";
 import { num, numOrNull } from "./convert";
-import { recordAudit } from "./audit";
+import { PHONE_ACTOR, recordAudit } from "./audit";
 import { loadStatusFor } from "@/lib/load-state";
 import { freezeLoadSnapshot } from "./snapshot";
 import { driveHoursFor } from "./evaluate";
@@ -617,6 +617,7 @@ export async function recordDriverResponse(loadId: string, response: "accepted" 
         reason: note ?? null,
         before: { Status: undo ? "Driver accepted" : "Sent, waiting" },
         after: { Status: response === "accepted" ? "Driver accepted" : "Driver declined" },
+        actor: via === "phone" ? PHONE_ACTOR : undefined,
         at: now, workspaceId
       },
       tx

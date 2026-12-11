@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { dateTime } from "@/lib/desk-format";
 import { nearestPlace } from "@/lib/gazetteer/place-index";
-import { recordAudit } from "@/server/tl/audit";
+import { PHONE_ACTOR as ACTOR, recordAudit } from "@/server/tl/audit";
 import { onStatement } from "@/server/tl/settlement";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { wholeOf } from "./core";
@@ -15,8 +15,6 @@ import type { BridgeTransport, StopEventRow } from "./transport";
  * earlier values. A phone value that differs from the desk's is shown as a flag on the load, never applied. Detention reads the stop's times, so it now runs on the driver's
  * real arrival. A check call never becomes a truck position (no VehiclePing): it is what the driver sent, when they tapped.
  */
-
-const ACTOR = "Driver's phone";
 
 /** A stop's times as the desk holds them. */
 export type HeldStop = { arrivedAt: Date | null; waitMinutes: number | null; sealNumber: string | null; arrivedSource: string | null };

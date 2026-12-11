@@ -220,7 +220,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: `driver_manager` and `accounting` hidden in rail (`lib/nav.ts:43`): check server enforcement on `/trailers`, `/trailers/[id]`, `/trailers/import`, `/trailers/pick`, `/export/trailers`, and all 7 actions (who may waive/adjust dwell money — `dispatch` vs `bill`?); terminal fence.
+   For this module: `driver_manager` and `accounting` hidden in rail (`lib/nav.ts:45`): check server enforcement on `/trailers`, `/trailers/[id]`, `/trailers/import`, `/trailers/pick`, `/export/trailers`, and all 7 actions (who may waive/adjust dwell money — `dispatch` vs `bill`?); terminal fence.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary

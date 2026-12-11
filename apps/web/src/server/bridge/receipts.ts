@@ -4,6 +4,7 @@ import { checkAttachment } from "@/lib/attachments";
 import { attachmentPathAllowed, fileNameOf } from "@/lib/driver-messages";
 import { bridgeState, takeable } from "@/lib/driver-receipts";
 import { removeFiles, storeFile } from "@/server/tl/message-files";
+import { noticeForReceipt } from "@/server/tl/notice-write";
 import { storageRefusal } from "@/server/tl/storage";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import type { BridgeTransport } from "./transport";
@@ -27,7 +28,7 @@ export async function syncDriverReceipts(transport: BridgeTransport, opts: { wor
   const orgId = ws.bridgeOrgId;
 
   for (const row of await transport.receiptsToTake(orgId, 100)) {
-    const driver = takeable(row, orgId) ? await prisma.driver.findFirst({ where: { workspaceId, phoneUserId: row.driver_sub }, select: { id: true } }) : null;
+    const driver = takeable(row, orgId) ? await prisma.driver.findFirst({ where: { workspaceId, phoneUserId: row.driver_sub }, select: { id: true, name: true } }) : null;
     if (!driver) {
       res.ignored += 1;
       continue;
@@ -72,6 +73,7 @@ export async function syncDriverReceipts(transport: BridgeTransport, opts: { wor
             photoMissing: missing
           }
         });
+        await noticeForReceipt(workspaceId, driver, now);
       } catch (e) {
         if (photo) await removeFiles([photo.storageKey]);
         // Another run took it a moment ago: its copy stands.

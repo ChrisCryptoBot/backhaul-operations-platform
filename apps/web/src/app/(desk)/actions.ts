@@ -29,6 +29,10 @@ import { setFleetLicenseNeed } from "@/server/tl/license-need";
 import { bridgeConfig } from "@/server/bridge/core";
 import { supabaseTransport } from "@/server/bridge/transport";
 import { pullAnswersNow, pullMessagesNow } from "@/server/bridge/live";
+import { followLoad, noticePerson, pauseNotices, saveNotifyHow, saveNotifyLevel, saveNotifyPreset, takeNotice, type NotifySaved, type TakeResult } from "@/server/tl/notices";
+import { addPushDevice, removePushDevice, testPushDevice } from "@/server/tl/push-devices";
+import { DEVICE_COOKIE, DEVICE_COOKIE_SECONDS, deviceName } from "@/lib/push";
+import { saveEscalateMinutes, saveRoleNotify, type RoleSaved } from "@/server/tl/notify-roles";
 import type { LivePullResult } from "@/lib/live-messages";
 import { setWorkspaceTimezone } from "@/server/tl/zone-setting";
 import type { PayItemForm } from "@/lib/pay-items";
@@ -45,6 +49,7 @@ import { pickupClock, stopClocksOf } from "@/server/tl/stop-clock";
 import { workspaceTimezone } from "@/server/tl/zone";
 import { saveThresholds } from "@/server/tl/thresholds";
 import { saveLeakIntake, type IntakeSave } from "@/server/tl/leak-intake";
+import { clearLinkFlag } from "@/server/tl/link-flags";
 import { acknowledgeSignal, saveSignalSettings } from "@/server/tl/signals";
 import type { SignalSettings } from "@/lib/signal-settings";
 import { saveCompany } from "@/server/tl/company";
@@ -1085,10 +1090,21 @@ export async function saveLeakIntakeAction(values: unknown): Promise<IntakeSave>
   return out;
 }
 
-/** Says someone is on a signal (docs/SIGNALS.md): it leaves the open list until it clears or gets worse. Held to the person's own scope on the server. */
-export async function acknowledgeSignalAction(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+/** Marks what a driver's phone and the desk disagree about on a load as settled, with how. Held to the person's terminals on the server. */
+export async function clearLinkFlagAction(loadId: string, reason: string): Promise<{ ok: true } | { ok: false; error: string }> {
   await requireCan("dispatch");
-  const out = await acknowledgeSignal(id);
+  const out = await clearLinkFlag(String(loadId), String(reason));
+  if (out.ok) revalidatePath("/", "layout");
+  return out;
+}
+
+/**
+ * Says someone is on a signal (docs/SIGNALS.md): it leaves the open list until it clears or gets worse. Held to the person's own scope on the server. Anyone who acts on some alert gets in
+ * (ACT_ANY in lib/notify-catalog.ts); the signal itself says whether it is theirs (Alerts review 4.2).
+ */
+export async function acknowledgeSignalAction(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const me = await requireCan("dispatch", "roster", "message", "bill", "payout", "admin");
+  const out = await acknowledgeSignal(id, new Date(), currentWorkspaceId(), undefined, { role: me.role, grants: me.grants });
   if (out.ok) {
     revalidatePath("/signals");
     revalidatePath("/audit");
@@ -2647,5 +2663,102 @@ export async function syncAccountingAction(): Promise<AccountingSyncResult> {
   const out = await syncAccounting({ who: access.ok ? (access.identity.name ?? access.identity.email) : null });
   revalidatePath("/settings");
   if (out.ok && out.pulled > 0) revalidatePath("/invoices");
+  return out;
+}
+
+// ── Notifications (Alerts review Phase 3) ───────────────────────────────────────────────────────
+// Each is the person's own: whoever can read the desk sets how they themselves are told, and nobody else's.
+
+const NOT_ON_DESK: NotifySaved = { ok: false, error: "You are not on this desk." };
+
+export async function saveNotifyLevelAction(kind: string, level: string): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  return me ? saveNotifyLevel(me, String(kind), String(level)) : NOT_ON_DESK;
+}
+
+export async function saveNotifyPresetAction(preset: string): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  return me ? saveNotifyPreset(me, String(preset)) : NOT_ON_DESK;
+}
+
+export async function saveNotifyHowAction(how: { reach?: unknown; hours?: unknown; onlyMine?: unknown; summaryAt?: unknown }): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  if (!me) return NOT_ON_DESK;
+  return saveNotifyHow(me, { reach: how?.reach, hours: how?.hours, onlyMine: how?.onlyMine, summaryAt: how?.summaryAt });
+}
+
+/** Nothing interrupts for an hour, or until tomorrow; "off" ends it. */
+export async function pauseNoticesAction(how: string): Promise<{ ok: true; until: number | null } | { ok: false; error: string }> {
+  await requireCan("read");
+  const me = await noticePerson();
+  if (!me) return { ok: false, error: "You are not on this desk." };
+  const { until } = await pauseNotices(me, how === "hour" || how === "tomorrow" ? how : "off");
+  return { ok: true, until: until?.getTime() ?? null };
+}
+
+/** Follow a load, or stop: everything on it that this person is told about shows on screen. */
+export async function followLoadAction(loadId: string, on: boolean): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  return me ? followLoad(me, String(loadId), on === true) : NOT_ON_DESK;
+}
+
+// ── What each role is told (Alerts review Phase 4) ──────────────────────────────────────────────
+// The admin's: a role's starting level and Required mark, and how long an urgent alert waits before it goes to the admins.
+
+export async function saveRoleNotifyAction(role: string, kind: string, change: { level?: unknown; required?: unknown }): Promise<RoleSaved> {
+  await requireCan("admin");
+  const out = await saveRoleNotify(String(role), String(kind), { level: change?.level, required: change?.required });
+  if (out.ok) revalidatePath("/settings");
+  return out;
+}
+
+export async function saveEscalateMinutesAction(minutes: number | null): Promise<RoleSaved> {
+  await requireCan("admin");
+  const out = await saveEscalateMinutes(minutes);
+  if (out.ok) revalidatePath("/settings");
+  return out;
+}
+
+// ── Pop-ups with the desk closed (Alerts review Phase 7) ─────────────────────────────────────────
+// Each is the person's own browsers.
+
+/** Turn it on for the browser this is called from. */
+export async function addPushDeviceAction(address: unknown): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  if (!me) return NOT_ON_DESK;
+  const jar = cookies();
+  const out = await addPushDevice(me, { address, name: deviceName(headers().get("user-agent")), hereId: jar.get(DEVICE_COOKIE)?.value ?? null });
+  if (!out.ok) return out;
+  jar.set(DEVICE_COOKIE, out.id, { path: "/", maxAge: DEVICE_COOKIE_SECONDS, httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production" });
+  return { ok: true };
+}
+
+export async function removePushDeviceAction(id: string): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  return me ? removePushDevice(me, String(id)) : NOT_ON_DESK;
+}
+
+export async function testPushDeviceAction(id: string): Promise<NotifySaved> {
+  await requireCan("read");
+  const me = await noticePerson();
+  return me ? testPushDevice(me, String(id)) : NOT_ON_DESK;
+}
+
+/** "I'm on it" from the bell or a pop-up (Alerts review 4.2): whoever may act on that item; everyone told of it then sees the name. */
+export async function takeNoticeAction(id: string): Promise<TakeResult> {
+  await requireCan("dispatch", "roster", "message", "bill", "payout", "admin");
+  const me = await noticePerson();
+  if (!me) return NOT_ON_DESK;
+  const out = await takeNotice(me, String(id));
+  if (out.ok) {
+    revalidatePath("/alerts");
+    revalidatePath("/signals");
+  }
   return out;
 }

@@ -235,6 +235,60 @@ describe.skipIf(!run)("sign-in on: who is on a desk", () => {
     vi.stubEnv("NODE_ENV", "test");
   });
 
+  describe("an open desk is kept signed in (Alerts review Phase 3)", () => {
+    const HOUR = 3_600_000;
+
+    test("a session less than half used is left as it is; one more than half used is made again, from the member row as it stands now", async () => {
+      const { renewSession } = await import("@/server/tl/session-renew");
+      const { verifySession } = await import("@/server/tl/session-token");
+      await member("dispatcher");
+      signedInAs("dispatcher");
+      const t = Date.now();
+      expect(await renewSession(t + 0.4 * HOUR)).toBeNull();
+      // An admin changed the role meanwhile: the new session carries it, as signing in again would.
+      await prisma.member.updateMany({ where: { workspaceId: W }, data: { role: "viewer" } });
+      const r = await renewSession(t + 0.6 * HOUR);
+      expect(r).toMatchObject({ lapsed: false });
+      const p = verifySession(r!.token, SECRET, t + 0.6 * HOUR);
+      expect(p).toMatchObject({ uid: "user-1", ws: W, role: "viewer" });
+      expect(p!.exp * 1000).toBeGreaterThan(t + 1.5 * HOUR);
+    });
+
+    test("a session that ran out is made again while the provider still has them signed in, and says the request it came on was still signed out", async () => {
+      const { renewSession } = await import("@/server/tl/session-renew");
+      await member("admin");
+      signedInAs("admin");
+      expect(await renewSession(Date.now() + 2 * HOUR)).toMatchObject({ lapsed: true });
+    });
+
+    test("nothing is made for someone signed out of the provider, removed from the desk, or with sign-in off", async () => {
+      const { renewSession } = await import("@/server/tl/session-renew");
+      const row = await member("admin");
+      signedInAs("admin");
+      const late = Date.now() + 0.9 * HOUR;
+      state.uid = null;
+      expect(await renewSession(late)).toBeNull();
+      state.uid = "user-1";
+      await prisma.member.delete({ where: { id: row.id } });
+      expect(await renewSession(late)).toBeNull();
+      await member("admin");
+      vi.stubEnv("DESK_AUTH", "off");
+      expect(await renewSession(late)).toBeNull();
+      vi.stubEnv("DESK_AUTH", "on");
+    });
+
+    test("a cookie made for someone else is not renewed as theirs: the new one is the provider's own user's", async () => {
+      const { renewSession } = await import("@/server/tl/session-renew");
+      const { verifySession } = await import("@/server/tl/session-token");
+      await member("dispatcher");
+      state.uid = "user-1";
+      state.cookie = cookieFor("admin", "someone-else");
+      const r = await renewSession();
+      expect(r).toMatchObject({ lapsed: true });
+      expect(verifySession(r!.token, SECRET)).toMatchObject({ uid: "user-1", role: "dispatcher" });
+    });
+  });
+
   test(`the cookie name is ${SESSION_COOKIE}`, () => {
     expect(SESSION_COOKIE).toBe("desk-session");
   });

@@ -6,6 +6,7 @@ import { inScope, terminalFilter, type Terminals, terminalIs } from "@/lib/scope
 import { receiptCardMatches, receiptNote, receiptTwins } from "./statement-notes";
 import { recordAudit } from "./audit";
 import { currentActor } from "./identity";
+import { clearReceiptNotices } from "./notice-write";
 import { currentAllowed } from "./scope";
 import { currentWorkspaceId } from "./workspace";
 
@@ -89,6 +90,7 @@ export async function decideReceipt(id: string, to: ReceiptState, reason: string
     const out = await tx.driverReceipt.updateMany({ where: { id, workspaceId, state: r.state, settlementId: null }, data: to === "submitted" ? { state: to, reason: null, decidedBy: null, decidedAt: null } : { state: to, reason: to === "declined" ? why : null, decidedBy: currentActor(), decidedAt: now } });
     if (out.count !== 1) return false;
     await recordAudit({ entity: "settlement", action: "receipt_decided", loadId: r.loadId, summary: to === "approved" ? `${what} approved: it goes on their next statement` : to === "declined" ? `${what} declined` : `${what} put back to be decided`, reason: to === "declined" ? why : null, before: { Receipt: r.state }, after: { Receipt: to }, at: now, workspaceId }, tx);
+    await clearReceiptNotices(workspaceId, r.driverId, now, tx);
     return true;
   });
   return done ? { ok: true } : { ok: false, error: "Someone else just changed it. Reload the page." };

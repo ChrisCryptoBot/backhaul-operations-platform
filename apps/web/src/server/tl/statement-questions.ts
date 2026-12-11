@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { terminalFilter, type Terminals, terminalIs } from "@/lib/scope";
 import { recordAudit } from "./audit";
+import { clearQuestionNotices } from "./notice-write";
 import { allowedFor } from "./scope";
 import { currentWorkspaceId } from "./workspace";
 
@@ -86,6 +87,7 @@ export async function answerQuestion(id: string, raw: string, who: string, now =
       { entity: "settlement", entityId: q.settlementId, action: "statement_question_answered", summary: `${q.driver.name}'s question on ${q.settlement.number} answered (${q.lineLabel})`, before: { Question: q.note }, after: { Answer: answer, ...(who ? { By: who } : {}) }, at: now, workspaceId },
       tx
     );
+    await clearQuestionNotices(workspaceId, q.settlementId, now, tx);
     return true;
   });
   return done ? { ok: true } : { ok: false, error: "Someone else just answered it. Reload to see their answer." };

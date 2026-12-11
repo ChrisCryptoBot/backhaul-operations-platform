@@ -1,13 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { safeNext } from "@/lib/auth-route";
 import type { Role } from "@/lib/roles";
-import { SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/session-cookie";
+import { SESSION_COOKIE } from "@/lib/session-cookie";
 import { clerkSeam } from "@/server/tl/clerk";
 import { authOn } from "@/server/tl/identity";
 import { memberForSignIn } from "@/server/tl/members";
 import { ZONE_COOKIE } from "@/lib/tz";
 import { workspaceTimezone } from "@/server/tl/zone";
-import { signSession, usableSecret } from "@/server/tl/session-token";
+import { SESSION_COOKIE_OPTIONS, signSession, usableSecret } from "@/server/tl/session-token";
 
 /**
  * Making a desk session. A person who has signed in to the provider lands here: it looks them up in the member table (binding their user id to the row an admin added for their
@@ -24,13 +24,7 @@ export async function GET(req: NextRequest) {
   const member = await memberForSignIn(profile);
   if (!member) return go("/no-workspace");
   const res = go(safeNext(req.nextUrl.searchParams.get("next")));
-  res.cookies.set(SESSION_COOKIE, signSession({ uid: profile.id, ws: member.workspaceId, role: member.role as Role, name: member.name, email: profile.email ?? member.email }, secret), {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_TTL_SECONDS
-  });
+  res.cookies.set(SESSION_COOKIE, signSession({ uid: profile.id, ws: member.workspaceId, role: member.role as Role, name: member.name, email: profile.email ?? member.email }, secret), SESSION_COOKIE_OPTIONS());
   res.cookies.set(ZONE_COOKIE, await workspaceTimezone(member.workspaceId), { path: "/", maxAge: 60 * 60 * 24 * 365, sameSite: "lax" });
   return res;
 }

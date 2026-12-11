@@ -1,4 +1,4 @@
-import { RULES, type Alert, type AlertCode, type AlertLevel } from "./alerts";
+import { RULES, alertHref, alertNoun, alertWho, byUrgency, type Alert, type AlertCode, type AlertLevel, type AlertWhen } from "./alerts";
 
 /**
  * The alerts as a to-do list: the same problem on many loads is one line with its loads, and a truck or a driver on overlapping loads is one line for that truck or driver (the rules report it once for
@@ -10,8 +10,13 @@ export type AlertGroup = {
   code: AlertCode;
   /** What is wrong, once. */
   title: string;
-  /** The loads it is wrong on. `detail` is what this load's own alert says, when the loads do not all say the same. */
-  loads: Array<{ key: string; loadId: string; loadNumber: string | null; detail: string | null }>;
+  /**
+   * The loads it is wrong on (or the drivers, trailers or fleet, Phase 5). `detail` is what this one's own alert says, when they do not all say the same; `href` is where it opens and `who` what
+   * the line names it.
+   */
+  loads: Array<{ key: string; loadId: string | null; loadNumber: string | null; detail: string | null; href: string; who: string; when?: AlertWhen }>;
+  /** "3 loads", "2 drivers". */
+  count: string;
 };
 
 const CLASH = new Set<string>(["DOUBLE_BOOKED", "TRUCK_DOUBLE_BOOKED"]);
@@ -26,7 +31,7 @@ export function clashOf(message: string): { who: string; others: string[] } | nu
 
 export function groupAlerts(alerts: Alert[]): AlertGroup[] {
   const groups: AlertGroup[] = [];
-  const line = (a: Alert, detail: string | null) => ({ key: a.key, loadId: a.loadId, loadNumber: a.loadNumber, detail });
+  const line = (a: Alert, detail: string | null) => ({ key: a.key, loadId: a.loadId, loadNumber: a.loadNumber, detail, href: alertHref(a), who: alertWho(a), ...(a.when ? { when: a.when } : {}) });
 
   // Clashes: loads that name each other for the same resource are one group (joined through the load numbers the messages carry, so two drivers who share a name are not joined).
   const clashes = alerts.filter((a) => CLASH.has(a.code));
@@ -49,13 +54,15 @@ export function groupAlerts(alerts: Alert[]): AlertGroup[] {
         if (d && d.who === c.who && c.others.includes(y.loadNumber) && d.others.includes(x.loadNumber)) queue.push(y);
       }
     }
-    members.sort((x, y) => (x.loadNumber ?? "").localeCompare(y.loadNumber ?? ""));
+    // Most urgent first (Alerts review 6.1), so the worst is never behind "All".
+    members.sort(byUrgency);
     groups.push({
       key: `${a.code}:${members[0]!.key}`,
       level: a.level,
       code: a.code,
       title: start && members.length > 1 ? `${start.who} is on ${members.length} overlapping loads` : a.message,
-      loads: members.map((x) => line(x, null))
+      loads: members.map((x) => line(x, null)),
+      count: alertNoun(a, members.length)
     });
   }
 
@@ -66,11 +73,12 @@ export function groupAlerts(alerts: Alert[]): AlertGroup[] {
     const k = `${a.level}:${a.code}`;
     byRule.set(k, [...(byRule.get(k) ?? []), a]);
   }
-  for (const [k, list] of byRule) {
+  for (const [k, unsorted] of byRule) {
+    const list = [...unsorted].sort(byUrgency);
     const first = list[0]!;
     const same = list.every((a) => a.message === first.message);
     const rule = RULES.find((r) => r.code === first.code)?.title ?? first.code;
-    groups.push({ key: k, level: first.level, code: first.code, title: same ? first.message : rule, loads: list.map((a) => line(a, same ? null : a.message)) });
+    groups.push({ key: k, level: first.level, code: first.code, title: same ? first.message : rule, loads: list.map((a) => line(a, same ? null : a.message)), count: alertNoun(first, list.length) });
   }
-  return groups.sort((x, y) => ORDER[x.level] - ORDER[y.level] || (RULE_ORDER.get(x.code) ?? 99) - (RULE_ORDER.get(y.code) ?? 99) || (x.loads[0]?.loadNumber ?? "").localeCompare(y.loads[0]?.loadNumber ?? ""));
+  return groups.sort((x, y) => ORDER[x.level] - ORDER[y.level] || (RULE_ORDER.get(x.code) ?? 99) - (RULE_ORDER.get(y.code) ?? 99) || (x.loads[0]?.when?.at ?? Infinity) - (y.loads[0]?.when?.at ?? Infinity) || (x.loads[0]?.who ?? "").localeCompare(y.loads[0]?.who ?? ""));
 }

@@ -16,12 +16,12 @@ export function AcknowledgeSignalButton({ id }: { id: string }) {
     const got = await tried(() => acknowledgeSignalAction(id));
     setBusy(false);
     if (!got.ok) return toast({ text: got.message, tone: "bad" });
-    toast({ text: got.value.ok ? "Acknowledged." : got.value.error, tone: got.value.ok ? "ok" : "bad", ms: got.value.ok ? undefined : 8000 });
+    toast({ text: got.value.ok ? "You're on it." : got.value.error, tone: got.value.ok ? "ok" : "bad", ms: got.value.ok ? undefined : 8000 });
     router.refresh();
   }
   return (
     <button type="button" className="tl-btn ghost sm" disabled={busy} onClick={() => void go()}>
-      {busy ? "Saving…" : "Acknowledge"}
+      {busy ? "Saving…" : "I'm on it"}
     </button>
   );
 }

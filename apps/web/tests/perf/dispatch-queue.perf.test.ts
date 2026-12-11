@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@prisma/client";
+import { HANDOFFS, LOADS, PREFIX, removeOpenLoads, seedOpenLoads } from "./seed-open-loads";
 
 /**
  * The Dispatch queue at the size of a big fleet (DQ review, Phase 4): 500 trucks, 2,000 open loads across every column and 20 loads waiting in a yard for their next driver, on the scale database.
@@ -10,12 +11,6 @@ import { Prisma, PrismaClient } from "@prisma/client";
  * The loads it adds are numbered DQP-… and are removed afterwards (and before, if a run was cut short).
  */
 const run = process.env.RUN_SCALE === "true";
-const PREFIX = "DQP-";
-const LOADS = 2_000;
-const HANDOFFS = 20;
-/** The fleet the review sized the queue for (DQ review M6): 500 trucks with about four open loads each. */
-const TRUCKS = 500;
-
 // One client for the whole run that counts what it sends: set before the desk's modules are loaded, so they all use it (lib/db reuses globalThis.prisma).
 let queries = 0;
 const client = new PrismaClient({ log: [{ emit: "event", level: "query" }] });
@@ -38,7 +33,6 @@ type Mods = {
 };
 let m: Mods;
 
-const removeSeed = () => client.load.deleteMany({ where: { loadNumber: { startsWith: PREFIX } } });
 
 describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 handoffs", () => {
   beforeAll(async () => {
@@ -64,51 +58,11 @@ describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 h
       recalledLoads: eventsMod.recalledLoads,
       shiftFlagsFor: shiftsMod.shiftFlagsFor
     };
-    await removeSeed();
-    const trucks = await client.vehicle.findMany({ where: { workspaceId: m.ws, archivedAt: null }, select: { id: true }, take: TRUCKS, orderBy: { name: "asc" } });
-    const drivers = await client.driver.findMany({ where: { workspaceId: m.ws, active: true }, select: { id: true }, orderBy: { name: "asc" } });
-    const day = 24 * 3600_000;
-    const now = Date.now();
-    // The columns, in the shares a busy afternoon has: nobody yet, picked, declined, sent, accepted, on the road.
-    const kind = (i: number) => (i < 500 ? "none" : i < 800 ? "ready" : i < 900 ? "declined" : i < 1300 ? "sent" : i < 1700 ? "accepted" : "rolling");
-    await client.load.createMany({
-      data: Array.from({ length: LOADS }, (_, i) => ({
-        workspaceId: m.ws,
-        loadNumber: `${PREFIX}${i}`,
-        vehicleId: trucks[i % trucks.length]!.id,
-        status: kind(i) === "accepted" ? "accepted" : kind(i) === "rolling" ? "in_progress" : "draft",
-        quotedRevenue: 1500,
-        loadedMiles: 400,
-        originAddress: "Dallas, TX",
-        destinationAddress: "Tulsa, OK"
-      }))
-    });
-    const loads = await client.load.findMany({ where: { loadNumber: { startsWith: PREFIX } }, select: { id: true, loadNumber: true } });
-    const index = (n: string | null) => Number((n ?? "").slice(PREFIX.length));
-    await client.stop.createMany({
-      data: loads.flatMap((l) => {
-        const at = now + (index(l.loadNumber) % 7) * day;
-        return [
-          { loadId: l.id, stopSequence: 1, stopType: "pickup", addressString: "Dallas, TX", lat: 32.78, lng: -96.8, timeWindowEarliest: new Date(at), timeWindowLatest: new Date(at + 2 * 3600_000) },
-          { loadId: l.id, stopSequence: 2, stopType: "delivery", addressString: "Tulsa, OK", lat: 36.15, lng: -95.99, timeWindowEarliest: new Date(at + 8 * 3600_000), timeWindowLatest: new Date(at + 10 * 3600_000) }
-        ];
-      })
-    });
-    const status: Record<string, string> = { ready: "draft", declined: "declined", sent: "dispatched", accepted: "accepted", rolling: "accepted" };
-    await client.assignment.createMany({
-      data: loads
-        .filter((l) => kind(index(l.loadNumber)) !== "none")
-        .map((l) => ({ loadId: l.id, driverId: drivers[index(l.loadNumber) % drivers.length]!.id, payKind: "cpm", payRate: new Prisma.Decimal(0.5), status: status[kind(index(l.loadNumber))]! }))
-    });
-    // The handoffs: loads on the road whose driver left them in a yard.
-    const rolling = loads.filter((l) => kind(index(l.loadNumber)) === "rolling").slice(0, HANDOFFS);
-    await client.handoff.createMany({
-      data: rolling.map((l, i) => ({ workspaceId: m.ws, loadId: l.id, type: "drop_hook", reason: "planned", state: "dropped", outLegSeq: 1, locationName: "Dallas yard", droppedAt: new Date(now - (i + 1) * 3600_000) }))
-    });
+    await seedOpenLoads(client, m.ws);
   }, 300_000);
 
   afterAll(async () => {
-    await removeSeed();
+    await removeOpenLoads(client);
     await client.$disconnect();
   }, 120_000);
 
@@ -119,7 +73,7 @@ describe.runIf(run)("the Dispatch queue at 500 trucks, 2,000 open loads and 20 h
   const page = async (before: boolean) => {
     const open = before ? undefined : m.readBoardLoads(m.ws, "open", null);
     // The drivers off duty on a coming stop (Schedules Phase 3) are read from the same open loads, beside the rest.
-    const [rows, , waiting] = await Promise.all([m.listBoardRows(m.ws, "open", null, open), m.getAlerts(new Date(), m.ws, "shell", undefined, null, open), m.openHandoffs(m.ws, null), m.linkStall(m.ws), open ? open.then((l) => m.shiftFlagsFor(l, Date.now(), m.ws)) : null]);
+    const [rows, , waiting] = await Promise.all([m.listBoardRows(m.ws, "open", null, open), m.getAlerts(new Date(), m.ws, "open", null, open), m.openHandoffs(m.ws, null), m.linkStall(m.ws), open ? open.then((l) => m.shiftFlagsFor(l, Date.now(), m.ws)) : null]);
     await m.recalledLoads(
       rows.map((r) => r.id),
       m.ws

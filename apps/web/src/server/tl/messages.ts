@@ -11,6 +11,7 @@ import { enqueueMessage } from "@/server/bridge/messages";
 import { driverMode } from "@/server/bridge/outbox";
 import { senderNameOf, type LinkItem } from "@/lib/driver-messages";
 import { currentActor } from "./identity";
+import { clearMessageNotices } from "./notice-write";
 
 /**
  * The desk's messages: one thread per driver. Everything here is the desk's own record (the carrier owns it, D4). For a driver linked to the TrueLane phone app, a sent message is
@@ -273,5 +274,7 @@ export async function markThreadRead(driverId: string, workspaceId = currentWork
   const limit = allowed !== undefined ? allowed : await currentAllowed(workspaceId);
   const only = ids ? { id: { in: ids.slice(0, THREAD_WINDOW_MAX) } } : {};
   const res = await prisma.message.updateMany({ where: { ...only, direction: "in", readAt: null, thread: { driverId, workspaceId, ...(limit == null ? {} : { driver: terminalIs(limit) }) } }, data: { readAt: new Date() } });
+  // Read to the end: the news that they wrote is dealt with, for everyone.
+  if (res.count > 0 && (await prisma.message.count({ where: { direction: "in", readAt: null, thread: { driverId, workspaceId } } })) === 0) await clearMessageNotices(workspaceId, driverId);
   return res.count;
 }

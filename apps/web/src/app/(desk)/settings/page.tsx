@@ -19,6 +19,10 @@ import { BackSolicitForm } from "@/components/desk/back-solicit-form";
 import { backSolicitMonths } from "@/server/tl/back-solicit";
 import { SignalSettingsForm } from "@/components/desk/signal-settings-form";
 import { getSignalSettings } from "@/server/tl/signals";
+import { NotifySettingsForm } from "@/components/desk/notify-settings";
+import { noticePerson, notifySettings } from "@/server/tl/notices";
+import { DEVICE_COOKIE, pushKeys } from "@/lib/push";
+import { pushDevices } from "@/server/tl/push-devices";
 import { channelWords, configuredChannels } from "@/server/notify";
 import {
   MAX_SLEEP_MINUTES,
@@ -48,6 +52,8 @@ import { currentAllowed } from "@/server/tl/scope";
 import { dateTime } from "@/lib/desk-format";
 import { PLANS, priceText } from "@/lib/plans";
 import { TeamCard } from "@/components/desk/team-card";
+import { RoleNotifyCard } from "@/components/desk/role-notify-card";
+import { roleNotifySettings } from "@/server/tl/notify-roles";
 import { FactoringTermsForm } from "@/components/desk/factoring-terms-form";
 import { getFactoringTerms, termsForm } from "@/server/partners/factoring-terms";
 import { TerminalsCard } from "@/components/desk/terminals-card";
@@ -98,7 +104,14 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const integrationsOrigin = host ? `${headers().get("x-forwarded-proto") ?? "https"}://${host}` : "";
   const [row, kpi, company, plan, partners, members] = await Promise.all([getStoredThresholds(), getDeskKpi({ period: "4w", compare: false }), getCompany(), planSummary(), partnerStatus(), listMembers()]);
   const signalSettings = await getSignalSettings();
+  // How the person themselves is told: everyone has this tab, and only what is theirs to hear is on it.
+  const notifyPerson = await noticePerson();
+  const notify = notifyPerson ? await notifySettings(notifyPerson) : null;
+  // Pop-ups with the desk closed (Alerts review Phase 7): the server's public key, and the browsers this person has it on for.
+  const closedDesk = { publicKey: pushKeys(process.env)?.publicKey ?? null, devices: notifyPerson ? await pushDevices(notifyPerson, cookies().get(DEVICE_COOKIE)?.value ?? null) : [] };
   const moneyMoving = admin ? await moneyMovingState(currentWorkspaceId()) : null;
+  // What each role is told: the admin's (Alerts review Phase 4).
+  const roleNotify = admin ? await roleNotifySettings() : null;
   // The read API's keys are the admin's: nobody else is shown that they exist.
   const apiKeys = admin ? await listApiKeys(currentWorkspaceId()) : null;
   const readApi = admin ? await checkFeature("read_api", currentWorkspaceId()) : null;
@@ -203,6 +216,11 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
       <Card title="Team" className="tl-card">
         <TeamCard rows={members.map((m) => ({ id: m.id, email: m.email, name: m.name, role: m.role, grants: m.grants, signedIn: m.signedIn, you: m.email === me.email, scope: m.scope }))} regions={regionData.regions.map((r) => ({ id: r.id, name: r.name }))} terminals={terminals.map((t) => t.name)} canEdit={can(me.role, me.grants, "admin")} seats={{ used: seats.used, limit: seats.limit }} />
       </Card>
+      {roleNotify ? (
+        <Card title="What each role is told" className="tl-card">
+          <RoleNotifyCard settings={roleNotify} />
+        </Card>
+      ) : null}
     </>
   );
   // The accounts and the journal: the admin sets the accounts (under Integrations); the billing office reads them and downloads the journal (its own tab when it is not an admin).
@@ -495,6 +513,7 @@ export default async function SettingsPage({ searchParams }: { searchParams?: { 
   const tabs: SettingsTab[] = [
     ...(admin ? [{ key: "company", label: "Company", panel: companyTab }, { key: "plan", label: "Plan", panel: planTab }, { key: "team", label: "Team", panel: teamTab }, { key: "terminals", label: "Terminals", panel: terminalsTab }, { key: "regions", label: "Regions", panel: regionsTab }, { key: "integrations", label: "Integrations", panel: integrationsTab }] : []),
     ...(!admin && can(me.role, me.grants, "bill") ? [{ key: "accounting", label: "Accounting", panel: accountingCards }] : []),
+    ...(notify ? [{ key: "notifications", label: "Notifications", panel: <NotifySettingsForm settings={notify} closed={closedDesk} /> }] : []),
     { key: "display", label: "Display", panel: displayTab },
     { key: "rules", label: "Rules", panel: rulesTab }
   ];

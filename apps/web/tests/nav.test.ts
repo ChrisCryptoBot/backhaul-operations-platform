@@ -29,8 +29,11 @@ describe("the rail's counts are counts of something on the page", () => {
   test("Alerts counts what blocks, the same number as the page's Block tab, and shows nothing when nothing blocks", () => {
     expect(railPill("alerts", { ...none, alertsBlock: 10 })).toEqual({ n: 10, tone: "alert" });
     expect(railPill("alerts", none)).toBeNull();
-    // The shell reads open loads only. That is all a block rule reads too, so the two numbers are one number.
-    for (const r of RULES.filter((x) => x.level === "block")) expect(r.appliesTo, r.code).toMatch(/open loads|waiting for/i);
+    // The shell reads open loads only. That is all a block rule reads too, so the two numbers are one number; the two that are not about open loads (Alerts review Phase 5) are read in
+    // the header's scope as well (server/tl/alerts.ts: claims and the driver link in both), and tests/integration/alerts-p5 holds the two counts equal.
+    const READ_IN_BOTH = new Set(["CLAIM_DATE", "DRIVER_LINK_DOWN"]);
+    for (const r of RULES.filter((x) => x.level === "block" && !READ_IN_BOTH.has(x.code))) expect(r.appliesTo, r.code).toMatch(/open loads|waiting for/i);
+    for (const code of READ_IN_BOTH) expect(RULES.find((r) => r.code === code)?.level, code).toBe("block");
   });
 
   test("Invoices shows what is overdue first, else what is ready to bill", () => {

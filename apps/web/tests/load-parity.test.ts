@@ -66,7 +66,7 @@ describe("correcting waits and seals", () => {
 describe("the proof of delivery file", () => {
   const NOW = new Date("2026-10-31T12:00:00Z");
   const delivered = (daysAgo: number, over: Partial<AlertLoad> = {}): AlertLoad => ({
-    id: "L1", loadNumber: "L1", status: "completed", paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: null, verdict: null, stops: [], assignment: null,
+    id: "L1", loadNumber: "L1", status: "completed", paymentStatus: null, verdict: null, stops: [], assignment: null,
     completedAt: new Date(NOW.getTime() - daysAgo * 86_400_000), podStopsMissing: 1, deliveryStops: 1, ...over
   });
   const pod = (l: AlertLoad) => deriveAlerts([l], NOW).filter((a) => a.code === "MISSING_POD");

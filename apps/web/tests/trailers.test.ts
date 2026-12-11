@@ -111,7 +111,7 @@ describe("trailer rows from a file", () => {
 });
 
 describe("the trailer alert", () => {
-  const load = (over: Partial<AlertLoad> = {}): AlertLoad => ({ id: "L1", loadNumber: "L-1", status: "accepted", paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: null, verdict: null, stops: [], assignment: null, ...over });
+  const load = (over: Partial<AlertLoad> = {}): AlertLoad => ({ id: "L1", loadNumber: "L-1", status: "accepted", paymentStatus: null, verdict: null, stops: [], assignment: null, ...over });
   const codes = (l: AlertLoad) => deriveAlerts([l], now).filter((a) => a.code === "TRAILER_COMPLIANCE");
 
   test("a trailer that cannot go out blocks the open load it is on", () => {

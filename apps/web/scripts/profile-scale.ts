@@ -40,7 +40,7 @@ const steps: Array<[string, () => Promise<unknown>]> = [
   ["board", () => listBoardRows()],
   ["history", () => listHistory({})],
   ["history-search", () => listHistory({ q: "Customer 07" })],
-  ["alerts-shell", () => getAlerts(new Date(), undefined, "shell")],
+  ["alerts-open", () => getAlerts(new Date(), undefined, "open")],
   ["alerts-all", () => getAlerts(new Date(), undefined, "all")],
   ["planner", () => getPlannerData(Date.now())],
   ["trucks", () => listTrucksPage({})],

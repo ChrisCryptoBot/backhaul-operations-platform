@@ -6,7 +6,7 @@ const NOW = new Date("2027-03-10T15:00:00Z");
 const h = (n: number) => new Date(NOW.getTime() + n * 3_600_000);
 const driver = { id: "d1", name: "Pat", licenseNeed: "cdl" as const, cdlExpiry: h(24 * 400), medicalCardExpiry: h(24 * 400) };
 const load = (over: Partial<AlertLoad>): AlertLoad => ({
-  id: "L1", loadNumber: "L-1", status: "draft", paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: null, verdict: null, hasTruck: true,
+  id: "L1", loadNumber: "L-1", status: "draft", paymentStatus: null, verdict: null, hasTruck: true,
   stops: [{ timeWindowEarliest: h(-10), timeWindowLatest: h(-8), referenceNumbers: ["PU1"] }, { timeWindowEarliest: h(10), timeWindowLatest: h(12), referenceNumbers: ["DL1"] }],
   assignment: null, ...over
 });
@@ -15,7 +15,7 @@ const codes = (l: AlertLoad[]) => deriveAlerts(l, NOW).map((a) => `${a.loadId}:$
 describe("the alerts added for the desk's own gaps", () => {
   test("a pickup window that closed with the driver holding the load and no pickup entered is late to pickup; once the load is on the road it is not", () => {
     const sent = load({ assignment: { status: "dispatched", dispatchedAt: h(-30), driver } });
-    expect(codes([sent])).toContain("L1:LATE_TO_PICKUP");
+    expect(codes([sent])).toEqual(["L1:SENT_NO_ANSWER"]); // never said yes: what is wrong is the answer, not the road
     expect(codes([load({ status: "accepted", assignment: { status: "accepted", dispatchedAt: h(-30), driver } })])).toContain("L1:LATE_TO_PICKUP");
     expect(codes([load({ status: "in_progress", assignment: { status: "in_progress", dispatchedAt: h(-30), driver } })])).not.toContain("L1:LATE_TO_PICKUP");
     expect(codes([load({ assignment: null })])).not.toContain("L1:LATE_TO_PICKUP"); // no driver: the pickup-no-driver block covers it

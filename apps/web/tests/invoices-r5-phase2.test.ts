@@ -115,7 +115,7 @@ describe("2.4 how long it has waited, on the desk's calendar", () => {
   });
 
   test("the Ready to invoice alert says the same age", () => {
-    const load: AlertLoad = { id: "l1", loadNumber: "DM-1", status: "completed", paymentStatus: null, invoiceNumber: null, invoicedAt: null, payTermsDays: 30, verdict: "accept", stops: [], assignment: null, completedAt: new Date("2026-11-14T20:00:00Z") };
+    const load: AlertLoad = { id: "l1", loadNumber: "DM-1", status: "completed", paymentStatus: null, verdict: "accept", stops: [], assignment: null, completedAt: new Date("2026-11-14T20:00:00Z") };
     const a = deriveAlerts([load], NOW).find((x) => x.code === "READY_TO_INVOICE")!;
     expect(a.message).toBe("Delivered 6 days ago and not invoiced yet.");
     const undated = deriveAlerts([{ ...load, completedAt: null }], NOW).find((x) => x.code === "READY_TO_INVOICE")!;

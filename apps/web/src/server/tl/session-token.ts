@@ -10,6 +10,9 @@ export const MIN_SECRET_LENGTH = 32;
 const b64urlEncode = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const mac = (body: string, secret: string) => createHmac("sha256", secret).update(body).digest("hex");
 
+/** How the cookie is set, wherever one is. */
+export const SESSION_COOKIE_OPTIONS = () => ({ httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/", maxAge: SESSION_TTL_SECONDS });
+
 export const usableSecret = (secret: string | undefined): secret is string => typeof secret === "string" && secret.length >= MIN_SECRET_LENGTH;
 
 export function signSession(p: Omit<SessionPayload, "exp">, secret: string, nowMs = Date.now(), ttlSeconds = SESSION_TTL_SECONDS): string {

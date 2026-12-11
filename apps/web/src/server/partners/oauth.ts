@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { OAUTH_PROVIDERS, REFRESH_LEASE_MS, STATE_TTL_MS, authorizeUrl, callbackPath, cleanAccountId, needsRefresh } from "@/lib/oauth";
 import { recordAudit } from "@/server/tl/audit";
+import { noticeForConnection } from "@/server/tl/notice-write";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { CAPABILITY_LABEL, providerConfigured } from "@/truelane/partners/contract";
 import { liveExchanger, sandboxExchanger, type OAuthExchanger } from "./adapters/oauth-exchange";
@@ -182,7 +183,9 @@ async function expire(id: string, provider: string, workspaceId: string, why: st
   const capability = capabilityOf(provider);
   await prisma.$transaction(async (tx) => {
     await tx.partnerOAuthToken.update({ where: { id }, data: { status: "expired", refreshingUntil: null, lastError: why.slice(0, 300) } });
-    if (capability) await tx.partnerConnection.updateMany({ where: { workspaceId, capability, provider, status: "connected" }, data: { status: "error", lastError: `Sign in to ${providerName(provider)} again.` } });
+    if (!capability) return;
+    const stopped = await tx.partnerConnection.updateMany({ where: { workspaceId, capability, provider, status: "connected" }, data: { status: "error", lastError: `Sign in to ${providerName(provider)} again.` } });
+    if (stopped.count > 0) await noticeForConnection({ workspaceId, capability, provider, name: providerName(provider), now: new Date() }, tx);
   });
 }
 

@@ -1,11 +1,11 @@
 import Link from "next/link";
 import React from "react";
-import { LEVEL_LABEL, type AlertLevel } from "@/lib/alerts";
+import { LEVEL_LABEL, alertHref, subjectOf, type AlertCode, type AlertLevel } from "@/lib/alerts";
 import { ageText, type SignalState } from "@/lib/signals";
 import { PageHead, Tabs } from "@/components/desk/ui";
 import { DataTable, type Column } from "@/components/desk/data-table";
 import { EmptyState } from "@/components/desk/kit/states";
-import { CanGate } from "@/components/desk/kit/can-gate";
+import { mayActOnAlert } from "@/lib/notify-catalog";
 import { AcknowledgeSignalButton } from "@/components/desk/acknowledge-signal";
 import { Pager } from "@/components/desk/pager";
 import { signalCounts, listSignals, syncSignalsIfStale, SIGNAL_PAGE_SIZE, type SignalRow } from "@/server/tl/signals";
@@ -25,6 +25,7 @@ const SENT_STATE: Record<string, string> = { sent: "Sent", failed: "Failed", que
 const CHANNEL_NAME: Record<string, string> = { sandbox: "Simulator", webhook: "Webhook", resend: "Email", slack: "Slack" };
 
 const TONE: Record<AlertLevel, string> = { block: "bad", warn: "warn", info: "info" };
+const SUBJECT_WORD = { load: "Load", driver: "Driver", trailer: "Trailer", fleet: "Whole fleet" } as const;
 
 /** How long it has stayed (or stayed, for one that cleared): "New", "12 days", "a moment". */
 function stayed(s: SignalRow, now: number): string {
@@ -59,10 +60,18 @@ export default async function SignalsPage({ searchParams }: { searchParams?: { s
   const terminal = await currentTerminal();
   // What went out, and the weekly report, are whole-desk information: only a person who is not limited to some terminals has them (whatever they have chosen to look at in the header).
   const seesAll = (await currentAllowed()) == null;
-  const sentView = seesAll && searchParams?.status === "sent";
+  // What a customer owes is for someone with figures (Chris, Alerts Q1): those signals, and the messages sent about them, are not on a viewer's or a driver manager's page.
+  const seesAr = (await checkAccess("figures")).ok;
+  // A driver's escrow and the fleet's fuel tax are for someone who sees billing details (Alerts review Phase 5).
+  const seesPay = (await checkAccess("billing_details")).ok;
+  // Who may say they are on each one (Alerts review 4.2): the button shows only on the signals that are theirs to pick up.
+  const read = await checkAccess("read");
+  const actor = read.ok ? { role: read.identity.role, grants: read.identity.grants } : null;
+  const seesSent = seesAll && seesAr;
+  const sentView = seesSent && searchParams?.status === "sent";
   const status = STATUSES.find((s) => s === searchParams?.status) ?? "open";
   const level = LEVELS.find((l) => l === searchParams?.level) ?? null;
-  const [counts, list, access, sent] = await Promise.all([signalCounts(terminal), sentView ? Promise.resolve({ rows: [], total: 0, page: 1, pageSize: SIGNAL_PAGE_SIZE }) : listSignals({ status, level, page: Number(searchParams?.page) || 1 }, terminal), checkAccess("admin"), sentView ? listNotifications(50) : Promise.resolve([])]);
+  const [counts, list, access, sent] = await Promise.all([signalCounts(terminal, undefined, seesAr, seesPay), sentView ? Promise.resolve({ rows: [], total: 0, page: 1, pageSize: SIGNAL_PAGE_SIZE }) : listSignals({ status, level, page: Number(searchParams?.page) || 1 }, terminal, undefined, seesAr, seesPay), checkAccess("admin"), sentView ? listNotifications(50) : Promise.resolve([])]);
   const now = Date.now();
   const query = (over: { status?: string; level?: string | null; page?: number }) => {
     const p = new URLSearchParams();
@@ -94,7 +103,7 @@ export default async function SignalsPage({ searchParams }: { searchParams?: { s
         ) : null}
       </PageHead>
       <div className="dt-toolbar">
-        <Tabs view active={sentView ? "sent" : status} label="Status" hrefFor={(k) => query({ status: k, page: 1, level: null })} items={[...STATUSES.map((s) => ({ key: s, label: STATUS_LABEL[s], count: counts[s] })), ...(seesAll ? [{ key: "sent", label: "Sent" }] : [])]} />
+        <Tabs view active={sentView ? "sent" : status} label="Status" hrefFor={(k) => query({ status: k, page: 1, level: null })} items={[...STATUSES.map((s) => ({ key: s, label: STATUS_LABEL[s], count: counts[s] })), ...(seesSent ? [{ key: "sent", label: "Sent" }] : [])]} />
         {sentView ? null : <Tabs active={level ?? "all"} label="Level" hrefFor={(k) => query({ level: k === "all" ? null : k, page: 1 })} items={[{ key: "all", label: "Every level" }, ...LEVELS.map((l) => ({ key: l, label: LEVEL_LABEL[l], ...(status === "open" ? { count: counts.byLevel[l] } : {}) }))]} />}
         <span className="dt-spacer" />
         <span className="dt-count">{sentView ? `${sent.length} sent` : `${list.total} ${list.total === 1 ? "signal" : "signals"}`}</span>
@@ -129,10 +138,11 @@ export default async function SignalsPage({ searchParams }: { searchParams?: { s
           }
           rows={list.rows.map((s) => ({
             id: s.id,
-            href: s.loadId ? `/loads/${s.loadId}` : undefined,
+            href: alertHref({ key: s.key, loadId: s.loadId, code: s.code as AlertCode }),
             cells: {
               level: <span className="t-st" data-tone={TONE[s.level]}>{LEVEL_LABEL[s.level]}</span>,
-              load: s.loadId ? <Link href={`/loads/${s.loadId}`}>{s.loadNumber ?? "Load"}</Link> : "Desk",
+              // A driver's, a trailer's or the fleet's (Phase 5) names which, and opens its page.
+              load: <Link href={alertHref({ key: s.key, loadId: s.loadId, code: s.code as AlertCode })}>{s.loadId ? (s.loadNumber ?? "Load") : SUBJECT_WORD[subjectOf(s).kind]}</Link>,
               what: (
                 <span className="cut" title={`${s.title}. ${s.detail}`}>
                   {s.detail}
@@ -143,11 +153,7 @@ export default async function SignalsPage({ searchParams }: { searchParams?: { s
               back: s.reopenCount > 0 ? s.reopenCount : <span className="dim">—</span>,
               owner: s.ackedBy ?? <span className="dim">no one yet</span>,
               cleared: s.resolvedAt ? dateTime(s.resolvedAt) : "—",
-              act: (
-                <CanGate caps={["dispatch"]}>
-                  <AcknowledgeSignalButton id={s.id} />
-                </CanGate>
-              )
+              act: actor && s.status === "open" && mayActOnAlert(s.code, s.level, actor) ? <AcknowledgeSignalButton id={s.id} /> : null
             }
           }))}
         />

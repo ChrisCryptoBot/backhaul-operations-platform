@@ -1,3 +1,4 @@
+import { activeTz } from "./tz";
 import { parseCentralLocal, toCentralLocal } from "./zoned";
 
 /**
@@ -10,15 +11,15 @@ const DAY_MS = 86_400_000;
 /** "2026-10-31T17:00" read as a calendar date only, as a UTC day number. */
 const dayNumber = (local: string): number => Date.UTC(Number(local.slice(0, 4)), Number(local.slice(5, 7)) - 1, Number(local.slice(8, 10))) / DAY_MS;
 
-/** Whole calendar days on the desk's calendar from one moment to a later one (negative when it is earlier). */
-export const deskDaysBetween = (from: Date, to: Date): number => Math.round(dayNumber(toCentralLocal(to.getTime())) - dayNumber(toCentralLocal(from.getTime())));
+/** Whole calendar days on the desk's calendar (`tz`, the carrier's own zone) from one moment to a later one (negative when it is earlier). */
+export const deskDaysBetween = (from: Date, to: Date, tz: string = activeTz()): number => Math.round(dayNumber(toCentralLocal(to.getTime(), tz)) - dayNumber(toCentralLocal(from.getTime(), tz)));
 
 /**
  * How long ago something happened, in calendar days on the desk's own calendar (Invoices review 2.4: what is waiting to be invoiced, the oldest first). "today", "yesterday", "6 days ago";
  * never "0 days". A load delivered at 11 pm is a day old at 1 am, as the carrier counts days.
  */
-export const daysAgoWords = (at: Date, now: Date = new Date()): string => {
-  const n = Math.max(0, deskDaysBetween(at, now));
+export const daysAgoWords = (at: Date, now: Date = new Date(), tz: string = activeTz()): string => {
+  const n = Math.max(0, deskDaysBetween(at, now, tz));
   return n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
 };
 

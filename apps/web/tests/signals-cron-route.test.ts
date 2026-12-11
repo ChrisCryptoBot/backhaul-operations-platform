@@ -9,8 +9,10 @@ import { isPublicPath } from "@/lib/auth-route";
 const COUNTS = {
   workspaces: 2,
   channels: 1,
-  signals: { created: 3, seen: 9, reopened: 1, resolved: 2, escalated: 0 },
+  signals: { created: 3, seen: 9, reopened: 1, resolved: 2, escalated: 0, movedUp: 0 },
   notified: { channels: 1, due: 4, sent: 4, failed: 0, waiting: 0, skipped: 0 },
+  emailed: { away: 0, summaries: 0, refused: 0 },
+  pushed: { sent: 0, gone: 0, failed: 0 },
   reports: { off: 0, no_channel: 0, not_due: 1, already_sent: 0, sent: 1, failed: 0, waiting: 0 },
   failed: 0
 };

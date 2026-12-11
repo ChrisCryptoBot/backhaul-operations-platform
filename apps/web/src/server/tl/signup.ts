@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { noticeForAccountRequest } from "./notice-write";
 import { callTime, checkRequest, kindFor, parseTrucks, type RequestErrors, type RequestValues, type SignupKind } from "@/lib/signup";
 
 /**
@@ -35,6 +36,8 @@ export async function saveSignupRequest(v: RequestValues): Promise<SaveRequestRe
     },
     select: { id: true }
   });
+  // The request is kept either way: failing to say so never fails it.
+  await noticeForAccountRequest().catch(() => undefined);
   return { ok: true, id: row.id, kind, repeat: false };
 }
 

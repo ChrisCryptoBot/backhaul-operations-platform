@@ -75,6 +75,11 @@ export async function removeMember(id: string, now = new Date(), workspaceId = c
     if (!m) return { ok: false as const, error: "That person is not on this desk." };
     if (m.role === "admin" && (await adminsOf(tx, workspaceId)) <= 1) return { ok: false as const, error: "A desk keeps one admin. Make someone else an admin first." };
     await tx.member.delete({ where: { id } });
+    // How they were told, what they had read and what they followed go with them (a person's key is their member id; it is no foreign key, as a demo person has none).
+    await tx.personNotify.deleteMany({ where: { workspaceId, person: id } });
+    await tx.noticeRead.deleteMany({ where: { person: id } });
+    await tx.loadFollow.deleteMany({ where: { person: id } });
+    await tx.pushDevice.deleteMany({ where: { workspaceId, person: id } });
     await recordAudit({ entity: "settings", action: "member_removed", summary: `${m.name} (${m.email}) removed from the desk`, before: { Name: m.name, Email: m.email, Role: ROLE_LABEL[m.role as Role] }, after: null, at: now, workspaceId }, tx);
     return { ok: true as const, id };
   });

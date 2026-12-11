@@ -53,6 +53,11 @@ export function SettingsTabs({ tabs, initial, anchors = {} }: { tabs: SettingsTa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A link to a tab, followed while this page is already open (the bell's).
+  React.useEffect(() => {
+    if (initial) open(initial, false);
+  }, [initial, open]);
+
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;

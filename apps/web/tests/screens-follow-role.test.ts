@@ -32,7 +32,6 @@ const GATED: Array<{ page: string; uses: string[]; caps: Capability[] }> = [
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<MergeCustomer"], caps: ["admin"] },
   { page: "src/app/(desk)/customers/[id]/page.tsx", uses: ["<CreditTermsForm", "<RefundCredit"], caps: ["bill"] },
   { page: "src/app/(desk)/loads/page.tsx", uses: ["<RestoreLoadButton"], caps: ["dispatch"] },
-  { page: "src/app/(desk)/signals/page.tsx", uses: ["<AcknowledgeSignalButton"], caps: ["dispatch"] },
   { page: "src/app/(desk)/detention/[loadId]/page.tsx", uses: ["<EvidenceDecide"], caps: ["figures"] }
 ];
 
@@ -54,6 +53,10 @@ describe("screens switch off the controls a role cannot use", () => {
       }
     });
   }
+
+  it("Signals offers I'm on it to whoever may act on that alert, by the server's own rule (Alerts review 4.2)", () => {
+    expect(src("src/app/(desk)/signals/page.tsx")).toMatch(/mayActOnAlert\(s\.code, s\.level, actor\) \? <AcknowledgeSignalButton/);
+  });
 
   it("the gate is the same rule as the server's: someone the server would refuse is switched off", () => {
     // The viewer and the billing office cannot dispatch; a dispatcher and an admin can.
@@ -170,19 +173,34 @@ describe("screens switch off the controls a role cannot use", () => {
     expect(src("src/app/(desk)/kpi/page.tsx")).toMatch(/\{arAccess\.ok \? \(\s*<li>\s*<Link href="\/invoices">Still out/);
     expect(src("src/app/(desk)/kpi/report/page.tsx")).toContain("{!arAccess.ok ? null : <h2>Money owed</h2>}");
     expect(src("src/app/(desk)/customers/[id]/page.tsx")).toContain('{arAccess.ok ? <Stat label="Still out"');
-    expect(src("src/app/(desk)/alerts/page.tsx")).toContain("alertsFor(all.alerts, figures.ok)");
+    expect(src("src/app/(desk)/alerts/page.tsx")).toContain("alertsFor(all.alerts, figures.ok, pay.ok)");
     const drawer = src("src/components/desk/load-view.tsx");
     expect(drawer).toContain('const seesAr = may("figures")');
     expect(drawer).toContain('{seesAr ? gate(invoiceSec, "bill") : null}');
     expect(drawer).toContain("{load.paymentStatus && seesAr ? (");
-    expect(drawer).toContain("alertsFor(byLoad.get(id) ?? [], seesAr)");
+    expect(drawer).toContain("alertsFor(loadAlerts, seesAr)");
   });
 
-  it("an overdue invoice is not an alert for someone without figures; every other alert is", () => {
+  it("what a customer owes or can be billed is not an alert for someone without figures; every other alert is (Alerts Q1, Q2)", () => {
     const a = (code: Alert["code"]): Alert => ({ key: code, code, level: "warn", loadId: "L", loadNumber: null, message: "" });
-    const all = [a("INVOICE_OVERDUE"), a("READY_TO_INVOICE")];
-    expect(alertsFor(all, true).map((x) => x.code)).toEqual(["INVOICE_OVERDUE", "READY_TO_INVOICE"]);
+    const all = [a("INVOICE_OVERDUE"), a("DETENTION_UNBILLED"), a("READY_TO_INVOICE")];
+    expect(alertsFor(all, true).map((x) => x.code)).toEqual(["INVOICE_OVERDUE", "DETENTION_UNBILLED", "READY_TO_INVOICE"]);
     expect(alertsFor(all, false).map((x) => x.code)).toEqual(["READY_TO_INVOICE"]);
+    // The Dispatch strip counts, and Signals keeps, only what the person could read on Alerts; the header never reads invoices for a count.
+    expect(src("src/app/(desk)/dispatch/page.tsx")).toContain("alertsFor(everyAlert, seesAr)");
+    const signals = src("src/app/(desk)/signals/page.tsx");
+    // And a driver's escrow or the fleet's fuel tax only with billing details (Alerts review Phase 5).
+    expect(signals).toContain("signalCounts(terminal, undefined, seesAr, seesPay)");
+    expect(signals).toContain('const seesPay = (await checkAccess("billing_details")).ok;');
+    expect(signals).toContain("terminal, undefined, seesAr, seesPay)");
+    expect(signals).toContain('const sentView = seesSent && searchParams?.status === "sent"');
+    expect(src("src/server/tl/shell.ts")).not.toContain("alertsWarn");
+  });
+
+  it("only a person who may dispatch is offered Handled, and the server asks again", () => {
+    expect(src("src/app/(desk)/alerts/page.tsx")).toContain('checkAccess("dispatch")');
+    expect(src("src/components/desk/load-view.tsx")).toContain('action={may("dispatch") ?');
+    expect(src("src/app/(desk)/actions.ts")).toMatch(/clearLinkFlagAction[^\n]*\n\s+await requireCan\("dispatch"\);/);
   });
 
   it("IFTA is the billing office's and the whole fleet's: bill on every page, action and file, and nothing for someone limited to some terminals (IFTA review M2)", () => {

@@ -4,7 +4,7 @@ import { reminderText } from "@/lib/invoicing";
 import { moneyState } from "@/lib/money-state";
 import { factorInvoice } from "@/server/partners/factoring";
 import { listPayroll, sendToPayroll } from "@/server/partners/payroll";
-import { getAlerts } from "@/server/tl/alerts";
+import { getLoadAlerts } from "@/server/tl/alerts";
 import { getDetentionRecovery, unwaiveDetention, waiveDetention } from "@/server/tl/detention";
 import { buildExport } from "@/server/tl/exports";
 import { getInvoice, invoiceLoad, markLoadPaid, recordChase } from "@/server/tl/invoicing";
@@ -132,8 +132,8 @@ describe.skipIf(!run)("invoices, settlements and payroll readiness on the demo d
     expect(houstonOnly.totalUnbilled).toBe(60);
 
     // Before waiving, DETENTION_UNBILLED is open on the paid load whose detention was left off the invoice.
-    const alertsBefore = await getAlerts(NOW, W, "open", dallasLoad.id);
-    expect(alertsBefore.alerts.some((a) => a.loadId === dallasLoad.id && a.code === "DETENTION_UNBILLED")).toBe(true);
+    const alertsBefore = await getLoadAlerts(dallasLoad.id, NOW, W);
+    expect(alertsBefore.some((a) => a.code === "DETENTION_UNBILLED")).toBe(true);
 
     // Short reason refused; concurrent double-click waives once; real reason recorded on the load and clears both recovery list and alert cache immediately.
     expect(await waiveDetention(dallasLoad.id, "no", NOW, W)).toMatchObject({ ok: false });
@@ -154,8 +154,8 @@ describe.skipIf(!run)("invoices, settlements and payroll readiness on the demo d
     expect(dallasAfter.unbilledLoads).toBe(0);
     expect(dallasAfter.totalUnbilled).toBe(0);
 
-    const alertsAfter = await getAlerts(new Date(NOW.getTime() + 3000), W, "open", dallasLoad.id);
-    expect(alertsAfter.alerts.some((a) => a.loadId === dallasLoad.id && a.code === "DETENTION_UNBILLED")).toBe(false);
+    const alertsAfter = await getLoadAlerts(dallasLoad.id, new Date(NOW.getTime() + 3000), W);
+    expect(alertsAfter.some((a) => a.code === "DETENTION_UNBILLED")).toBe(false);
 
     // Unwaive restores unbilled detention to recovery list and alerts, and writes an audit trail entry.
     expect(await unwaiveDetention(dallasLoad.id, "no", new Date(NOW.getTime() + 4000), W)).toMatchObject({ ok: false });
@@ -170,8 +170,8 @@ describe.skipIf(!run)("invoices, settlements and payroll readiness on the demo d
     expect(dallasRestored.unbilledLoads).toBe(1);
     expect(dallasRestored.totalUnbilled).toBe(120);
 
-    const alertsRestored = await getAlerts(new Date(NOW.getTime() + 7000), W, "open", dallasLoad.id);
-    expect(alertsRestored.alerts.some((a) => a.loadId === dallasLoad.id && a.code === "DETENTION_UNBILLED")).toBe(true);
+    const alertsRestored = await getLoadAlerts(dallasLoad.id, new Date(NOW.getTime() + 7000), W);
+    expect(alertsRestored.some((a) => a.code === "DETENTION_UNBILLED")).toBe(true);
 
     await prisma.load.deleteMany({ where: { id: { in: [dallasLoad.id, houstonLoad.id] } } });
   });

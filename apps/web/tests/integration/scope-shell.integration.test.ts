@@ -87,7 +87,7 @@ describe.skipIf(!run)("the header, alerts and messages follow the scope", () => 
     const dallas = await getAlertsInTerminal(["Dallas"], NOW, W);
     const memphis = await getAlertsInTerminal(["Memphis"], NOW, W);
     const everything = await getAlerts(NOW, W, "all");
-    const ofLoad = async (a: { loadId: string }[]) => (await prisma.load.findMany({ where: { id: { in: a.map((x) => x.loadId) } }, select: { loadNumber: true } })).map((l) => l.loadNumber ?? "").sort();
+    const ofLoad = async (a: { loadId: string | null }[]) => (await prisma.load.findMany({ where: { id: { in: a.flatMap((x) => (x.loadId ? [x.loadId] : [])) } }, select: { loadNumber: true } })).map((l) => l.loadNumber ?? "").sort();
     const d = await ofLoad(dallas.alerts);
     const m = await ofLoad(memphis.alerts);
     expect(d.length).toBeGreaterThan(0);

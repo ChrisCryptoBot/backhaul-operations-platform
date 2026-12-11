@@ -5,7 +5,7 @@ import { currentTerminal } from "@/server/tl/terminal";
 import { getAlerts } from "@/server/tl/alerts";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { checkAccess } from "@/server/tl/access";
-import { topLevel, type Alert } from "@/lib/alerts";
+import { alertsByLoad, alertsFor, topLevel, type Alert } from "@/lib/alerts";
 import { Card, PageHead, RowLink } from "@/components/desk/ui";
 import { AssignButton } from "@/components/desk/assign-modal";
 import { SendButton } from "@/components/desk/send-button";
@@ -195,7 +195,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   // The open loads are read once for the board and the alerts both (DQ review M6: at 2,000 open loads each read was about a second).
   const open = readBoardLoads(ws, "open", terminal);
   // Schedules plan Phase 3 (Q5 = A): the loads whose driver is off duty on a coming stop, read from the same open loads (only their drivers' schedules are added).
-  const [rows, { alerts, byLoad }, dispatchAccess, quoteAccess, waiting, stall, offDuty] = await Promise.all([listBoardRows(ws, "open", terminal, open), getAlerts(new Date(), ws, "shell", undefined, terminal, open), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws), open.then((l) => shiftFlagsFor(l, Date.now(), ws))]);
+  const [rows, { alerts: everyAlert }, dispatchAccess, quoteAccess, waiting, stall, offDuty] = await Promise.all([listBoardRows(ws, "open", terminal, open), getAlerts(new Date(), ws, "open", terminal, open), checkAccess("dispatch"), checkAccess("quote"), openHandoffs(ws, terminal), linkStall(ws), open.then((l) => shiftFlagsFor(l, Date.now(), ws))]);
   const now = Date.now();
   // The filters live in the address, so they survive a refresh and a trip elsewhere and back. The day is the carrier's.
   const filter = readQueueFilter(searchParams);
@@ -224,11 +224,16 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
   const sent = placed.filter((p) => p.col === "sent").sort((x, y) => bySoonest(x.r, y.r));
   const road = placed.filter((p) => p.col === "moving").sort((x, y) => byMoving(x.r, y.r));
   // The alerts are said once, on the Alerts page and on each load below; here they are a count and a way in, so the three columns are what is on screen.
+  // Only what this person would find behind the link: what a customer owes is for someone with figures (Chris, Invoices Q-1A).
+  const seesAr = (await checkAccess("figures")).ok;
+  const alerts = alertsFor(everyAlert, seesAr);
+  const byLoad = alertsByLoad(alerts);
   const blocks = alerts.filter((a) => a.level === "block");
   const warns = alerts.filter((a) => a.level === "warn");
   const unsent = blocks.filter((a) => a.code === "PICKUP_NO_DRIVER").length;
   const clashes = blocks.filter((a) => a.code === "DOUBLE_BOOKED" || a.code === "TRUCK_DOUBLE_BOOKED").length;
-  const other = blocks.length - unsent - clashes;
+  const silent = blocks.filter((a) => a.code === "SENT_NO_ANSWER").length;
+  const other = blocks.length - unsent - clashes - silent;
   const shownOf = (param: string | undefined) => Math.max(COLUMN_STEP, Math.min(Number.parseInt(param ?? "", 10) || COLUMN_STEP, 5_000));
   const limits = { needs: shownOf(searchParams?.needs), sent: shownOf(searchParams?.sent), road: shownOf(searchParams?.road), yard: shownOf(searchParams?.yard) };
   const moreHref = (column: keyof typeof limits) => {
@@ -265,6 +270,7 @@ export default async function DispatchPage({ searchParams }: { searchParams?: { 
           <span>
             {[
               unsent > 0 ? `${unsent} ${unsent === 1 ? "pickup" : "pickups"} with no driver sent` : null,
+              silent > 0 ? `${silent} ${silent === 1 ? "pickup" : "pickups"} close with no answer` : null,
               clashes > 0 ? `${clashes} on overlapping loads` : null,
               other > 0 ? `${other} other` : null,
               blocks.length > 0 && warns.length > 0 ? `${warns.length} more to look at soon` : null

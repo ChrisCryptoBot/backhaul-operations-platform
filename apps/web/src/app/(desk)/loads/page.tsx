@@ -116,7 +116,7 @@ export default async function LoadsPage({ searchParams }: { searchParams?: Param
   const [openAll, { byLoad }, hist, dispatchAccess, billAccess] = await Promise.all([
     // The open rows also give History and Deleted their "Open" count under the same search; the alerts are only drawn on the open board (loads review 2026-12-05, L11).
     listBoardRows(currentWorkspaceId(), "open", terminal),
-    view === "open" ? getAlerts(new Date(), currentWorkspaceId(), "open", undefined, terminal) : Promise.resolve({ byLoad: new Map() } as Pick<Awaited<ReturnType<typeof getAlerts>>, "byLoad">),
+    view === "open" ? getAlerts(new Date(), currentWorkspaceId(), "open", terminal) : Promise.resolve({ byLoad: new Map() } as Pick<Awaited<ReturnType<typeof getAlerts>>, "byLoad">),
     view === "history" ? listHistory({ filter: histFilter, sort: histSort, q, page: Number(searchParams?.page) || 1, terminal, seesPay }) : Promise.resolve(null),
     checkAccess("dispatch"),
     checkAccess("bill")

@@ -75,6 +75,14 @@ export type EvaluateLoadRow = LoadRow & {
   marketBandFraction?: number;
 };
 
+/** What the verdict reads of a load: a list that only needs verdicts selects these and nothing else (alerts.ts). `quoteExtras` and `fuelTransactions` are read too when they are there. */
+export type VerdictLoad = Pick<
+  EvaluateLoadRow,
+  | "quotedRevenue" | "fuelSurcharge" | "fuelSurchargeUnit" | "factoringFeePct" | "insuranceRiderFlat" | "marketBenchmark"
+  | "pickupDeadheadMiles" | "loadedMiles" | "returnDeadheadMiles" | "isBackhaul" | "estimatedLoadedHours" | "dockWaitMinutes" | "stopsCount"
+  | "assignment" | "towingCpmAdjustment" | "permitEscortCost" | "marketBandFraction"
+>;
+
 /** A fuel purchase tied to the load, as the fuel card or its file reported it (`FuelTransaction`): the receipt. */
 export type LoadFuelPurchase = { gallons: unknown; pricePerGallon: unknown; amount: unknown };
 
@@ -113,7 +121,7 @@ export function fuelBasisOf(load: { quoteExtras?: unknown; fuelTransactions?: re
 }
 
 /** What a booked load kept of the quote's extra costs (`Load.quoteExtras`), for a row that did not come straight from the form. */
-function advancedOf(load: EvaluateLoadRow): { towing: number; permit: number; band: number } {
+function advancedOf(load: VerdictLoad): { towing: number; permit: number; band: number } {
   const raw = (load as { quoteExtras?: unknown }).quoteExtras;
   const x = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { towingPerMile?: unknown; permitEscort?: unknown; marketBandFraction?: unknown }) : {};
   const pos = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -204,7 +212,7 @@ export function resolveLabour(profile: CostProfileRow, assignment: EvaluateLoadR
 }
 
 export function evaluateTlLoad(
-  load: EvaluateLoadRow,
+  load: VerdictLoad,
   profile: CostProfileRow,
   vehicle: { mpg: Dec; fuelType?: string | null } | null
 ): LoadEvaluation & { fuelBasis: FuelBasis } {

@@ -192,7 +192,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: everyone sees Audit log in the rail (`lib/nav.ts:72`): should `viewer`, `driver_manager`, or plain `dispatcher` see money diffs (driver pay, TIN changes, invoice write-offs, payroll/settlement diffs) or secrets?; terminal fence on `/audit` and `/export/audit`.
+   For this module: everyone sees Audit log in the rail (`lib/nav.ts:74`): should `viewer`, `driver_manager`, or plain `dispatcher` see money diffs (driver pay, TIN changes, invoice write-offs, payroll/settlement diffs) or secrets?; terminal fence on `/audit` and `/export/audit`.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary

@@ -21,9 +21,6 @@ function load(over: Partial<AlertLoad> = {}): AlertLoad {
     loadNumber: "DM-1",
     status: "draft",
     paymentStatus: null,
-    invoiceNumber: null,
-    invoicedAt: null,
-    payTermsDays: 30,
     verdict: "accept",
     stops: [
       { timeWindowEarliest: at(3 * D), timeWindowLatest: at(3 * D + 3 * H), referenceNumbers: ["PU-1"] },
@@ -117,6 +114,44 @@ describe("deriveAlerts", () => {
     expect(a.message).toBe("Sent to Alex Rivera 9 h ago and no answer yet.");
   });
 
+  test("no answer with the pickup within the same hours is a block, however recently it was sent (Alerts Q3)", () => {
+    const sent = (from: number, to: number, over: Partial<AlertLoad> = {}) =>
+      load({ assignment: { status: "dispatched", dispatchedAt: at(-H / 2), driver: driver() }, stops: [{ timeWindowEarliest: at(from), timeWindowLatest: at(to), referenceNumbers: ["x"] }], ...over });
+    const said = (l: AlertLoad) => deriveAlerts([l], NOW).filter((x) => x.code === "SENT_NO_ANSWER").map((x) => [x.level, x.message]);
+    expect(said(sent(H, 2 * H))).toEqual([["block", "Pickup is in 1 h and Alex Rivera has not answered."]]);
+    expect(said(sent(20 * 60_000, 2 * H))).toEqual([["block", "Pickup is in 20 min and Alex Rivera has not answered."]]);
+    expect(said(sent(-3 * H, -H))).toEqual([["block", "The pickup time has passed and Alex Rivera has not answered."]]);
+    expect(said(sent(5 * H, 6 * H))).toEqual([]);
+    // It is the one thing said: nobody asks whether a driver who never answered is on the road.
+    expect(codes([sent(-3 * H, -H)])).not.toContain("LATE_TO_PICKUP");
+    // A yes settles it.
+    expect(said(sent(H, 2 * H, { status: "accepted", assignment: { status: "accepted", dispatchedAt: at(-H / 2), driver: driver() } }))).toEqual([]);
+    // With no window, the day it was booked for.
+    expect(said(load({ stops: [], scheduledDate: at(2 * H), assignment: { status: "dispatched", dispatchedAt: at(-H / 2), driver: driver() } }))[0]![0]).toBe("block");
+  });
+
+  test("a stop time the phone and the desk differ on is a warning beside the block, each with its own key", () => {
+    const l = load({ linkFlag: { message: "The phone says accepted.", at: at(-H) }, stopFlag: { message: "The driver's phone says stop 2: waited 40 min.", at: at(-H) } });
+    expect(deriveAlerts([l], NOW).map((a) => [a.key, a.level])).toEqual([["l1:DRIVER_LINK_FLAG", "block"], ["l1:DRIVER_LINK_FLAG_STOP", "warn"]]);
+    const rolling = deriveAlerts([{ ...l, status: "in_progress" }], NOW)[0]!;
+    expect(rolling.message).toContain("mark it handled");
+    expect(rolling.message).not.toContain("assign or send");
+  });
+
+  test("nobody is chased for a proof of delivery on a load that is paid", () => {
+    const done = { status: "completed", completedAt: at(-40 * D), podStopsMissing: 1, deliveryStops: 1 };
+    expect(codes([load({ ...done, paymentStatus: "invoiced" })])).toEqual(["MISSING_POD"]);
+    expect(codes([load({ ...done, paymentStatus: "paid" })])).toEqual([]);
+    expect(codes([load({ ...done, closedWithoutPod: true, paymentStatus: "paid" })])).toEqual([]);
+  });
+
+  test("a day in a message is the carrier's, not the reader's", () => {
+    const l = load({ assignment: { status: "draft", dispatchedAt: null, driver: driver({ cdlExpiry: new Date("2026-11-05T05:30:00Z") }) } });
+    const say = (tz: string) => deriveAlerts([l], NOW, undefined, tz).find((a) => a.code === "CLEARANCE_SOON")!.message;
+    expect(say("America/Los_Angeles")).toContain("Nov 4");
+    expect(say("America/New_York")).toContain("Nov 5");
+  });
+
   test("a below-cost load with no driver sent warns; with a driver sent it does not", () => {
     expect(codes([load({ verdict: "reject" })])).toEqual(["BELOW_COST_UNASSIGNED"]);
     const sent = load({ verdict: "reject", assignment: { status: "dispatched", dispatchedAt: at(-H), driver: driver() } });
@@ -150,9 +185,12 @@ describe("deriveAlerts", () => {
   });
 
   test("money alerts: overdue invoice warns, delivered and not invoiced informs", () => {
-    const overdue = load({ status: "completed", paymentStatus: "invoiced", invoiceNumber: "INV-7", invoicedAt: at(-40 * D), payTermsDays: 30 });
+    const overdue = load({ status: "completed", paymentStatus: "invoiced", overdue: [{ number: "INV-7", days: 10, supplement: false }] });
     expect(deriveAlerts([overdue], NOW)[0]).toMatchObject({ code: "INVOICE_OVERDUE", level: "warn", message: "INV-7 is 10 days past its terms." });
-    const fresh = load({ status: "completed", paymentStatus: "invoiced", invoiceNumber: "INV-8", invoicedAt: at(-5 * D) });
+    // The load's own invoice keeps the key its signal always had; a supplemental late on the same load is its own alert.
+    const both = deriveAlerts([load({ status: "completed", paymentStatus: "invoiced", overdue: [{ number: "INV-7", days: 10, supplement: false }, { number: "INV-7-S1", days: 1, supplement: true }] })], NOW);
+    expect(both.map((a) => [a.key, a.message])).toEqual([["l1:INVOICE_OVERDUE", "INV-7 is 10 days past its terms."], ["l1:INVOICE_OVERDUE:INV-7-S1", "INV-7-S1 is 1 day past its terms."]]);
+    const fresh = load({ status: "completed", paymentStatus: "invoiced" });
     expect(codes([fresh])).toEqual([]);
     expect(codes([load({ status: "completed" })])).toEqual(["READY_TO_INVOICE"]);
   });
@@ -182,7 +220,7 @@ describe("deriveAlerts", () => {
       load({ stops: [{ timeWindowEarliest: at(H), timeWindowLatest: at(2 * H), referenceNumbers: [] }], verdict: "reject" }),
       load({ assignment: { status: "dispatched", dispatchedAt: at(-9 * H), driver: driver({ cdlExpiry: at(-D) }) } }),
       load({ assignment: { status: "draft", dispatchedAt: null, driver: driver({ cdlExpiry: at(10 * D) }) } }),
-      load({ status: "completed", paymentStatus: "invoiced", invoicedAt: at(-90 * D), invoiceNumber: "I" }),
+      load({ status: "completed", paymentStatus: "invoiced", overdue: [{ number: "I", days: 60, supplement: false }] }),
       load({ status: "completed" })
     ];
     for (const l of cases) for (const a of deriveAlerts([l], NOW)) raised.add(a.code);

@@ -14,25 +14,36 @@ const addresses = (raw: string | undefined): string[] =>
     .filter((a) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(a))
     .slice(0, 20);
 
+/** One email through Resend: the key and the sender are the server's; `to` is never typed into the desk. */
+async function sendVia(env: Env, to: string[], notice: Notice, fetchFn: Fetch): Promise<SendResult> {
+  const key = env.RESEND_API_KEY?.trim();
+  const from = env.NOTIFY_FROM_EMAIL?.trim();
+  if (!key || !from || to.length === 0) return { ok: false, error: "not configured", retry: false };
+  try {
+    const res = await fetchFn(ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "idempotency-key": notice.dedupeKey.slice(0, 250) },
+      body: JSON.stringify({ from, to, subject: notice.subject, text: notice.text, html: notice.html }),
+      redirect: "error",
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
+    });
+    return res.ok ? { ok: true } : failureOf(res.status);
+  } catch (e) {
+    return thrownOf(e);
+  }
+}
+
+/** Whether the server can send a person's own email (Alerts review 4.4): the key and the sender, without the company's list. */
+export const personalEmailOn = (env: Env): boolean => Boolean(env.RESEND_API_KEY?.trim()) && Boolean(env.NOTIFY_FROM_EMAIL?.trim());
+
+/** A person's own email, to the one address they sign in with (read from the member table, never from a form). */
+export function personalEmail(address: string): Channel {
+  const to = addresses(address).slice(0, 1);
+  return { name: "resend", configured: (env) => personalEmailOn(env) && to.length === 1, send: (notice, env, fetchFn) => sendVia(env, to, notice, fetchFn) };
+}
+
 export const resend: Channel = {
   name: "resend",
   configured: (env) => Boolean(env.RESEND_API_KEY?.trim()) && Boolean(env.NOTIFY_FROM_EMAIL?.trim()) && addresses(env.NOTIFY_TO_EMAIL).length > 0,
-  async send(notice: Notice, env: Env, fetchFn: Fetch): Promise<SendResult> {
-    const key = env.RESEND_API_KEY?.trim();
-    const from = env.NOTIFY_FROM_EMAIL?.trim();
-    const to = addresses(env.NOTIFY_TO_EMAIL);
-    if (!key || !from || to.length === 0) return { ok: false, error: "not configured", retry: false };
-    try {
-      const res = await fetchFn(ENDPOINT, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "idempotency-key": notice.dedupeKey.slice(0, 250) },
-        body: JSON.stringify({ from, to, subject: notice.subject, text: notice.text, html: notice.html }),
-        redirect: "error",
-        signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
-      });
-      return res.ok ? { ok: true } : failureOf(res.status);
-    } catch (e) {
-      return thrownOf(e);
-    }
-  }
+  send: (notice: Notice, env: Env, fetchFn: Fetch) => sendVia(env, addresses(env.NOTIFY_TO_EMAIL), notice, fetchFn)
 };

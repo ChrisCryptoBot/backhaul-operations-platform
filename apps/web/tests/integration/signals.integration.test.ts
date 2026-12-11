@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prisma } from "@/lib/db";
 import { clearAgingCache } from "@/server/tl/aging";
 import { clearAlertCache, getAlerts } from "@/server/tl/alerts";
-import { acknowledgeSignal, clearSyncThrottle, getSignalSettings, listSignals, saveSignalSettings, signalCounts, syncSignals, syncSignalsIfStale } from "@/server/tl/signals";
+import { acknowledgeSignal, getSignalSettings, listSignals, saveSignalSettings, signalCounts, syncSignals, syncSignalsIfStale } from "@/server/tl/signals";
 
 /**
  * Stored signals in a workspace of their own: the alerts are kept as they appear, stay as they stay, resolve when they stop and reopen (with their history) when they return; a person limited to one
@@ -53,7 +53,7 @@ describe.skipIf(!run)("stored signals", () => {
     const derived = (await getAlerts(NOW, W, "all")).alerts;
     expect(derived.length).toBeGreaterThanOrEqual(4);
     const first = await syncSignals(NOW, W);
-    expect(first).toEqual({ created: derived.length, seen: 0, reopened: 0, resolved: 0, escalated: 0 });
+    expect(first).toEqual({ created: derived.length, seen: 0, reopened: 0, resolved: 0, escalated: 0, movedUp: 0 });
     const again = await syncSignals(later(1), W);
     expect(again).toMatchObject({ created: 0, seen: derived.length, reopened: 0, resolved: 0 });
     const rows = await prisma.signal.findMany({ where: { workspaceId: W } });
@@ -119,7 +119,7 @@ describe.skipIf(!run)("stored signals", () => {
     expect(kept.ackedAt?.getTime()).toBe(later(5).getTime());
     expect((await listSignals({ status: "open" }, null, W)).rows.map((r) => r.id)).not.toContain(dal.id);
     expect((await listSignals({ status: "acknowledged" }, null, W)).rows.map((r) => r.id)).toContain(dal.id);
-    expect(await acknowledgeSignal(dal.id, later(6), W, null)).toMatchObject({ ok: false, error: expect.stringMatching(/Already acknowledged by Dispatcher/) });
+    expect(await acknowledgeSignal(dal.id, later(6), W, null)).toMatchObject({ ok: false, error: expect.stringMatching(/Dispatcher is already on it/) });
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: W, action: "signal_acknowledged" } });
     expect(audit).toMatchObject({ loadId: ids.dOwed, entity: "load" });
     // Acknowledged stays acknowledged while the alert is still raised.
@@ -150,12 +150,14 @@ describe.skipIf(!run)("stored signals", () => {
     expect(await prisma.signal.count({ where: { workspaceId: W } })).toBe(expected);
   });
 
-  test("a page view syncs at most once a minute", async () => {
-    clearSyncThrottle();
+  test("a page view syncs at most once a minute, and of ten at once one does", async () => {
+    await prisma.syncCursor.deleteMany({ where: { workspaceId: W, provider: "desk" } });
     fresh();
     expect(await syncSignalsIfStale(later(11), W)).not.toBeNull();
     expect(await syncSignalsIfStale(new Date(later(11).getTime() + 30_000), W)).toBeNull();
     expect(await syncSignalsIfStale(new Date(later(11).getTime() + 61_000), W)).not.toBeNull();
+    const ten = await Promise.all(Array.from({ length: 10 }, () => syncSignalsIfStale(new Date(later(11).getTime() + 200_000), W)));
+    expect(ten.filter((r) => r !== null)).toHaveLength(1);
   });
 
   test("settings: defaults first, a saved choice wins and is audited, saving the same again writes nothing, a bad value names its field", async () => {

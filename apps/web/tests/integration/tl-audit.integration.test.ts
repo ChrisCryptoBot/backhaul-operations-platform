@@ -104,7 +104,7 @@ describe.skipIf(!run)("audit trail, unassign and the double-booking guard", () =
     expect(ev).toMatchObject({ action: "assigned", reason: "Double-booked: Team run, second seat" });
     expect(ev!.summary).toContain("double-booked on purpose");
 
-    const alerts = (await getAlerts()).alerts.filter((x) => x.code === "DOUBLE_BOOKED" && [a.id, b.id].includes(x.loadId));
+    const alerts = (await getAlerts()).alerts.filter((x) => x.code === "DOUBLE_BOOKED" && [a.id, b.id].includes(x.loadId ?? ""));
     expect(alerts.map((x) => x.loadId).sort()).toEqual([a.id, b.id].sort());
   });
 
@@ -179,9 +179,9 @@ describe.skipIf(!run)("audit trail, unassign and the double-booking guard", () =
     expect(pickup.arrivedAt!.toISOString()).toBe("2026-01-15T13:00:00.000Z");
   });
 
-  test("the alerts say when their read of delivered loads was cut short", async () => {
+  test("the alerts say which rules' read of delivered loads was cut short", async () => {
     const out = await getAlerts();
-    expect(out).toMatchObject({ capped: expect.any(Boolean), cap: 500 });
+    expect(out).toMatchObject({ capped: [], cap: 5_000 });
   });
 
   test("a load that is on the road cannot be unassigned", async () => {

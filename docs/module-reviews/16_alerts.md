@@ -3,24 +3,48 @@ MODULE UNDER REVIEW: Alerts (AL)
 ==========================================================================================================
 SCOPE (verified to exist on 2026-12-05; starting points — follow every import and caller)
 ==========================================================================================================
-Routes: /alerts
+Routes: /alerts; /notifications
 Layout check slugs (scripts/check-layout.mjs --base http://localhost:3104 --only ...): alerts
 Files to start from (paths from dispatch-desk/apps/web):
   - src/app/(desk)/alerts
+  - src/app/(desk)/notifications
+  - src/lib/notify-catalog.ts
+  - src/lib/notify-prefs.ts
+  - src/server/tl/notices.ts
+  - src/server/tl/notice-write.ts
+  - src/server/tl/session-renew.ts
+  - src/components/desk/notifier.tsx
+  - src/components/desk/notify-settings.tsx
+  - src/components/desk/follow-button.tsx
+  - src/components/desk/role-notify-card.tsx
+  - src/server/tl/notify-roles.ts
+  - src/server/tl/notice-email.ts
+  - src/lib/notice-email.ts
   - src/components/desk/alert-groups.tsx
   - src/components/desk/alert-bits.tsx
   - src/server/tl/alerts.ts
+  - src/server/tl/alert-facts.ts
   - src/server/tl/thresholds.ts
   - src/server/tl/shell.ts
   - src/server/tl/answer-cache.ts
   - src/server/tl/queries.ts
   - src/lib/alerts.ts
   - src/lib/alert-groups.ts
+  - src/server/tl/link-flags.ts
+  - src/server/tl/aging.ts
+  - src/components/desk/live-refresh.tsx
+  - src/components/desk/live-form.tsx
+  - src/components/desk/handled-button.tsx
   - src/lib/thresholds.ts
   - src/lib/clearance.ts
   - src/lib/trailer-clearance.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): none (read/display module; verify no unguarded writes)
-Owned Prisma models (dispatch-desk/prisma/schema.prisma): reads shared models only (confirm in schema.prisma)
+  - src/lib/push.ts
+  - src/server/push
+  - src/server/tl/push-devices.ts
+  - src/components/desk/notify-devices.tsx
+  - public/sw.js
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): addPushDeviceAction, clearLinkFlagAction, followLoadAction, pauseNoticesAction, removePushDeviceAction, saveEscalateMinutesAction, saveNotifyHowAction, saveNotifyLevelAction, saveNotifyPresetAction, saveRoleNotifyAction, takeNoticeAction, testPushDeviceAction
+Owned Prisma models (dispatch-desk/prisma/schema.prisma): DeskNotice, NoticeRead, PersonNotify, LoadFollow, RoleNotify, PushDevice
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/alerts.test.ts
   - tests/alerts-c2.test.ts
@@ -28,6 +52,20 @@ Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/alert-groups.test.ts
   - tests/thresholds.test.ts
   - tests/nav.test.ts
+  - tests/integration/alerts-r14.integration.test.ts
+  - tests/integration/notices.integration.test.ts
+  - tests/notify-catalog.test.ts
+  - tests/notify-prefs.test.ts
+  - tests/notify-roles.test.ts
+  - tests/integration/notify-roles.integration.test.ts
+  - tests/alerts-p5.test.ts
+  - tests/integration/alerts-p5.integration.test.ts
+  - tests/alerts-p6.test.ts
+  - tests/integration/alerts-p6.integration.test.ts
+  - tests/push.test.ts
+  - tests/integration/push-devices.integration.test.ts
+  - tests/perf/notices.perf.test.ts
+  - tests/perf/alerts.perf.test.ts
   - tests/integration/tl-wave3.integration.test.ts
   - tests/integration/tl-waveE1c.integration.test.ts
 Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
@@ -44,6 +82,7 @@ Repo-wide guardrail tests to keep green (from dispatch-desk/apps/web):
 Memory notes for this module (leads, re-check every claim): desk-audit-2026-11.md, desk-signals-notifications-status.md
 Earlier review / plan files (re-check each item: fixed, open, or wrong):
   - C:\Users\14698\.claude\plans\pasted-content-id-4172-1-velvet-ladybug-of-58e8522c-c2c6-4a41-934c-5df52f714d0d.md
+  - C:\Users\14698\.claude\plans\velvety-humming-tarjan-of-fd2aa164-c38c-415d-81f3-169f3c12453f.md
 Desk docs (dispatch-desk/docs): DESK_AUDIT_2026-11.md, SIGNALS.md, DESIGN_BRIEF.md
 Design handoff specs (dispatch-desk/docs/design-handoff): Alerts.dc.html
 
@@ -158,7 +197,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
 1. WORKFLOWS. Walk the real daily loop for every role that touches the module, start to finish. Where does someone leave the desk,
    retype data, phone someone, or keep a spreadsheet on the side? Count the clicks for the weekly job at 50 and 500 trucks. Check
    search, filters, sorting, and batch actions.
-   For this module, walk at least: shift-start operational triage across all 19 rules (`DRIVER_LINK_FLAG` through `DETENTION_UNBILLED`); jumping from grouped alert rows into load drawers to clear blockers; understanding how Alerts (ephemeral live checks) stays distinct from Signals (persisted history/notifications).
+   For this module, walk at least: shift-start operational triage across all 20 rules (`DRIVER_LINK_FLAG` through `DETENTION_UNBILLED`); jumping from grouped alert rows into load drawers to clear blockers; understanding how Alerts (ephemeral live checks) stays distinct from Signals (persisted history/notifications).
 
 2. REAL-LIFE CHAOS. Run each scenario through the code (and the running desk where you can): what happens to the data, the money and
    the people? A scenario that cannot touch this module gets one line saying why.
@@ -171,7 +210,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    or missing state transitions; stale reads, `answer-cache` / `finished-totals` / `aging` cache invalidation & `revalidatePath`
    freshness across every affected screen; cross-module figure agreement (shell pills vs tab lists, KPI vs Invoices/Settlements/Leaks);
    deleted, archived or merged references; imports with bad rows; very long text; duplicate submits (double click, retry after timeout).
-   For this module also: 500 delivered-loads read cap (`server/tl/alerts.ts`) and whether the screen warns when truncated; exact agreement between `shell.ts` `alertsBlock` pill and `/alerts` Block tab; timezone correctness on `LATE_TO_PICKUP` / `LATE_ON_ROAD` / `INVOICE_OVERDUE`; workspace thresholds vs defaults.
+   For this module also: 5,000-load cap per delivered-load rule (`RULE_CAP` in `server/tl/alerts.ts`) and whether the screen names the rule when truncated; exact agreement between `shell.ts` `alertsBlock` pill and `/alerts` Block tab; timezone correctness on `LATE_TO_PICKUP` / `LATE_ON_ROAD` / `INVOICE_OVERDUE`; workspace thresholds vs defaults.
 
 4. PARTNERS, INTEGRATIONS & PHONE PARITY. For each candidate below: what EXISTS in the code (`[CODE]`, `server/partners/adapters/*`
    and `server/notify/adapters/*`), what is live vs built-in `sandbox_` simulator vs `NotLive` stub vs `not-implemented.ts` vs missing.

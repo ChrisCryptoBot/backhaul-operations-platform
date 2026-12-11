@@ -5,7 +5,7 @@
  * (the ServiceUsage table) with the same rule as the phone's public.ops_claim_spend: ask BEFORE the paid call, one caller at a time, a refusal costs nothing.
  * Mapbox cannot be capped at the provider (its own FAQ says so), so for Mapbox these ceilings are the only cap there is.
  */
-export type UsageService = "anthropic_desk" | "mapbox_geocode" | "mapbox_directions" | "mapbox_permanent" | "resend_invoice";
+export type UsageService = "anthropic_desk" | "mapbox_geocode" | "mapbox_directions" | "mapbox_permanent" | "resend_invoice" | "resend_alert";
 
 export type UsageLimits = {
   /** Units this one desk may use in a UTC day / month. null (or left out) is no limit for that window. */
@@ -29,13 +29,16 @@ export type UsageRefusal = "workspace_day" | "workspace_month" | "global_day" | 
  *  - mapbox_permanent: geocoding whose result is stored. NO free tier (about 0.5 cent each); 150 a day per desk and 3,000 a month for everyone (about $15).
  *  - resend_invoice: an invoice emailed to a customer (Invoices review 2.3). Resend's free plan is 100 emails a day and 3,000 a month for the whole account, reset at UTC midnight
  *    (resend.com, read 2026-12-06), shared with the desk's own alert emails; these ceilings leave a tenth of each for those. 60 a day per desk so one desk cannot use the day up.
+ *  - resend_alert: a person's own email (Alerts review 4.4): urgent ones they missed, and their daily summary. On the free plan that is the tenth the invoices leave: 10 a day for everyone and
+ *    300 a month, 5 a day per desk. Resend Pro ($20 a month for 50,000, no daily cap; resend.com/pricing, read 2026-12-10) is needed before real use; raise these when it is bought.
  */
 export const SPEND: Record<UsageService, { estCents: number; limits: UsageLimits }> = {
   anthropic_desk: { estCents: 8, limits: { globalDay: 300, globalMonthCents: 15_000 } },
   mapbox_geocode: { estCents: 0, limits: { workspaceDay: 800, globalDay: 3_000, globalMonth: 60_000 } },
   mapbox_directions: { estCents: 0, limits: { workspaceDay: 700, globalDay: 3_000, globalMonth: 60_000 } },
   mapbox_permanent: { estCents: 1, limits: { workspaceDay: 150, globalMonth: 3_000 } },
-  resend_invoice: { estCents: 0, limits: { workspaceDay: 60, globalDay: 90, globalMonth: 2_700 } }
+  resend_invoice: { estCents: 0, limits: { workspaceDay: 60, globalDay: 90, globalMonth: 2_700 } },
+  resend_alert: { estCents: 0, limits: { workspaceDay: 5, globalDay: 10, globalMonth: 300 } }
 };
 
 /**

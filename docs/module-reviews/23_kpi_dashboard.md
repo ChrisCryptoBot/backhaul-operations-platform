@@ -218,7 +218,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: everyone sees KPI dashboard in rail (`lib/nav.ts:66`): check what `viewer`, `dispatcher`, and `driver_manager` see on `/kpi`, `/kpi/report`, `/kpi/choices`, and exports (`/export/kpi-cash` requires `bill`, what about margin/revenue/driver pay on `kpi-drivers` & `kpi-trucks`?); who may call `saveKpiNoteAction`?; terminal fence.
+   For this module: everyone sees KPI dashboard in rail (`lib/nav.ts:68`): check what `viewer`, `dispatcher`, and `driver_manager` see on `/kpi`, `/kpi/report`, `/kpi/choices`, and exports (`/export/kpi-cash` requires `bill`, what about margin/revenue/driver pay on `kpi-drivers` & `kpi-trucks`?); who may call `saveKpiNoteAction`?; terminal fence.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary

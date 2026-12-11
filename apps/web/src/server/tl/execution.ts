@@ -3,7 +3,7 @@ import { loadStatusFor } from "@/lib/load-state";
 import { prisma } from "@/lib/db";
 import { dateTime, usd } from "@/lib/desk-format";
 import { EXPENSE_ITEMS, otherExpenseTotal, validateComplete, validateCorrection, validateExpenses, validateStart, type CompleteValues, type CorrectValues, type ExpenseInput, type ExpenseValues, type StartValues, type TripErrors } from "@/lib/trip";
-import { recordAudit } from "./audit";
+import { PHONE_ACTOR, recordAudit } from "./audit";
 import { claimAssignment, claimLoad, LoadMoved } from "./claim";
 import { num, numOrNull } from "./convert";
 import { settlementsOfLoad } from "./settlement";
@@ -157,6 +157,7 @@ export async function startTrip(loadId: string, values: StartValues, now = new D
         summary: `${a.driver.name} picked up, ${enteredBy(via)}: arrived ${dateTime(v.arrivedAt)}${v.waitMinutes != null ? `, waited ${v.waitMinutes} min` : ""}${v.seal ? `, seal ${v.seal}` : ""}`,
         before: { Status: "Accepted" },
         after: { Status: "On the road", Arrived: dateTime(v.arrivedAt), Waited: v.waitMinutes != null ? `${v.waitMinutes} min` : null, Seal: v.seal },
+        actor: via === "phone" ? PHONE_ACTOR : undefined,
         at: now, workspaceId
       },
       tx
@@ -336,6 +337,7 @@ export async function completeTrip(loadId: string, values: CompleteValues, now =
       {
         entity: "load",
         action: "delivered",
+        actor: via === "phone" ? PHONE_ACTOR : undefined,
         loadId: load.id,
         loadNumber: load.loadNumber,
         summary: `Delivered ${dateTime(v.deliveredAt)}, ${enteredBy(via)}${v.pod === "none" ? ", no proof of delivery" : ""}${spent > 0 ? `, ${money(spent)} of expenses` : ""}${differs ? `, linehaul paid ${money(v.actualRevenue!)} (the load said ${money(quoted)})` : ""}${legNote}`,

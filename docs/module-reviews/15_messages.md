@@ -20,7 +20,7 @@ Files to start from (paths from dispatch-desk/apps/web):
   - src/lib/driver-messages.ts
   - src/lib/live-messages.ts
   - src/lib/attachments.ts
-Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): sendMessageAction, pullMessagesNowAction, markThreadReadAction
+Owned server actions (src/app/(desk)/actions.ts & (public)/actions.ts): retryMessageAction, auditThreadPrintAction, pullMessagesNowAction, markThreadReadAction
 Owned Prisma models (dispatch-desk/prisma/schema.prisma): Thread, Message, MessageAttachment
 Tests for this module (verified paths from dispatch-desk/apps/web):
   - tests/messages.test.ts
@@ -221,7 +221,7 @@ and `file:line`. The module-specific prompts under each lens are candidates to C
    formula injection (`=`, `+`, `-`, `@`) on exports and imports; file upload MIME/magic-bytes/size/inline-HTML-or-SVG XSS and
    `Content-Disposition`/`Cache-Control: no-store`; SSRF on webhook/OAuth URLs (`webhook-target.ts`); and secret/TIN/key redaction in
    logs, errors, and audit diffs.
-   For this module: `viewer` excluded from rail (`lib/nav.ts:30`) — check server `requirePage` on `/messages`, `/messages/send`, `/messages/file/[id]`, and all 3 actions; should `accounting` send messages or only billing threads?; terminal fence on threads AND `/messages/file/[id]` IDOR; upload MIME validation & inline HTML/SVG XSS on `/messages/file/[id]`.
+   For this module: `viewer` sees Messages in the rail (`lib/nav.ts:32`) but may not send (`requireCan('message')`) — check server `requirePage` on `/messages`, `/messages/send`, `/messages/file/[id]`, and all 4 actions; should `accounting` send messages or only billing threads?; terminal fence on threads AND `/messages/file/[id]` IDOR; upload MIME validation & inline HTML/SVG XSS on `/messages/file/[id]`.
 
 8. UX, DESIGN SYSTEM, FORMS, ACCESSIBILITY & PRINT/EXPORT FIDELITY. Check `check-layout.mjs` output at 1440, 1024, 1500 and 1700 in
    the `app` look (the only one). Audit against `docs/DESIGN_BRIEF.md` rules 1–13: one hero figure & one primary

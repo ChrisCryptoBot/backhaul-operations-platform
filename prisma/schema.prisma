@@ -26,6 +26,9 @@ model Workspace {
   name      String
   createdAt DateTime @default(now()) @map("created_at")
 
+  /// Alerts review Phase 4: a block alert open this many minutes with nobody on it goes to the admins, once. Null is off.
+  escalateMinutes Int? @default(15) @map("escalate_minutes")
+
   /// Hold a contractor's pay for a load delivered with no proof of delivery until one is in (settlements plan 4.6): off until an admin turns it on.
   podHold       Boolean @default(false) @map("pod_hold")
   /// Invoice only a load with its proof of delivery on file (Invoices review 2.1): off until an admin turns it on. A TONU is exempt; "Invoice without POD" with a reason overrides it, audited.
@@ -161,6 +164,10 @@ model Workspace {
   invoicePayments       InvoicePayment[]
   loadClaims            LoadClaim[]
   statementQuestions    StatementQuestion[]
+  deskNotices           DeskNotice[]
+  personNotify          PersonNotify[]
+  roleNotify            RoleNotify[]
+  pushDevices PushDevice[]
 
   @@map("workspaces")
 }
@@ -474,6 +481,8 @@ model Load {
   settlement       SettlementLoad?
   settlementLegs   SettlementLeg[]
   signals          Signal[]
+  notices          DeskNotice[]
+  follows          LoadFollow[]
   stopEvidence     StopEvidence[]
   invoiceLoads     InvoiceLoad[]
   invoiceLineRows  InvoiceLine[]
@@ -667,6 +676,7 @@ model Driver {
   timeOff            DriverShiftException[]
   linkInvites        DriverLinkInvite[]
   statementQuestions StatementQuestion[]
+  notices            DeskNotice[]
 
   @@unique([workspaceId, phoneUserId])
   @@unique([workspaceId, code])
@@ -1271,6 +1281,7 @@ model Trailer {
   loads          Load[]
   checkCalls     CheckCall[]
   moves          TrailerMove[]
+  notices        DeskNotice[]
 
   @@index([workspaceId, archivedAt, number])
   @@index([workspaceId, terminal])
@@ -2280,6 +2291,8 @@ model Signal {
   ackedAt       DateTime? @map("acked_at")
   /// The most severe level a notification has already gone out for, so a signal is sent once per level it reaches.
   lastLevelSent String?   @map("last_level_sent")
+  /// When it went to the admins because nobody picked it up (Alerts review Phase 4). Set for every signal open when that shipped, so only newer ones ever go.
+  escalatedAt   DateTime? @map("escalated_at")
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
 
@@ -2297,7 +2310,7 @@ model Signal {
 model NotificationLog {
   id          String    @id @default(cuid())
   workspaceId String    @map("workspace_id")
-  /// signal | weekly_report (checked in the migration).
+  /// signal | weekly_report | away | summary (checked in the migration).
   kind        String
   /// What makes this send unique: the channel, the thing and the level or the ISO week.
   dedupeKey   String    @map("dedupe_key")
@@ -2703,4 +2716,132 @@ model StatementQuestion {
   @@index([workspaceId, answeredAt])
   @@index([settlementId])
   @@map("statement_questions")
+}
+
+/// One thing that happened that people may want telling about (Alerts review Phase 3): once for the desk, not once per person, so a role or terminal change applies at once. Kept 30 days.
+/// `kind` is an entry in apps/web/src/lib/notify-catalog.ts. `what` is safe to show off the desk: never money or a customer's name.
+model DeskNotice {
+  id          String    @id @default(cuid())
+  workspaceId String    @map("workspace_id")
+  kind        String
+  what        String
+  detail      String?
+  href        String
+  loadId      String?   @map("load_id")
+  driverId    String?   @map("driver_id")
+  trailerId   String?   @map("trailer_id")
+  /// The signal it came from, so it is marked cleared when the problem is.
+  signalKey   String?   @map("signal_key")
+  /// Who sent the load to its driver, by name, for people who hear only about loads they sent.
+  sentBy      String?   @map("sent_by")
+  /// Who did it (their sign-in id, or "demo:<key>"): nobody is told about what they did. Null for a driver's phone or the desk itself.
+  actorId     String?   @map("actor_id")
+  byName      String?   @map("by_name")
+  clearedAt   DateTime? @map("cleared_at")
+  /// Who said "I'm on it", by name, and when (Alerts review Phase 4): everyone told of it sees the name.
+  takenBy     String?   @map("taken_by")
+  takenAt     DateTime? @map("taken_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  load      Load?        @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  driver    Driver?      @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  trailer   Trailer?     @relation(fields: [trailerId], references: [id], onDelete: Cascade)
+  reads     NoticeRead[]
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, signalKey])
+  @@index([loadId])
+  @@index([driverId])
+  @@index([trailerId])
+  @@map("desk_notices")
+}
+
+/// A person has read a notice. `person` is a member's id, or "demo:<key>" with sign-in off.
+model NoticeRead {
+  noticeId String   @map("notice_id")
+  person   String
+  readAt   DateTime @default(now()) @map("read_at")
+
+  notice DeskNotice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+
+  @@id([noticeId, person])
+  @@map("notice_reads")
+}
+
+/// How one person is told: only what differs from their role's starting choices (apps/web/src/lib/notify-prefs.ts). Nothing from before `createdAt` is shown to them.
+model PersonNotify {
+  id          String    @id @default(cuid())
+  workspaceId String    @map("workspace_id")
+  person      String
+  levels      Json      @default("{}")
+  reach       Json?
+  hours       Json?
+  onlyMine    Boolean   @default(false) @map("only_mine")
+  pausedUntil DateTime? @map("paused_until")
+  readUpTo    DateTime? @map("read_up_to")
+  /// Email when away (Alerts review Phase 4): urgent notices up to this moment have been emailed or decided against; when the last email went; the hour (minute of the day, desk's clock) of the daily summary, null for none.
+  emailedUpTo DateTime? @map("emailed_up_to")
+  emailedAt   DateTime? @map("emailed_at")
+  summaryAt   Int?      @map("summary_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, person])
+  @@map("person_notify")
+}
+
+/// A computer a person has asked to be told on with the desk closed (Alerts review Phase 7). The address and keys are the browser's push service's; they never go back to a page.
+model PushDevice {
+  id          String   @id
+  workspaceId String   @map("workspace_id")
+  /// Their member id, or demo:<key> with sign-in off.
+  person      String
+  name        String
+  endpoint    String   @unique
+  p256dh      String
+  auth        String
+  /// When a desk was last open on it.
+  seenAt      DateTime @default(now()) @map("seen_at")
+  /// Notices up to this moment have been sent to it or decided against.
+  pushedUpTo  DateTime @default(now()) @map("pushed_up_to")
+  failures    Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, person])
+  @@map("push_devices")
+}
+
+/// A role's starting level for one notification, as an admin set it, and whether a person in that role may go below it (Alerts review Phase 4). Only what differs from the catalogue is stored.
+model RoleNotify {
+  workspaceId String   @map("workspace_id")
+  role        String
+  kind        String
+  /// Null keeps the catalogue's starting level (a row that only marks it required).
+  level       String?
+  /// Null keeps the catalogue's (some items start required).
+  required    Boolean?
+  updatedBy   String?  @map("updated_by")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, role, kind])
+  @@map("role_notify")
+}
+
+/// A load a person follows.
+model LoadFollow {
+  loadId    String   @map("load_id")
+  person    String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  load Load @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@id([loadId, person])
+  @@map("load_follows")
 }

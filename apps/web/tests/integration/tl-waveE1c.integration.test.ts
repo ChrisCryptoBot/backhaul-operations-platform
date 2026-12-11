@@ -71,12 +71,12 @@ describe.skipIf(!run)("kept answers move with the data", () => {
   });
 
   test("the alerts are kept per screen until the data moves, and the open-load ones see a new draft at once", async () => {
-    const a = await getAlerts(new Date(), W, "shell");
-    expect(await getAlerts(new Date(), W, "shell")).toBe(a);
+    const a = await getAlerts(new Date(), W, "open");
+    expect(await getAlerts(new Date(), W, "open")).toBe(a);
     const draft = await prisma.load.create({
       data: { workspaceId: W, loadNumber: "E1K-DRAFT", status: "draft", quotedRevenue: 900, stops: { create: [{ stopSequence: 1, stopType: "pickup", stopRole: "pickup", addressString: "Dallas, TX", timeWindowEarliest: new Date(Date.now() + 3_600_000), timeWindowLatest: new Date(Date.now() + 7_200_000) }] } }
     });
-    const b = await getAlerts(new Date(), W, "shell");
+    const b = await getAlerts(new Date(), W, "open");
     expect(b).not.toBe(a);
     expect([...b.byLoad.keys()]).toContain(draft.id); // a pickup an hour away with nobody on it
   });

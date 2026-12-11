@@ -112,7 +112,10 @@ $migrations = @(
   "20270202000000_drivers_license_need",
   "20270203000000_equipment_model_year",
   "20270204000000_vehicle_ping_at_index",
-  "20270205000000_workspace_planning_speed"
+  "20270205000000_workspace_planning_speed",
+  "20270206000000_desk_notices",
+  "20270207000000_notify_roles",
+  "20270208000000_push_devices"
 )
 foreach ($m in $migrations) {
   npx prisma migrate resolve --applied $m --schema=./prisma/schema.prisma

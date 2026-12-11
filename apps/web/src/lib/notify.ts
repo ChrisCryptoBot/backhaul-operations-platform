@@ -4,7 +4,8 @@ import { LEVEL_LABEL, type AlertLevel } from "./alerts";
  * What the desk sends, as data (docs/SIGNALS.md). A notice is one thing to tell people: a signal that needs them, or the weekly report. It carries the words (subject, text, html) AND the facts, so a
  * workflow on the other end (n8n, a Slack block, an SMS) can format it any way it likes instead of parsing a sentence. Pure: nothing here reads a clock, a database or the network.
  */
-export type NoticeKind = "signal" | "weekly_report";
+/** `away` and `summary` are one person's own emails (Alerts review 4.4): urgent ones they missed, and their daily summary. */
+export type NoticeKind = "signal" | "weekly_report" | "away" | "summary";
 
 export type Notice = {
   kind: NoticeKind;

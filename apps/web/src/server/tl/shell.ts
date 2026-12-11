@@ -40,7 +40,7 @@ export type ShellScope = {
 };
 
 export type ShellData = {
-  counts: { needsDriver: number; sentWaiting: number; onTheRoad: number; readyToInvoice: number; overdue: number; alertsBlock: number; alertsWarn: number; unreadMessages: number; partnerIssues: number };
+  counts: { needsDriver: number; sentWaiting: number; onTheRoad: number; readyToInvoice: number; overdue: number; alertsBlock: number; unreadMessages: number; partnerIssues: number };
   totals: { open: number; needsDriver: number; gross: number; avgRpm: number | null; emptyShare: number | null };
   /** The terminals trucks and drivers are assigned to. The counts above are the whole fleet's (the screens' own lists honour the scope). */
   terminals: string[];
@@ -55,7 +55,7 @@ export type ShellData = {
   account: { on: boolean; name: string; role: Role | null; billing: boolean };
 };
 
-export function buildShellData(rows: ShellRow[], now: number = Date.now(), alertCounts: { block: number; warn: number } = { block: 0, warn: 0 }): ShellData {
+export function buildShellData(rows: ShellRow[], now: number = Date.now(), alertCounts: { block: number } = { block: 0 }): ShellData {
   const open = rows.filter((l) => l.status === "draft" || l.status === "accepted" || l.status === "in_progress");
   const needsDriver = rows.filter((l) => l.status === "draft" && (!l.assignment || l.assignment.status === "draft" || l.assignment.status === "declined")).length;
   const sentWaiting = rows.filter((l) => l.assignment?.status === "dispatched").length;
@@ -79,7 +79,7 @@ export function buildShellData(rows: ShellRow[], now: number = Date.now(), alert
   const dh = deadheadPct(finished.map((l) => ({ drivenMiles: drivenMiles(milesIn(l)), deadheadMiles: deadheadMilesOf(milesIn(l)) })));
 
   return {
-    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alertCounts.block, alertsWarn: alertCounts.warn, unreadMessages: 0, partnerIssues: 0 },
+    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alertCounts.block, unreadMessages: 0, partnerIssues: 0 },
     totals: { open: open.length, needsDriver, gross: analytics.summary.grossRevenue, avgRpm: analytics.summary.avgRpm, emptyShare: dh == null ? null : dh / 100 },
     terminals: [],
     scope: { label: "All terminals", kind: "all", names: null, chosen: true, limited: false, menu: { regions: [], unassigned: [], total: { trucks: 0, drivers: 0 }, canAll: true } },
@@ -93,7 +93,7 @@ const OPEN = ["draft", "accepted", "in_progress"];
 
 /**
  * The header and sidebar numbers, as aggregate queries: counts are counted by the database, the overdue figure reads only the invoices still out, the three
- * finished-load totals are kept until a finished load changes (finished-totals.ts), and the alert counts read only the loads that can raise a counted alert.
+ * finished-load totals are kept until a finished load changes (finished-totals.ts), and the alert count reads only the open loads, which are the ones that can raise a block.
  * No screen reads every load to draw the shell.
  */
 export async function getShellData(workspaceId = currentWorkspaceId(), stand?: Parameters<typeof currentScope>[1]): Promise<ShellData> {
@@ -110,7 +110,7 @@ export async function getShellData(workspaceId = currentWorkspaceId(), stand?: P
     prisma.load.count({ where: { ...base, status: "in_progress" } }),
     prisma.load.count({ where: { ...base, paymentStatus: null, OR: [{ status: "completed" }, { status: "tonu", tonuRevenue: { gt: 0 } }] } }),
     agingSummary(now, workspaceId, terminal),
-    getAlerts(new Date(now), workspaceId, "shell", undefined, terminal),
+    getAlerts(new Date(now), workspaceId, "open", terminal),
     finishedTotals(workspaceId, new Date(now), terminal),
     listTerminals(workspaceId),
     unreadMessageCount(workspaceId, terminal),
@@ -127,7 +127,7 @@ export async function getShellData(workspaceId = currentWorkspaceId(), stand?: P
   // The unread number is a job to do: only for someone who can read the messages off it (review Q1/Q2). A viewer reads the page but has no count they could never clear.
   const unread = (await checkAccess("message")).ok ? unreadMessages : 0;
   return {
-    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alerts.counts.block, alertsWarn: alerts.counts.warn, unreadMessages: unread, partnerIssues },
+    counts: { needsDriver, sentWaiting, onTheRoad, readyToInvoice, overdue, alertsBlock: alerts.counts.block, unreadMessages: unread, partnerIssues },
     totals: { open, needsDriver, gross: totals.gross, avgRpm: totals.avgRpm, emptyShare: totals.emptyShare },
     terminals,
     scope: { label: scope.label, kind: scope.kind, names: scope.names, chosen: scope.chosen, limited: scope.limited, menu },

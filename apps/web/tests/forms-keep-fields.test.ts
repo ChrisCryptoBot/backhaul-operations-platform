@@ -46,6 +46,8 @@ const EXEMPT: Record<string, string> = {
   "components/desk/truck-picker.tsx": "a picker: the choice belongs to the form around it",
   "components/desk/driver-picker.tsx": "a picker: the choice belongs to the form around it",
   "components/desk/copy-text.tsx": "a read-only box to copy from",
+  // Alerts review Phase 3: every pick is saved to the server as it is made; nothing typed waits to be kept.
+  "components/desk/notify-settings.tsx": "saved as you click: each choice goes to the server at once",
   // Chosen and used at once.
   "components/desk/integrations-panel.tsx": "secrets: typed once, sent to the server and emptied; a key must never be kept in a draft or in browser storage",
   "components/desk/public/demo-sign-in.tsx": "display-only demo fields filled by its one button; nothing is typed, kept or checked",
@@ -61,6 +63,7 @@ const EXEMPT: Record<string, string> = {
   "components/desk/kpi/choice.tsx": "a filter box that goes into the address (the filter form around it applies the chosen name)",
   "app/(desk)/trailers/page.tsx": "filters that go into the address",
   "app/(desk)/audit/page.tsx": "filters that go into the address",
+  "app/(desk)/alerts/page.tsx": "the search goes into the address (?q=), so it survives leaving and refreshing",
   "app/(desk)/drivers/page.tsx": "search and the papers filter that go into the address (Drivers plan 2.2)",
   "app/(desk)/payroll/page.tsx": "search and filters that go into the address (Payroll plan Phase 4); the ticks and the batch form keep theirs with useDraft in partner-actions",
   "app/(desk)/dispatch/page.tsx": "filters that go into the address",

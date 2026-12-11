@@ -4,7 +4,7 @@ import { grossOf } from "@/lib/load-gross";
 import { dueAt as dueAtOf } from "@/lib/overdue";
 import React from "react";
 import { getLoadDetail } from "@/server/tl/queries";
-import { getAlerts } from "@/server/tl/alerts";
+import { getLoadAlerts } from "@/server/tl/alerts";
 import { alertsFor } from "@/lib/alerts";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { checkAccess } from "@/server/tl/access";
@@ -24,7 +24,9 @@ import { DeclineNote } from "./load-view-fields";
 import { AssignTrailer } from "./trailer-forms";
 import { trailerBlocker } from "@/lib/trailer-clearance";
 import { acknowledgeDiscrepancyAction, assignAction, discrepancyRelayAction, dropRelayAction, recallAction, receiveRelayAction, reopenCancelledAction, reopenDeliveredAction, respondAction, retryBridgeAction, sendAction, unassignAction, undoPaidAction, undoStartAction, voidInvoiceAction } from "@/app/(desk)/actions";
+import { FollowButton } from "./follow-button";
 import { InvoiceDialog, LoadEditDialog, PaidDialog, TripEntry } from "./load-actions";
+import { followsLoad, noticePerson } from "@/server/tl/notices";
 import { SupplementalDialog } from "./supplemental-invoice";
 import { loadLedger } from "@/lib/load-ledger";
 import { roleOfStop } from "@/lib/stop-role";
@@ -59,6 +61,7 @@ import { activeTz } from "@/lib/tz";
 import { FAILURE_TEXT, type FailureWord } from "@/server/bridge/core";
 import { AssignmentChip, StatusChip } from "./ui";
 import { AlertList } from "./alert-bits";
+import { HandledButton } from "./handled-button";
 import { SubmitButton } from "./kit/submit-button";
 import { BillingDetailsDialog } from "./billing-details-dialog";
 import { listLoadDocuments, podStopsMissing } from "@/server/tl/documents";
@@ -112,8 +115,8 @@ export async function LoadView({ id }: { id: string }) {
     <p className="tl-note" role="note">You can read this load but not change it. A dispatcher or the accounting office can.</p>
   );
 
-  const [{ byLoad }, feed, loadSettlements, waivedMap, tracking, evidence, holders, legs, batons, primaryInv, loadSupplementals, suppDetention, checkCalls, claims, unbilledExtras] = await Promise.all([
-    getAlerts(new Date(), currentWorkspaceId(), "open", id),
+  const [loadAlerts, feed, loadSettlements, waivedMap, tracking, evidence, holders, legs, batons, primaryInv, loadSupplementals, suppDetention, checkCalls, claims, unbilledExtras] = await Promise.all([
+    getLoadAlerts(id),
     listLoadAudit(id, 25, undefined, { seesPay }),
     settlementsOfLoad(id),
     waivedDetentionLoads([id]),
@@ -147,7 +150,7 @@ export async function LoadView({ id }: { id: string }) {
         }
       : null;
   const a = load.assignment;
-  const alerts = alertsFor(byLoad.get(id) ?? [], seesAr);
+  const alerts = alertsFor(loadAlerts, seesAr);
 
   const canAssign = (load.status === "draft" || load.status === "accepted") && (!a || a.status === "draft" || a.status === "declined");
   const canUnassign = !!a && ["draft", "accepted"].includes(load.status) && ["draft", "dispatched", "accepted", "declined"].includes(a.status);
@@ -170,6 +173,8 @@ export async function LoadView({ id }: { id: string }) {
   const thresholds = await getThresholds();
   const dt = detentionOfLoad(load, thresholds.detentionGraceMinutes, suppDetention);
   const fellThrough = load.status === "cancelled" || load.status === "tonu";
+  const person = await noticePerson();
+  const following = person ? await followsLoad(person, load.id) : false;
   const firstPickup = load.stops.map((s) => s.timeWindowEarliest).find((d): d is Date => d != null) ?? null;
   const firstUnvisitedWithTime = load.stops.find((s) => s.arrivedAt == null && (s.timeWindowEarliest ?? s.timeWindowLatest) != null) ?? null;
   const hasHazmat = Boolean(load.hazmatClass || load.hazmatUnNumber || load.hazmatPackingGroup);
@@ -1635,7 +1640,7 @@ export async function LoadView({ id }: { id: string }) {
         ) : null}
       </dl>
       {readOnlyNote}
-      {alerts.length > 0 ? <AlertList alerts={alerts} /> : null}
+      {alerts.length > 0 ? <AlertList alerts={alerts} action={may("dispatch") ? (x) => (x.code === "DRIVER_LINK_FLAG" && x.loadId ? <HandledButton loadId={x.loadId} loadNumber={x.loadNumber} /> : null) : undefined} /> : null}
       {stillNeeds.length > 0 ? (
         <p className="lv-needs">
           <b>Missing</b>
@@ -1660,7 +1665,7 @@ export async function LoadView({ id }: { id: string }) {
       sub={sub}
       chips={chips}
       href={`/loads/${load.id}`}
-      actions={fellThrough || !may("dispatch") ? null : <LoadEditDialog loadId={load.id} loadNumber={load.loadNumber ?? "This load"} initial={toEditValues(load, stopZones)} scheduleLocked={scheduleLocked} loadStatus={load.status} driverName={a && ["dispatched", "accepted"].includes(a.status) ? a.driver.name : null} truckName={load.vehicle?.name ?? null} dealLocked={load.paymentStatus ? "This load has been invoiced, so its truck, rate and miles are what was billed and stay as they are." : anySettled ? "This load is on a driver statement, so its truck, rate and miles are what the driver was paid on and stay as they are." : null} />}
+      actions={fellThrough ? null : <><FollowButton key={load.id} loadId={load.id} loadNumber={load.loadNumber} following={following} />{!may("dispatch") ? null : <LoadEditDialog loadId={load.id} loadNumber={load.loadNumber ?? "This load"} initial={toEditValues(load, stopZones)} scheduleLocked={scheduleLocked} loadStatus={load.status} driverName={a && ["dispatched", "accepted"].includes(a.status) ? a.driver.name : null} truckName={load.vehicle?.name ?? null} dealLocked={load.paymentStatus ? "This load has been invoiced, so its truck, rate and miles are what was billed and stay as they are." : anySettled ? "This load is on a driver statement, so its truck, rate and miles are what the driver was paid on and stay as they are." : null} />}</>}
       footer={footer}
       deck={drawerDeck}
       trip={drawerTrip}

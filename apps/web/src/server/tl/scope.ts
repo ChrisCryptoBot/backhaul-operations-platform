@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { TERMINAL_COOKIE } from "@/lib/terminal";
 import { SCOPE_COOKIE, allowedNames, buildMenu, parseChoice, resolveScope, termsOf, type RegionInfo, type ResolvedScope, type ScopeChoice, type ScopeLimit, type ScopeMenu, type Terminals } from "@/lib/scope";
 import { sessionIdentity, authOn, demoIdentity } from "./identity";
+import type { Role } from "@/lib/roles";
 import { listTerminals } from "./terminals-in-use";
 import { inTerminal } from "./terminal-sql";
 import { currentWorkspaceId } from "./workspace";
@@ -38,16 +39,35 @@ export async function requestLimit(data: ScopeData, workspaceId = currentWorkspa
     if (!m) return null;
     return { admin: m.role === "admin", limit: m.role === "admin" ? { kind: "all" } : limitOf(m.scopes) };
   }
-  const demo = demoIdentity();
-  const role = demo?.role ?? "admin";
+  return demoLimit(demoIdentity()?.role ?? "admin", data);
+}
+
+/** A demo person's limit. The demo's dispatcher and driver manager work one patch: the first region, or the first terminal when there are no regions, so the limit can be seen working. Everyone else sees everything. */
+function demoLimit(role: Role, data: ScopeData): { limit: ScopeLimit; admin: boolean } {
   if (role === "admin") return { admin: true, limit: { kind: "all" } };
-  // The demo's dispatcher and driver manager work one patch: the first region, or the first terminal when there are no regions, so the limit can be seen working. Everyone else sees everything.
   if (role === "dispatcher" || role === "driver_manager") {
     const first = data.regions.find((r) => r.terminals.length > 0);
     if (first) return { admin: false, limit: { kind: "some", regionIds: [first.id], terminals: [] } };
     if (data.terminals[0]) return { admin: false, limit: { kind: "some", regionIds: [], terminals: [data.terminals[0]] } };
   }
   return { admin: false, limit: { kind: "all" } };
+}
+
+/**
+ * What one person may reach, outside a request (Alerts review 4.4: the email sent while they are away): a member's limit from their stored rows, or a demo person's. Null for everything, as
+ * `currentAllowed` answers; an empty list for someone not on the desk.
+ */
+export async function allowedForPerson(workspaceId: string, person: { memberId: string } | { demoRole: Role }): Promise<Terminals> {
+  const data = await scopeData(workspaceId);
+  let who: { limit: ScopeLimit; admin: boolean };
+  if ("demoRole" in person) who = demoLimit(person.demoRole, data);
+  else {
+    const m = await prisma.member.findFirst({ where: { id: person.memberId, workspaceId }, select: { role: true, scopes: { select: { regionId: true, terminal: true } } } });
+    if (!m) return [];
+    who = { admin: m.role === "admin", limit: m.role === "admin" ? { kind: "all" } : limitOf(m.scopes) };
+  }
+  const a = allowedNames(who.limit, data.regions, data.terminals);
+  return a == null ? null : a.length === 1 ? a[0]! : a;
 }
 
 /** The header's choice from the cookies (the scope cookie, or the older one-terminal cookie), or null; also false when there is no request to read. */

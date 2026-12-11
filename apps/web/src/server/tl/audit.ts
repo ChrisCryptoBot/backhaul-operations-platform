@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { AUDIT_GROUPS, DRIVER_MONEY_ACTIONS, PAY_TRAIL_ACTIONS, driverEventWithoutPay, summaryWithoutPay, type AuditAction, type AuditSnapshot } from "@/lib/audit-diff";
 import { auditRange } from "@/lib/audit-range";
 import { DESK_ACTOR, currentActor } from "./identity";
+import { noticesForAudit } from "./notice-write";
 import { currentWorkspaceId } from "./workspace";
 import { termList, type Terminals } from "@/lib/scope";
 import { terminalSetSql } from "./terminal-sql";
@@ -31,9 +32,11 @@ export type AuditInput = {
 };
 
 export { DESK_ACTOR };
+/** Who did what a driver's phone sent. The desk takes the answer in while someone's page happens to be open: that person did not do it, so it is never their name (Alerts review M12). */
+export const PHONE_ACTOR = "Driver's phone";
 
 export async function recordAudit(i: AuditInput, db: AuditDb = prisma) {
-  return db.auditEvent.create({
+  const event = await db.auditEvent.create({
     data: {
       workspaceId: i.workspaceId ?? currentWorkspaceId(),
       loadId: i.loadId ?? null,
@@ -49,7 +52,12 @@ export async function recordAudit(i: AuditInput, db: AuditDb = prisma) {
       createdAt: i.at
     }
   });
+  // Whatever people are told about (lib/notify-catalog.ts) is written with it, so nothing recorded goes unsaid.
+  await noticesForAudit([i], workspaceOf, db);
+  return event;
 }
+
+const workspaceOf = (i: AuditInput) => i.workspaceId ?? currentWorkspaceId();
 
 /** Many entries in one statement, each the same as `recordAudit` would write: for a change to hundreds of records at once (Schedules plan 2.3, one week for 500 drivers). */
 export async function recordAudits(list: AuditInput[], db: AuditDb = prisma): Promise<number> {
@@ -71,6 +79,7 @@ export async function recordAudits(list: AuditInput[], db: AuditDb = prisma): Pr
       createdAt: i.at
     }))
   });
+  await noticesForAudit(list, workspaceOf, db);
   return out.count;
 }
 

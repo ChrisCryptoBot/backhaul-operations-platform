@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { driverIsContractor, driverSummaryFor, DispatchError, recordDriverResponse } from "@/server/tl/dispatch";
 import { completeTrip, startTrip } from "@/server/tl/execution";
-import { recordAudit } from "@/server/tl/audit";
+import { PHONE_ACTOR as ACTOR, recordAudit } from "@/server/tl/audit";
 import { currentWorkspaceId } from "@/server/tl/workspace";
 import { num } from "@/server/tl/convert";
 import { workspaceTimezone } from "@/server/tl/zone";
@@ -195,8 +195,6 @@ async function markReplaced(transport: BridgeTransport, orgId: string, loadId: s
 
 /** `waiting`: a delivery left for the next run because its photos could not be fetched. `filed`: proof of delivery photos kept as load documents. */
 export type PullResult = { read: number; applied: number; flagged: number; ignored: number; waiting: number; filed: number; cursor: number };
-
-const ACTOR = "Driver's phone";
 
 type PodFile = { stopSeq: number | null; file: Extract<ReturnType<typeof checkAttachment>, { ok: true }> };
 

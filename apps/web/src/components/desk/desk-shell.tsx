@@ -7,6 +7,7 @@ import { AuthSignOutButton } from "./auth-sign-out";
 import { SleepGuard } from "./splash";
 import { PinnedChrome } from "./pinned-chrome";
 import { ToastProvider } from "./kit/toast";
+import { NoticeBell, NoticesProvider } from "./notifier";
 import { DraftScope } from "./kit/use-draft";
 import { TerminalNames } from "./terminal-names";
 import { VIEW_PREFIX, rememberedQuery } from "@/lib/draft";
@@ -113,6 +114,7 @@ export function DeskShell({ children, drawer, data, initialCollapsed, sleepMinut
     <DraftScope value={`${data.workspaceName}:${data.account.name}`}>
     <TerminalNames value={data.terminals}>
     <ScopeContext.Provider value={{ label: data.scope.label, kind: data.scope.kind }}>
+    <NoticesProvider>
       <ZoneSync zone={data.timezone} />
       <div className="t-app" data-collapsed={collapsed ? "true" : "false"}>
         <a className="skip" href="#main">
@@ -124,6 +126,7 @@ export function DeskShell({ children, drawer, data, initialCollapsed, sleepMinut
           </Link>
           <GlobalSearch />
           <ScopeMenuButton scope={data.scope} />
+          <NoticeBell />
           <Link href="/enterprise" className="t-mid">Talk to a person</Link>
           {!data.account.on && demoLogin && data.account.role ? <span className="t-mid who" title={`Signed in to the demo as ${demoLabel(data.account.role as Role)}`}>{demoLabel(data.account.role as Role)}</span> : null}
           {data.account.on && data.account.name ? <span className="t-mid who" title={`${data.account.name}${role ? `, ${role}` : ""}`}>{data.account.name}{role ? ` · ${role}` : ""}</span> : null}
@@ -177,6 +180,7 @@ export function DeskShell({ children, drawer, data, initialCollapsed, sleepMinut
       </datalist>
       {drawer}
       <SleepGuard minutes={sleepMinutes} />
+    </NoticesProvider>
     </ScopeContext.Provider>
     </TerminalNames>
     </DraftScope>

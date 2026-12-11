@@ -772,6 +772,57 @@ dd>.sub{display:block;color:var(--dim)}
 .t-scope-row.region{padding-top:6px}
 .t-scope-row:not(.region){padding-left:20px;grid-template-columns:16px 1fr auto}
 .t-scope-foot{display:flex;gap:10px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+/* ---- Notifications (Alerts review Phase 3): the bell, its list, and what shows on screen. ---- */
+.nt-bell{flex:none;position:relative;display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border:1px solid var(--line);background:transparent;color:var(--mid);cursor:pointer}
+.nt-bell:hover,.nt-bell[aria-expanded=true]{background:var(--hover);color:var(--ink)}
+.nt-bell em{font:600 11px/14px var(--mono);font-style:normal;color:var(--ink)}
+.nt-bell[data-urgent=true],.nt-bell[data-urgent=true] em{color:var(--neg)}
+.nt-bell small{font:500 11px/14px var(--mono);letter-spacing:.04em;color:var(--warn)}
+.nt-pop{position:fixed;top:30px;right:12px;z-index:60;width:380px;max-height:72vh;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line-hi)}
+.nt-head,.nt-foot{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px}
+.nt-head{justify-content:space-between;min-height:37px;border-bottom:1px solid var(--line);font:600 13px/20px var(--sans)}
+.nt-foot{border-top:1px solid var(--line)}
+.nt-none,.nt-off{margin:0;padding:12px 10px;color:var(--mid);font:13px/1.45 var(--sans)}
+.nt-off{border-bottom:1px solid var(--line);color:var(--warn)}
+.nt-list{min-height:0;overflow:auto}
+.nt-list>li{position:relative;border-bottom:1px solid var(--line)}
+.nt-list>li:last-child{border-bottom:0}
+.nt-row{display:grid;gap:2px;padding:8px 40px 8px 10px;color:var(--mid);text-decoration:none;font:13px/1.4 var(--sans)}
+.nt-row:hover{background:var(--hover)}
+.nt-what .t-sq{margin:0 7px 0 0}
+.nt-list>li[data-fresh=true] .nt-what{color:var(--ink);font-weight:600}
+.nt-detail,.nt-meta{color:var(--dim);font-size:12px}
+.nt-dots{position:absolute;top:5px;right:6px;width:28px;height:24px;border:0;background:transparent;color:var(--dim);cursor:pointer}
+.nt-dots:hover{background:var(--hover);color:var(--ink)}
+.nt-menu{display:flex;flex-wrap:wrap;gap:6px;padding:0 10px 9px}
+.nt-take{padding:0 10px 8px}
+.nt-cards{position:fixed;z-index:85;left:200px;bottom:34px;width:340px;display:grid;gap:8px}
+body:has(.t-app[data-collapsed=true]) .nt-cards{left:56px}
+.nt-card{display:grid;gap:4px;padding:10px 12px;background:var(--panel);border:1px solid var(--line-hi);font:13px/1.4 var(--sans)}
+.nt-card b{font-weight:600}
+.nt-card p{margin:0;color:var(--mid);font-size:12px}
+.nt-acts{display:flex;gap:6px;margin-top:4px}
+.nt-more{margin:0;padding:3px 8px;background:var(--panel);color:var(--mid);font:12px/1.4 var(--sans)}
+@media print{.nt-cards,.nt-pop{display:none}}
+/* The Notifications settings: one line an item, its four levels at the end of it. */
+.nt-set{display:grid;gap:0;max-width:820px}
+.nt-set>div{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:5px 0;border-bottom:1px solid var(--line);font:13px/1.4 var(--sans)}
+.nt-set>div:last-child{border-bottom:0}
+.nt-set>.nt-ways{justify-content:flex-start;align-items:baseline}
+.nt-set>.nt-ways>span:first-child{flex:none;width:72px}
+.nt-line select.t-in{width:auto}
+.nt-group{margin:18px 0 4px;font:600 13px/1.4 var(--sans)}
+.nt-group:first-of-type{margin-top:12px}
+.nt-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.nt-check{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font:13px/1.4 var(--sans)}
+.nt-check[data-off=true]{color:var(--dim)}
+.nt-intro{max-width:72ch}
+.nt-hint{margin-top:8px}
+.nt-gap{margin-top:10px}
+.al-on{flex:none;margin:0 6px;color:var(--label);font:500 11px/16px var(--mono);letter-spacing:.04em;white-space:nowrap}
+.al-on:empty{display:none}
+.nt-req{margin-left:10px;color:var(--label);font:500 11px/16px var(--mono);letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.nt-set .t-seg button:disabled{color:var(--dim);cursor:not-allowed;opacity:.5}
 .t-scope-chip{display:inline-block;padding:0 6px;border:1px solid var(--line-hi);color:var(--label);font:500 11px/16px var(--mono);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
 
 }
@@ -1012,6 +1063,10 @@ a.tl-stat:hover,a.tl-stat[data-active="1"]{background:var(--hover)}
 
 .al.many{align-items:start}
 .al-n{align-self:center;color:var(--dim);font:12px/16px var(--sans);white-space:nowrap}
+.al-when{margin-left:6px;color:var(--dim);font:400 11px/16px var(--sans);white-space:nowrap}
+.al-ld{display:inline-flex;align-items:baseline}
+.al-toolbar{display:flex;align-items:center}
+.al-q{width:300px;min-height:30px;height:30px}
 .al-loads{display:flex;flex-wrap:wrap;gap:2px 12px}
 .al-loads a{color:var(--ink);font-weight:500}
 .al-own{display:grid;gap:1px;margin:3px 0 0}
@@ -1325,7 +1380,7 @@ html{zoom:var(--ui-zoom)}
 }
 
 /* ---- Press: buttons, icon buttons, menu items, keycaps. ---- */
-[data-ui="app"] :is(.t-btn,.tl-btn,.t-go,.t-collapse,.t-linkbtn,.dr .dr-btn-icon,.dr .dr-close,.dr-deck-toggle,.dp-nav,.dp-open,.dp-link,.t-scope-all,.fm-pick,.t-pop-hit,.gs-hit,.t-scope-menu>.t-scope,.rd-region,kbd,.st-kbd,.dr .cp-kbd) { border-radius:var(--r-press) !important; }
+[data-ui="app"] :is(.nt-bell,.nt-dots,.nt-more,.t-btn,.tl-btn,.t-go,.t-collapse,.t-linkbtn,.dr .dr-btn-icon,.dr .dr-close,.dr-deck-toggle,.dp-nav,.dp-open,.dp-link,.t-scope-all,.fm-pick,.t-pop-hit,.gs-hit,.t-scope-menu>.t-scope,.rd-region,kbd,.st-kbd,.dr .cp-kbd) { border-radius:var(--r-press) !important; }
 
 /* ---- Field: every typed or chosen value. ---- */
 [data-ui="app"] :is(.t-in,textarea.t-ta,.kn-form textarea,.tl-field input,.tl-field select,.tl-field textarea,.dt-search input,.gs-input,.kfilters select,.tl-scope select,.audit-filters select,input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]),select,textarea) { border-radius:var(--r-field) !important; }
@@ -1366,11 +1421,11 @@ html{zoom:var(--ui-zoom)}
 [data-ui="app"] .pl-shift.on::before { border-radius:50% !important; }
 
 /* ---- Tile: pop-ups, menus, the date picker, tooltips, planner blocks, map controls. ---- */
-[data-ui="app"] :is(.t-pop,.t-pop-group,.t-scope-pop,.t-scope-menu,.menu-pop,.gs-pop,.dp.dp,.vc-tip,.pl-load,.rd .maplibregl-ctrl-group,.fm .maplibregl-ctrl-group,.rd-attrib,.lt-svg) { border-radius:var(--r-tile) !important; }
+[data-ui="app"] :is(.nt-pop,.t-pop,.t-pop-group,.t-scope-pop,.t-scope-menu,.menu-pop,.gs-pop,.dp.dp,.vc-tip,.pl-load,.rd .maplibregl-ctrl-group,.fm .maplibregl-ctrl-group,.rd-attrib,.lt-svg) { border-radius:var(--r-tile) !important; }
 [data-ui="app"] .dp-day { border-radius:var(--r-press) !important; }
 
 /* ---- Note: panels, notes, banners, detail boxes, the drawer's cards, toasts, every table panel. ---- */
-[data-ui="app"] :is(.dt-wrap,.tl-card,.t-banner,.t-det,.t-doc,.t-scope-region,.vc-explain,.ai-list,.rs-filters,.rd,.rd-rail,.rd-sched,.rd-strip,.rd-empty,.eq-map,.fm,.fm>.rs,.k-toast,.t-toast,.dr .cp-detention-box) { border-radius:var(--r-note) !important; }
+[data-ui="app"] :is(.dt-wrap,.tl-card,.t-banner,.t-det,.t-doc,.t-scope-region,.vc-explain,.ai-list,.rs-filters,.rd,.rd-rail,.rd-sched,.rd-strip,.rd-empty,.eq-map,.fm,.fm>.rs,.k-toast,.nt-card,.t-toast,.dr .cp-detention-box) { border-radius:var(--r-note) !important; }
 /* A table's panel clips to its curve and still scrolls: hidden here once made the columns past the edge unreachable. */
 [data-ui="app"] .dt-wrap { overflow:auto; }
 [data-ui="app"] :is(.t-det,.t-doc,.rd,.fm,.eq-map) { overflow:hidden; }

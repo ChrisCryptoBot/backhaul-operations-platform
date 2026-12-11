@@ -7,6 +7,7 @@ import { deskFilePath } from "@/lib/load-documents";
 import { readFile, removeFiles, storeFile } from "@/server/tl/message-files";
 import { storageRefusal } from "@/server/tl/storage";
 import { recordAudits } from "@/server/tl/audit";
+import { noticesForMessages } from "@/server/tl/notice-write";
 import { advanceCursor, cursorFailed, readCursor } from "@/server/partners/external-refs";
 import { driverMode } from "./outbox";
 import type { BridgeTransport } from "./transport";
@@ -283,6 +284,8 @@ async function takeDriverMessages(transport: BridgeTransport, orgId: string, wor
   const seenBefore = new Set(Array.isArray(before.unmatched) ? before.unmatched : []);
   const unmatched: DriverMessageRow[] = [];
   const taken = new Set<string>();
+  /** Drivers whose words came in on this run, for the people who are told (Alerts review Phase 3). */
+  const wrote = new Set<string>();
   let failuresChanged = false;
   let sawAll = false;
   try {
@@ -319,7 +322,10 @@ async function takeDriverMessages(transport: BridgeTransport, orgId: string, wor
             }),
             ...[...newest].map(([id, at]) => prisma.thread.updateMany({ where: { id, lastMessageAt: { lt: at } }, data: { lastMessageAt: at } }))
           ]);
-          for (const r of plain) batched.add(r.id);
+          for (const r of plain) {
+            batched.add(r.id);
+            wrote.add(match.get(r.id)!);
+          }
           here.push(...batched);
         } catch {
           // Left to the row-by-row path.
@@ -344,6 +350,7 @@ async function takeDriverMessages(transport: BridgeTransport, orgId: string, wor
           }
           res.files += out.files;
           here.push(row.id);
+          if (!had.has(`${threadId}|${row.id}`)) wrote.add(driverId);
         } catch {
           res.failed += 1;
           failures[row.id] = (failures[row.id] ?? 0) + 1;
@@ -367,6 +374,8 @@ async function takeDriverMessages(transport: BridgeTransport, orgId: string, wor
       }
     }
   } finally {
+    // The messages are kept either way: failing to say so never fails the pull.
+    if (wrote.size > 0) await noticesForMessages(workspaceId, [...wrote], now).catch(() => undefined);
     // Kept even when the run stops part way, so a failing row's count is never lost. The newest entries stay when there are too many.
     if (failuresChanged) {
       const kept = Object.entries(failures).slice(-KEPT_ENTRIES);
